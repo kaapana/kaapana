@@ -19,6 +19,11 @@ GPU_SUPPORT = True if os.getenv("GPU_SUPPORT", "False").lower() == "true" else F
 DEV_MODE = os.getenv("DEV_MODE", "False").lower() == "true"
 OIDC_CLIENT_SECRET = os.getenv("OIDC_CLIENT_SECRET", None)
 SYSTEM_USER_PASSWORD = os.getenv("SYSTEM_USER_PASSWORD")
+#UPLAOD PORTAL
+UPLOAD_PORTAL_PACS = os.getenv("UPLOAD_PORTAL_PACS", None)
+UPLOAD_PORTAL_PORT = os.getenv("UPLOAD_PORTAL_PORT", None)
+UPLAOD_PORTAL_AE_TITLE = os.getenv("UPLOAD_PORTAL_AE_TITLE", None)
+
 
 # Deprecated kept for backwards compatibility
 WORKFLOW_DIR = AIRFLOW_WORKFLOW_DIR

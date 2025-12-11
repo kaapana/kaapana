@@ -1575,6 +1575,11 @@ function load_kaapana_config {
     SMTP_USERNAME=""
     SMTP_PASSWORD=""
 
+    # Upload portal: DICOM receiver that uploaded studies are forwarded to
+    UPLOAD_PORTAL_PACS=""
+    UPLOAD_PORTAL_PORT=""
+    UPLOAD_PORTAL_AE_TITLE=""
+
     # List the CIDRs of the site's LDAP or AD servers, separated by commas, e.g. "10.20.30.40/32".
     # Keycloak can only reach servers outside the cluster if they are listed here.
     KEYCLOAK_LDAP_EGRESS_CIDRS=""
@@ -2585,6 +2590,9 @@ function deploy_chart {
     --set-string global.smtp_username="$SMTP_USERNAME" \
     --set-string global.smtp_password="$SMTP_PASSWORD" \
     --set-string global.email_address_sender="$EMAIL_ADDRESS_SENDER" \
+    --set-string global.upload_portal_pacs="$UPLOAD_PORTAL_PACS" \
+    --set-string global.upload_portal_port="$UPLOAD_PORTAL_PORT" \
+    --set-string global.upload_portal_ae_title="$UPLOAD_PORTAL_AE_TITLE" \
     --set-string global.storage_class_fast="$STORAGE_CLASS_FAST" \
     --set-string global.storage_class_slow="$STORAGE_CLASS_SLOW" \
     --set-string global.storage_class_workflow="$STORAGE_CLASS_WORKFLOW" \

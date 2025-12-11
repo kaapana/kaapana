@@ -6,7 +6,12 @@ from airflow.utils.dates import days_ago
 from airflow.utils.log.logging_mixin import LoggingMixin
 from airflow.operators.empty import EmptyOperator
 from kaapana.blueprints.json_schema_templates import schema_upload_form
-from kaapana.blueprints.kaapana_global_variables import SERVICES_NAMESPACE
+from kaapana.blueprints.kaapana_global_variables import (
+    SERVICES_NAMESPACE,
+    UPLOAD_PORTAL_AE_TITLE,
+    UPLOAD_PORTAL_PACS,
+    UPLOAD_PORTAL_PORT,
+)
 from kaapana.operators.DcmSendOperator import DcmSendOperator
 from kaapana.operators.LocalVolumeMountOperator import LocalVolumeMountOperator
 from kaapana.operators.LocalWorkflowCleanerOperator import LocalWorkflowCleanerOperator
@@ -78,6 +83,9 @@ unzip_files = ZipUnzipOperator(
 #TODO set receiver AE Title, host, port
 dicom_send = DcmSendOperator(
     dag=dag,
+    ae_title=UPLOAD_PORTAL_AE_TITLE,
+    pacs_host=UPLOAD_PORTAL_PACS,
+    pacs_port=UPLOAD_PORTAL_PORT,
     input_operator=unzip_files,
     level="batch",
     namespace=SERVICES_NAMESPACE,

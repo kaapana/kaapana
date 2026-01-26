@@ -15,9 +15,11 @@ from kaapana.blueprints.kaapana_global_variables import (
 from kaapana.operators.DcmSendOperator import DcmSendOperator
 from kaapana.operators.LocalVolumeMountOperator import LocalVolumeMountOperator
 from kaapana.operators.LocalWorkflowCleanerOperator import LocalWorkflowCleanerOperator
+from kaapana.operators.SendIncomingEmailOperator import SendIncomingEmailOperator
 from kaapana.operators.ZipUnzipOperator import ZipUnzipOperator
 
 log = LoggingMixin().log
+
 
 
 ui_forms = {
@@ -103,6 +105,14 @@ remove_object_from_file_uploads = LocalVolumeMountOperator(
     trigger_rule="none_failed",
 )
 
+send_email = SendIncomingEmailOperator(
+    dag=dag,
+    input_operator=unzip_files,
+    namespace=SERVICES_NAMESPACE,
+    no_proxy=".svc,.svc.cluster,.svc.cluster.local",
+    labels={"network-access-external-ips": "true"},
+)
+
 clean = LocalWorkflowCleanerOperator(
     dag=dag,
     clean_workflow_dir=True,
@@ -112,4 +122,4 @@ clean = LocalWorkflowCleanerOperator(
 
 check_success = EmptyOperator(task_id="check-success", dag=dag, trigger_rule="none_failed")
 
-get_object_from_uploads >> unzip_files >> dicom_send >> remove_object_from_file_uploads >> [clean, check_success]
+get_object_from_uploads >> unzip_files >> dicom_send >> remove_object_from_file_uploads >> send_email >> [clean, check_success]

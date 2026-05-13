@@ -288,11 +288,11 @@
                     </tr>
                     </thead>
                     <tbody>
-                    <tr v-for="item in activeApplications" :key="item.releaseName">
+                    <tr v-for="item in activeApplications" :key="item.release_name">
                         <td><v-icon>mdi-application-outline</v-icon></td>
                         <td>{{ item.annotations["kaapana.ai/display-name"] }}</td>
                         <td>
-                            {{ installedExtensions[item.release_name].helmStatus }}
+                            {{ getActiveApplicationStatus(item) }}
                         </td>
                         <td>
                               <div class="flex gap-2 justify-center">
@@ -436,6 +436,16 @@ export default defineComponent({
     methods: {
         getFullEndpoint(path: string) {
          return `${window.location.origin}${path}`;
+        },
+        getActiveApplicationStatus(item: any) {
+            // Keep project applications visible even if the extensions list is
+            // still loading or does not yet contain the deployed release.
+            const installedExtension = this.installedExtensions[item.release_name];
+            if (installedExtension && installedExtension.helmStatus) {
+                return installedExtension.helmStatus;
+            }
+
+            return item.ready ? "Deployed" : "Pending";
         },
         handleUserSubmit(success: boolean = true) {
             if (success) {

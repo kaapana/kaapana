@@ -27,13 +27,13 @@ extension_params:
     title: "Configuration"
 
   host_directory:
-    definition: "Host Directory inside $FAST_DATA_DIR"
+    definition: "Host Subdirectory inside $FAST_DATA_DIR/minio-sync/racoon_exports/<project_name>/JipExport/<your_subdirectory>"
     help: >
-      <h1>Host Directory</h1><br/>
-      <p>A subdirectory of $FAST_DATA_DIR on the machine Kaapana is running on (e.g. /minio-sync referes to $FAST_DAT_DIR/minio-sync)</p>
+      <h1>Host Subdirectory</h1><br/>
+      <p>A subdirectory of $FAST_DATA_DIR/minio-sync/racoon_exports/<project_name>/JipExport/ on the machine Kaapana is running on (default is no further subdirectory)</p>
     type: "string"
-    value: "/minio-sync"
-    default: "/minio-sync"
+    value: "/"
+    default: "/"
 
   minio_path:
     definition: "MINIO Path"
@@ -52,12 +52,12 @@ extension_params:
     help: >
       Defines the semantics of the sync:
       <ul>
-          <li><b>Bidirectional</b>: Syncs files from the host to minio and back</li>
-          <li><b>Host2Minio</b>: Syncs files undirectional form host into minio</li>
           <li><b>Minio2Host</b>: Syncs files undirectional from MINIO to the host</li>
+          <li><b>Host2Minio</b>: Syncs files undirectional form host into minio</li>
+          <li><b>Bidirectional</b>: Syncs files from the host to minio and back</li>
       </ul>
     value: ["Host2Minio", "Minio2Host", "Bidirectional"]
-    default: "Bidirectional"
+    default: "Minio2Host"
 
   uid:
     definition: "User ID"

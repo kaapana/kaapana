@@ -71,7 +71,7 @@ spec:
   accessModes:
     - ReadWriteOnce
   hostPath: 
-    path: "{{ $.Values.global.fast_data_dir }}/{{ .Values.global.host_directory }}"
+    path: "{{ $.Values.global.fast_data_dir }}/minio-sync/racoon_exports/{{ .Values.global.project_name }}/JipExport/{{ .Values.global.host_directory }}"
   persistentVolumeReclaimPolicy: Delete
   claimRef:
     name: {{ .Release.Name }}-host-path-pv-claim

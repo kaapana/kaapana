@@ -183,7 +183,7 @@ send_task = DcmSendOperator(
 push_to_minio = MinioOperator(
     dag=dag,
     none_batch_input_operators=[boa],
-    whitelisted_file_extensions=[".json", ".xlsx", ".pdf"],
+    whitelisted_file_extensions=[".json", ".xlsx"],
     # whitelisted_file_extensions=[".json",".xlsx",".pdf",".nii.gz"]
 )
 

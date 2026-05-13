@@ -36,7 +36,7 @@ spec:
           requests:
             memory: "100Mi"
           limits:
-            memory: "300Mi"
+            memory: "15Gi"
         env:
         - name: ACTION
           value: "SYNC"

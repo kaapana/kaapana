@@ -46,6 +46,7 @@ dag = DAG(
     max_active_runs=1,
     tags=["service"],
     template_undefined=jinja2.Undefined,
+    catchup=False,
 )
 
 @task
@@ -66,7 +67,7 @@ remove_delete_dags
 cleanup = CleanUpExpiredWorkflowDataOperator.partial(
     dag=dag,
     task_id="cleanup_expired_workflows",
-    expired_period=timedelta(days=14),
+    expired_period=timedelta(days=3),
     retries=1,
     execution_timeout=timedelta(minutes=90)
 ).expand(namespace=fetch_namespaces())

@@ -272,6 +272,17 @@ def _build_storage_type_predicate(op: QueryOp, value: Any) -> ColumnElement[bool
 
 def _build_metadata_predicate(field: ParsedMetadataField, op: QueryOp, value: Any) -> ColumnElement[bool]:
     metadata_alias = aliased(MetadataEntryORM)
+    if op is QueryOp.HAS_KEY:
+        if field.path:
+            raise QueryTranslationError(
+                f"has_key tests the metadata key '{field.key}' only; use field 'metadata.{field.key}'"
+            )
+        return exists(
+            select(1).where(
+                metadata_alias.entity_id == DataEntityORM.id,
+                metadata_alias.key == field.key,
+            )
+        )
     stmt = select(1).where(
         metadata_alias.entity_id == DataEntityORM.id,
         metadata_alias.key == field.key,

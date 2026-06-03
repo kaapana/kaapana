@@ -5,13 +5,13 @@
     "templates": [
         {
             "identifier": "data-api-upload",
-            "description": "Upload the produced files via the storage-api and register a new Data API entity with model-card + provenance metadata",
+            "description": "Upload the produced files via the storage-api and register a new Data API entity with model + provenance metadata",
             "env": [
                 {
                     "name": "UPLOAD_S3_BUCKET",
                     "value": "",
                     "choices": [],
-                    "description": "Explicit S3/MinIO bucket override; when empty, the project bucket is inferred from KAAPANA_PROJECT_IDENTIFIER (project-{short_id}). Set to project-admin when running in the admin project."
+                    "description": "Explicit S3/MinIO bucket override; when empty, the project bucket is looked up in AII by KAAPANA_PROJECT_IDENTIFIER."
                 },
                 {
                     "name": "KAAPANA_STORAGE_API_URL",

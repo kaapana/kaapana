@@ -20,8 +20,13 @@ const baseFieldItems: FieldItem[] = [
   { title: 'Entity ID', value: 'id', subtitle: 'Text operators' },
   { title: 'Has storage coordinate', value: 'storage.any', subtitle: 'True when any storage entry exists' },
   { title: 'Storage type', value: 'storage.type', subtitle: 'Matches any coordinate type (e.g. s3)' },
+  { title: 'Links / Hierarchy', value: 'links', subtitle: 'Filter by graph edges (descendant_of, has_outgoing_link, …)' },
 ]
 
+const LINK_FIELD = 'links'
+const CONTAINS_LINK_TYPE = 'contains'
+
+const metadataKeys = ref<string[]>([])
 const metadataFieldInfos = ref<MetadataFieldInfo[]>([])
 const metadataFieldLoading = ref(false)
 const metadataFieldError = ref<string | null>(null)
@@ -54,13 +59,22 @@ const metadataFieldItems = computed<FieldItem[]>(() =>
   })),
 )
 
-const fieldItems = computed<FieldItem[]>(() => [...baseFieldItems, ...metadataFieldItems.value])
+const metadataKeyItems = computed<FieldItem[]>(() =>
+  metadataKeys.value.map((key) => ({ title: `Metadata · ${key}`, value: `metadata.${key}`, subtitle: 'Key presence' })),
+)
+
+const fieldItems = computed<FieldItem[]>(() => [
+  ...baseFieldItems,
+  ...metadataKeyItems.value,
+  ...metadataFieldItems.value,
+])
 
 async function loadMetadataFieldHints() {
   metadataFieldLoading.value = true
   metadataFieldError.value = null
   try {
     const keys = await listMetadataSchemas()
+    metadataKeys.value = keys
     if (!keys.length) {
       metadataFieldInfos.value = []
       return
@@ -178,6 +192,22 @@ const arrayOperatorItems: { title: string; value: QueryOp }[] = [
   { title: 'Not includes', value: 'not_contains' },
 ]
 
+const linkOperatorItems: { title: string; value: QueryOp }[] = [
+  { title: 'Descendant of (recursive)', value: 'descendant_of' },
+  { title: 'Ancestor of (recursive)', value: 'ancestor_of' },
+  { title: 'Direct child of (linked from)', value: 'has_incoming_link' },
+  { title: 'Direct parent of (linked to)', value: 'has_outgoing_link' },
+  { title: 'No incoming link of type', value: 'no_incoming_link' },
+]
+const LINK_OPS = new Set<QueryOp>(linkOperatorItems.map((item) => item.value))
+
+// Presence op: applies to a bare `metadata.<key>` and takes no value (the
+// backend rejects a path below the key).
+const presenceOperatorItem: { title: string; value: QueryOp } = {
+  title: 'Has key (present)',
+  value: 'has_key',
+}
+
 const builderFieldInfo = computed(() => {
   const field = (builderField.value ?? '').trim()
   return field ? metadataFieldLookup.value[field] : undefined
@@ -185,21 +215,41 @@ const builderFieldInfo = computed(() => {
 
 const hasFieldSelection = computed(() => (builderField.value ?? '').trim().length > 0)
 const isArrayField = computed(() => builderFieldInfo.value?.value_type === 'array')
+const isPresenceOp = computed(() => builderOp.value === 'has_key')
+// Decided from the string, not the loaded key list, so a has_key chip opened
+// before the hints arrive still lists its operator.
+function isMetadataKeyField(field: string): boolean {
+  return /^metadata\.[^.]+$/.test(field)
+}
 const effectiveOperatorItems = computed(() => {
+  const field = (builderField.value ?? '').trim()
+  if (field === LINK_FIELD) {
+    return linkOperatorItems
+  }
+  if (isMetadataKeyField(field)) {
+    return [presenceOperatorItem]
+  }
   const info = builderFieldInfo.value
+  let items: { title: string; value: QueryOp }[]
   if (info?.value_type === 'array') {
-    return arrayOperatorItems
+    items = arrayOperatorItems
+  } else if (info?.value_type === 'boolean') {
+    items = booleanOperatorItems
+  } else {
+    items = baseOperatorItems
   }
-  if (info?.value_type === 'boolean') {
-    return booleanOperatorItems
-  }
-  return baseOperatorItems
+  return items
 })
 const canShowOperator = hasFieldSelection
-const canShowValue = computed(() => canShowOperator.value && Boolean(builderOp.value))
+const canShowValue = computed(
+  () => canShowOperator.value && Boolean(builderOp.value) && !isPresenceOp.value,
+)
 const canCommitChip = computed(() => {
   if (!hasFieldSelection.value) {
     return false
+  }
+  if (isPresenceOp.value) {
+    return true
   }
   if (isArrayField.value) {
     return builderArraySelections.value.length > 0
@@ -323,6 +373,12 @@ watch(builderField, (next) => {
   if (preserveValueOnFieldChange.value) {
     preserveValueOnFieldChange.value = false
   } else {
+    // A field the user picks may not take the previous operator (e.g. links ->
+    // metadata); an opened chip keeps its own, so saving it untouched sends it as is.
+    const allowedOps = effectiveOperatorItems.value
+    if (!allowedOps.some((item) => item.value === builderOp.value)) {
+      builderOp.value = allowedOps[0]?.value ?? 'eq'
+    }
     builderValue.value = ''
     builderArraySelections.value = []
   }
@@ -588,7 +644,10 @@ function commitChip(): boolean {
     return false
   }
   let value = (builderValue.value ?? '').toString().trim()
-  if (isArrayField.value) {
+  if (isPresenceOp.value) {
+    // Presence op carries no value.
+    value = ''
+  } else if (isArrayField.value) {
     if (!builderArraySelections.value.length) {
       builderError.value = 'Select at least one list item'
       return false
@@ -647,7 +706,39 @@ function coerceValue(raw: string): unknown {
   return trimmed
 }
 
+function buildLinkOpValue(op: QueryOp, raw: string): Record<string, string> {
+  const trimmed = raw.trim()
+  // Allow JSON object passthrough for power users.
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(trimmed)
+      if (parsed && typeof parsed === 'object') {
+        return parsed as Record<string, string>
+      }
+    } catch (error) {
+      console.warn('Failed to parse link op JSON value', error)
+    }
+  }
+  if (op === 'no_incoming_link') {
+    return { link_type: trimmed || CONTAINS_LINK_TYPE }
+  }
+  // Single value treated as the entity_id; default link_type to 'contains'.
+  return { entity_id: trimmed, link_type: CONTAINS_LINK_TYPE }
+}
+
 function buildNodeFromFilter(chip: FilterChip): QueryNode {
+  if (chip.op === 'has_key') {
+    // Presence: emit field + op only; the backend ignores any value.
+    return { type: 'filter', field: chip.field, op: chip.op }
+  }
+  if (LINK_OPS.has(chip.op)) {
+    return {
+      type: 'filter',
+      field: chip.field || LINK_FIELD,
+      op: chip.op,
+      value: buildLinkOpValue(chip.op, chip.value),
+    }
+  }
   const rawValue = coerceValue(chip.value)
   const coercedValue = ['in', 'not_in'].includes(chip.op)
     ? Array.isArray(rawValue)
@@ -796,6 +887,7 @@ const builderContext: ChipBuilderContext = {
   metadataFieldError,
   effectiveOperatorItems,
   isArrayField,
+  isPresenceOp,
   builderField,
   builderOp,
   builderValue,

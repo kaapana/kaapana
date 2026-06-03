@@ -1,8 +1,10 @@
-import axios from 'axios'
+import axios, { isAxiosError } from 'axios'
 import type {
   ArtifactPruneResponse,
   DataEntity,
   EntityIndexSnapshot,
+  EntityLink,
+  EntityLinkCreate,
   MetadataEntry,
   MetadataFieldListResponse,
   MetadataFieldValuesResponse,
@@ -11,6 +13,7 @@ import type {
   QueryRequest,
   QueryResponse,
   QueryIndexRequest,
+  StorageCoordinate,
 } from '@/types/domain'
 
 const configuredBaseUrl = import.meta.env.VITE_API_BASE_URL?.trim()
@@ -18,6 +21,25 @@ const configuredBaseUrl = import.meta.env.VITE_API_BASE_URL?.trim()
 const api = axios.create({
   // Use configured base URL when provided, otherwise rely on same-origin relative paths via Vite proxy
   baseURL: configuredBaseUrl || undefined,
+})
+
+// The backend's reason is in FastAPI's `detail` (a string, or a list of
+// validation errors); without this every failure reads "Request failed with
+// status code 4xx".
+api.interceptors.response.use(undefined, (error: unknown) => {
+  if (isAxiosError<{ detail?: unknown }>(error)) {
+    const detail = error.response?.data?.detail
+    const message = Array.isArray(detail)
+      ? detail
+          .map((entry: { msg?: unknown }) => entry?.msg)
+          .filter(Boolean)
+          .join('; ')
+      : detail
+    if (typeof message === 'string' && message) {
+      error.message = message
+    }
+  }
+  return Promise.reject(error)
 })
 
 function buildAbsoluteUrl(path: string): string {
@@ -51,6 +73,23 @@ export function buildArtifactUrl(entityId: string, metadataKey: string, artifact
 
 export async function executeQuery(payload: QueryRequest): Promise<QueryResponse> {
   const { data } = await api.post<QueryResponse>('/v1/entities/query', payload)
+  return data
+}
+
+export async function createEntity(payload: {
+  id: string
+  storage_coordinates?: StorageCoordinate[]
+  metadata: MetadataEntry[]
+}): Promise<DataEntity> {
+  // POST /entities is create-or-replace; it expects a full DataEntity shape.
+  const body = {
+    id: payload.id,
+    storage_coordinates: payload.storage_coordinates ?? [],
+    metadata: payload.metadata,
+    outgoing_links: [],
+    incoming_links: [],
+  }
+  const { data } = await api.post<DataEntity>('/v1/entities', body)
   return data
 }
 
@@ -144,4 +183,18 @@ export async function fetchMetadataFieldValues(key: string, path: string): Promi
 export async function pruneArtifacts(): Promise<ArtifactPruneResponse> {
   const { data } = await api.post<ArtifactPruneResponse>('/v1/artifacts/prune')
   return data
+}
+
+export async function createLink(sourceId: string, body: EntityLinkCreate): Promise<EntityLink> {
+  const { data } = await api.post<EntityLink>(
+    `/v1/entities/${encodeURIComponent(sourceId)}/links`,
+    body,
+  )
+  return data
+}
+
+export async function deleteLink(sourceId: string, linkId: string): Promise<void> {
+  await api.delete(
+    `/v1/entities/${encodeURIComponent(sourceId)}/links/${encodeURIComponent(linkId)}`,
+  )
 }

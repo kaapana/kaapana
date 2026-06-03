@@ -161,6 +161,12 @@
                       ]"
                     />
 
+                    <QueryChannelField
+                      v-else-if="param.ui_form.type === 'query'"
+                      v-model="formData[fieldKey(param)]"
+                      :ui-form="param.ui_form"
+                    />
+
                     <v-text-field
                       v-else
                       v-model="formData[fieldKey(param)]"
@@ -201,20 +207,24 @@
             <v-btn variant="text" @click="failureDetails.show(submitError)">Details</v-btn>
           </template>
         </v-alert>
+
+        <v-alert v-if="resolveError" type="error" variant="tonal" class="mt-4">
+          {{ resolveError }}
+        </v-alert>
       </v-card-text>
 
       <v-divider />
 
       <v-card-actions>
         <v-spacer />
-        <v-btn :disabled="submitting" @click="requestClose">Cancel</v-btn>
+        <v-btn :disabled="submitting || resolving" @click="requestClose">Cancel</v-btn>
         <v-btn
           color="primary"
           type="submit"
           :form="formId"
           :prepend-icon="kaapanaIcons.start"
-          :loading="submitting"
-          :disabled="submitting"
+          :loading="submitting || resolving"
+          :disabled="submitting || resolving"
         >
           Start workflow
         </v-btn>
@@ -237,6 +247,9 @@
 import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { ConfirmDialog, HelpIcon, kaapanaIcons, postViewDirty } from '@kaapana/base-ui'
 import { fetchDatasets } from '@/api/datasets'
+import { resolveQueryIndex } from '@/api/dataApiClient'
+import QueryChannelField from '@/components/QueryChannelField.vue'
+import type { QuerySelection } from '@/components/QueryChannelField.vue'
 import { useFailureDetailsStore, type FailureDetails } from '@/stores/failureDetails'
 import { LABEL_DESCRIPTION, labelValue } from '@/utils/labels'
 import { CLEANUP_POLICY_ITEMS } from '@/utils/status'
@@ -245,6 +258,7 @@ import type {
   Dataset,
   FloatUIForm,
   IntegerUIForm,
+  QueryUIForm,
   StringUIForm,
   UIForm,
   Workflow,
@@ -266,6 +280,9 @@ const emit = defineEmits<{
 const failureDetails = useFailureDetailsStore()
 const formId = `workflow-form-${useId()}`
 const formRef = ref<{ validate: () => Promise<{ valid: boolean }> } | null>(null)
+// Set while query channels resolve to entity IDs on submit.
+const resolving = ref(false)
+const resolveError = ref<string | null>(null)
 
 const parameters = computed<WorkflowParameter[]>(() => props.workflow.workflow_parameters ?? [])
 const description = computed(() => labelValue(props.workflow, LABEL_DESCRIPTION))
@@ -297,6 +314,9 @@ function defaultValue(param: WorkflowParameter): unknown {
       return form.minimum ?? 0
     case 'list':
       return form.multiselectable ? [] : null
+    // Query channels carry a selection object, not a scalar.
+    case 'query':
+      return { selected_dataset_id: form.selected_dataset_id ?? null } as QuerySelection
     default:
       return ''
   }
@@ -337,7 +357,7 @@ function onDialogUpdate(open: boolean) {
 }
 
 function requestClose() {
-  if (props.submitting) return
+  if (props.submitting || resolving.value) return
   if (dirty.value) confirmDiscard.value = true
   else close()
 }
@@ -439,13 +459,70 @@ function stringRules(form: UIForm) {
   return rules
 }
 
+// Resolves a query channel's selection client-side to the frozen entity-ID
+// list, submitted as JSON like any other parameter value. Returns null and sets
+// resolveError when the selection cannot be submitted.
+async function resolveQueryChannel(form: QueryUIForm, value: unknown): Promise<string | null> {
+  const selection = (value || {}) as QuerySelection
+  // Required-dataset channels: a dataset must be chosen.
+  if (form.dataset && !selection.selected_dataset_id) {
+    resolveError.value = `"${form.title}" requires selecting a dataset.`
+    return null
+  }
+  let ids: string[]
+  try {
+    ids = await resolveQueryIndex(selection.effective_where ?? null)
+  } catch (err) {
+    console.error('Failed to resolve query channel to entity IDs:', err)
+    resolveError.value = `Could not resolve input for "${form.title}" from the Data API.`
+    return null
+  }
+  if (form.required && ids.length === 0) {
+    resolveError.value = `"${form.title}" matched no entities — adjust the selection.`
+    return null
+  }
+  // Single-cardinality channels expect at most one entity (0 allowed
+  // only when optional
+  if (form.cardinality === 'single' && ids.length > 1) {
+    resolveError.value = `"${form.title}" expects a single entity but ${ids.length} are selected.`
+    return null
+  }
+  // Impure dataset: members failing the constraint are silently filtered
+  // out (the download operator would reject them), so require explicit
+  // consent before submitting.
+  const nonMatch = selection.non_match_count ?? 0
+  if (nonMatch > 0 && !selection.acknowledged_impurity) {
+    resolveError.value = `"${form.title}": ${nonMatch} selected entities don't match the constraint. Tick the checkbox to filter them out, or change the dataset.`
+    return null
+  }
+  return JSON.stringify(ids)
+}
+
 async function submitForm() {
-  if (props.submitting) return
+  if (props.submitting || resolving.value) return
   const result = await formRef.value?.validate()
   if (result && !result.valid) {
     generalPanel.value = ['general']
     expandedPanels.value = [...taskNames.value]
     return
+  }
+
+  resolveError.value = null
+  resolving.value = true
+  const values: Record<string, unknown> = {}
+  try {
+    for (const param of parameters.value) {
+      const value = formData.value[fieldKey(param)]
+      if (param.ui_form.type !== 'query') {
+        values[fieldKey(param)] = value
+        continue
+      }
+      const ids = await resolveQueryChannel(param.ui_form, value)
+      if (ids === null) return
+      values[fieldKey(param)] = ids
+    }
+  } finally {
+    resolving.value = false
   }
 
   emit('submit', {
@@ -456,7 +533,7 @@ async function submitForm() {
     workflow_parameters: parameters.value.map((param) => ({
       task_title: param.task_title,
       env_variable_name: param.env_variable_name,
-      ui_form: { ...param.ui_form, default: formData.value[fieldKey(param)] },
+      ui_form: { ...param.ui_form, default: values[fieldKey(param)] },
     })) as WorkflowParameter[],
   })
 }

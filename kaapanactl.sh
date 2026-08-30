@@ -1586,8 +1586,8 @@ function load_kaapana_config {
     KEYCLOAK_ADMIN_PASSWORD="${KEYCLOAK_ADMIN_PASSWORD:-}"
     SET_KEYCLOAK_ADMIN_PASSWORD=false
 
-    FAST_DATA_DIR="/home/kaapana" # Directory on the server, where stateful application-data will be stored (databases, processing tmp data etc.)
-    SLOW_DATA_DIR="/home/kaapana" # Directory on the server, where the DICOM images will be stored (can be slower)
+    FAST_DATA_DIR="${FAST_DATA_DIR:-/home/kaapana}" # Directory on the server, where stateful application-data will be stored (databases, processing tmp data etc.)
+    SLOW_DATA_DIR="${SLOW_DATA_DIR:-/home/kaapana}" # Directory on the server, where the DICOM images will be stored (can be slower)
 
     HTTP_PORT="${HTTP_PORT:-80}"      # -> has to be 80
     HTTPS_PORT="443"    # HTTPS port

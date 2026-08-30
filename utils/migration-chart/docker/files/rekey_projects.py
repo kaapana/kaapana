@@ -12,6 +12,7 @@ It reuses that pod's MinIO/OpenSearch clients, credentials and database connecti
     POD=$(kubectl get pods -n $NS -l app.kubernetes.io/name=access-information-interface -o name | head -1)
     kubectl exec -i -n $NS "$POD" -c access-information-interface   -- sh -c 'cd /app && python3 -' < utils/migration-chart/docker/files/rekey_projects.py
 
+* Every project without an external_id gets its name, the handle it was addressed by in 0.6.x.
 * Minio objects are copied into the new buckets (and the old buckets are removed).
 * OpenSearch gets an alias project_<short_id> pointing at the existing project_<name> index. 
 * Both steps are idempotent: re-running skips projects that are already migrated. 
@@ -24,10 +25,10 @@ import logging
 from minio.commonconfig import ComposeSource, CopySource
 
 from app.database import async_session
-from app.projects.crud import get_projects
+from app.projects.crud import get_projects, update_project
 from app.projects.minio import get_minio_helper
 from app.projects.opensearch import OpenSearchHelper
-from app.projects.schemas import Project
+from app.projects.schemas import Project, UpdateProject
 
 from kaapanapy.helper import get_project_user_access_token
 
@@ -105,6 +106,19 @@ async def _rekey_opensearch(os_helper: OpenSearchHelper, project: Project) -> No
     await os_helper._set_alias(old_index, new_alias)
 
 
+async def _backfill_external_id(project: Project, session) -> None:
+    """
+    0.6.x had no external_id, so a project's name was the only handle other systems used to
+    address it - which is why 0.7 routing still falls back to the name. Record that name as
+    the external_id, so the handle is explicit and survives a later rename. Only an empty
+    external_id is filled: a value set by hand wins and re-running changes nothing.
+    """
+    if project.external_id:
+        return
+    await update_project(session, project.id, UpdateProject(external_id=project.name))
+    logger.info(f"[{project.name}] external_id was empty, set to the project name")
+
+
 async def rekey_all_projects() -> None:
     minio_helper = get_minio_helper()
     os_helper = OpenSearchHelper(access_token=get_project_user_access_token())
@@ -124,6 +138,15 @@ async def rekey_all_projects() -> None:
             logger.info(f"[{project.name}] short_id == name, nothing to re-key")
             continue
 
+        # Separate try from the data move below: a database problem must not leave the
+        # buckets and indices unmigrated, and vice versa.
+        try:
+            async with async_session() as session:
+                await _backfill_external_id(project, session)
+        except Exception:
+            logger.exception(f"[{project.name}] setting external_id FAILED")
+            failures.append(project.name)
+
         logger.info(f"[{project.name}] re-keying to short_id {project.short_id}")
         # a failing project must not block the remaining ones
         try:
@@ -136,7 +159,7 @@ async def rekey_all_projects() -> None:
 
     if failures:
         logger.error(
-            f"Project re-key finished with failures: {', '.join(failures)}. "
+            f"Project re-key finished with failures: {', '.join(dict.fromkeys(failures))}. "
             "Fix the cause and re-run (idempotent)."
         )
         raise SystemExit(1)

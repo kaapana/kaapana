@@ -64,7 +64,9 @@ Phase A: Platform migration
       kubectl get pods -A | grep -vE 'Running|Completed'   # should be empty for the namespaces of the latest deployed platform
 
 4. **Re-key project storage (required).** Before you do anything else with the platform, run the re-key script. 
-   This moves each project's MinIO bucket and OpenSearch index from its name to its ``short_id``. 
+   This moves each project's MinIO bucket and OpenSearch index from its name to its ``short_id``, and gives every project
+   without an ``external_id`` its name - the handle other systems addressed it by in 0.6.x, and the one DICOM routing
+   checks first. An ``external_id`` you already set by hand is kept. 
    Run it once, with the platform up. It is idempotent (safe to re-run) , and skips the admin project (whose ``short_id`` is unchanged).
    The access-information-interface container has a read-only filesystem, so the script is piped in on stdin rather than copied:
 

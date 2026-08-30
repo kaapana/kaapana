@@ -84,17 +84,12 @@ def wait_for_file_in_opensearch(os_client, index, series_uid):
 
 
 def send_dicom_data(
-    path_to_dicom_files: str, dataset: str = "kp-phantom", project: str = "kp-admin"
+    path_to_dicom_files: str, dataset: str = "phantom", project: str = "admin"
 ):
     """
     Send all dicom files in the directory path_to_dicom_files to the kaapana ctp.
     Assign it to the provided project and add it to the provided dataset.
     """
-
-    if not dataset.startswith("kp-"):
-        dataset = "kp-" + dataset
-    if not project.startswith("kp-"):
-        project = "kp-" + project
 
     logger.info("Send example files to ctp server.")
     command = [

@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Union
 
 import pydicom
 import pytz
+import requests
 from dateutil import parser
 from kaapana.operators.HelperCaching import cache_operator_output
 from kaapana.operators.KaapanaPythonBaseOperator import KaapanaPythonBaseOperator
@@ -17,6 +18,7 @@ from kaapanapy.settings import KaapanaSettings
 from pydicom.tag import Tag
 
 TIMEZONE = KaapanaSettings().timezone
+SERVICES_NAMESPACE = KaapanaSettings().services_namespace
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -101,6 +103,8 @@ class LocalDcm2JsonOperator(KaapanaPythonBaseOperator):
         self.default_project_short_id = config.get("project_form", {}).get(
             "short_id", self.admin_project_short_id
         )
+        # Fetched once per task run; every series of the run is resolved against it.
+        self._projects = self._fetch_projects()
 
         run_dir: Path = Path(self.airflow_workflow_dir, kwargs["dag_run"].run_id)
         batch_folders: List[Path] = list((run_dir / self.batch_name).glob("*"))
@@ -203,10 +207,43 @@ class LocalDcm2JsonOperator(KaapanaPythonBaseOperator):
         )
         return metadata
 
+    def _fetch_projects(self) -> List[Dict]:
+        """Return all projects from the access-information-interface, or [] if it is unreachable."""
+        try:
+            response = requests.get(
+                f"http://aii-service.{SERVICES_NAMESPACE}.svc:8080/projects", timeout=30
+            )
+            response.raise_for_status()
+            return response.json()
+        except Exception as e:
+            logger.warning(f"Could not fetch projects; every series goes to the default project: {e}")
+            return []
+
+    def _resolve_project_short_id(self, identifier: str) -> Union[str, None]:
+        """
+        Map the value a sender wrote into ClinicalTrialProtocolID to a project short_id.
+
+        In RACOON the tag carries the study shortcode, which sites store as the project's
+        external_id, so name and short_id stay untouched. A short_id or name is accepted as
+        well so data from other Kaapana instances still routes. Archived projects are ignored.
+        """
+        for key in ("external_id", "short_id", "name"):
+            for project in self._projects:
+                if project.get("is_archived"):
+                    continue
+                if project.get(key) and str(project[key]) == identifier:
+                    return project["short_id"]
+        return None
+
     def _sanitize_project_and_dataset(
         self, metadata, default_project_short_id: str = "", default_dataset: str = None
     ):
-        """ """
+        """
+        Set ClinicalTrialProtocolID to the short_id of the project the sender addressed
+        and keep the addressed value in RequestedClinicalTrialProtocolID_keyword, so the
+        incoming DAG can name the dataset after it even if the series falls back to the
+        default project.
+        """
         default_project_short_id = (
             default_project_short_id
             if default_project_short_id != ""
@@ -222,11 +259,26 @@ class LocalDcm2JsonOperator(KaapanaPythonBaseOperator):
         ) and dataset.startswith("kp-"):
             sanitized_dataset = dataset[3:]  # Remove "kp-" prefix
 
-        if (
-            project_id := metadata.get("00120020 ClinicalTrialProtocolID_keyword")
-        ) and project_id[0].startswith("kp-"):
-            sanitized_project_id = project_id[0][3:]  # Remove "kp-" prefix
+        requested_project = metadata.get("00120020 ClinicalTrialProtocolID_keyword")
+        if isinstance(requested_project, list):
+            requested_project = requested_project[0] if requested_project else None
+        requested_project = str(requested_project).strip() if requested_project else ""
+        if requested_project.startswith("kp-"):
+            requested_project = requested_project[3:]  # legacy Kaapana AE-title prefix
 
+        if requested_project:
+            resolved = self._resolve_project_short_id(requested_project)
+            if resolved is not None:
+                sanitized_project_id = resolved
+            else:
+                logger.warning(
+                    f"No project has external_id/short_id/name '{requested_project}'; "
+                    f"assigning to project '{sanitized_project_id}'."
+                )
+
+        metadata["RequestedClinicalTrialProtocolID_keyword"] = (
+            requested_project or sanitized_dataset
+        )
         metadata["00120010 ClinicalTrialSponsorName_keyword"] = sanitized_dataset
         metadata["00120020 ClinicalTrialProtocolID_keyword"] = sanitized_project_id
         return metadata

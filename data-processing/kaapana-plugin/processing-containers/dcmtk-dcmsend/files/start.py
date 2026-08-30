@@ -1,51 +1,117 @@
+"""
+Send DICOM series with dcmsend, stamping the RACOON routing tags first.
+
+Kaapana routes incoming data by DICOM tag (0012,0020) ClinicalTrialProtocolID. In RACOON
+that tag carries the study shortcode, stored as the project's external_id, so before
+sending every file gets the target project's external_id (short_id if none is set)
+written into (0012,0020); the AE titles are plain connection parameters.
+"""
 import glob
 import os
 from pathlib import Path
 from subprocess import PIPE, run
-from typing import List
+from typing import Dict, List
 
 import pydicom
-from kaapanapy.helper import load_workflow_config
-from kaapanapy.settings import KaapanaSettings
+import requests
+from kaapanapy.helper import get_opensearch_client, load_workflow_config
+from kaapanapy.settings import KaapanaSettings, OpensearchSettings
 
 DEFAULT_SCP = "ANY-SCP"
+DEFAULT_SCU = os.getenv("WORKFLOW_NAME", "KAAPANA")
 SERVICES_NAMESPACE = KaapanaSettings().services_namespace
-### If the environment variable AETITLE is "NONE", then I want to set AETITLE = None
-AETITLE = os.getenv("AETITLE", "NONE")
-AETITLE = None if AETITLE == "NONE" else AETITLE
+
 LEVEL = os.getenv("LEVEL", "element")
 WORKFLOW_CONFIG = load_workflow_config()
-# add TASK_NUM to AETITLE if it exists
-TASK_NUM = WORKFLOW_CONFIG.get("workflow_form").get("task_num")
-if AETITLE is not None and TASK_NUM is not None:
-    AETITLE = AETITLE + str(TASK_NUM)
-PROJECT = WORKFLOW_CONFIG.get("project_form")
-PROJECT_SHORT_ID = PROJECT.get("short_id")
+PROJECT = WORKFLOW_CONFIG.get("project_form") or {}
 
 # if PACS_HOST is "", it will send to the platform itself
 PACS_HOST = os.getenv("PACS_HOST") or f"ctp-dicom-service.{SERVICES_NAMESPACE}.svc"
+IS_LOCAL_PACS = PACS_HOST == f"ctp-dicom-service.{SERVICES_NAMESPACE}.svc"
 PACS_PORT = os.getenv("PACS_PORT", "11112")
 CALLED_AE_TITLE_SCP = os.getenv("CALLED_AE_TITLE_SCP", DEFAULT_SCP)
+CALLING_AE_TITLE_SCU = os.getenv("CALLING_AE_TITLE_SCU") or DEFAULT_SCU
+# Set by the "project_id" field of the send-dicom form (a project name); defaults to the
+# project the workflow runs in.
+TARGET_PROJECT_ID = os.getenv("PROJECT_ID") or PROJECT.get("short_id") or "admin"
 
-print(f"AETITLE: {AETITLE}")
+
+def resolve_project(identifier: str) -> Dict:
+    """Resolve a project UUID / short_id / name via the access-information-interface."""
+    response = requests.get(
+        f"http://aii-service.{SERVICES_NAMESPACE}.svc:8080/projects/{identifier}",
+        timeout=30,
+    )
+    response.raise_for_status()
+    return response.json()
+
+
+TARGET_PROJECT = resolve_project(TARGET_PROJECT_ID)
+# The value written into (0012,0020): the study shortcode if the project has one.
+PROTOCOL_ID = TARGET_PROJECT.get("external_id") or TARGET_PROJECT["short_id"]
+
 print(f"PACS_HOST: {PACS_HOST}")
 print(f"PACS_PORT: {PACS_PORT}")
 print(f"CALLED_AE_TITLE_SCP: {CALLED_AE_TITLE_SCP}")
+print(f"CALLING_AE_TITLE_SCU: {CALLING_AE_TITLE_SCU}")
 print(f"LEVEL: {LEVEL}")
+print(f"TARGET_PROJECT: {TARGET_PROJECT.get('name')} -> (0012,0020)={PROTOCOL_ID}")
 
 dicom_sent_count = 0
 
 
-def send_dicom_data(send_dir, project_short_id, aetitle=AETITLE, timeout=60):
+def get_list_of_tags(series_uid: str) -> List[str]:
+    """Return the Kaapana tags of the series from the source project's OpenSearch index."""
+    os_client = get_opensearch_client()
+    opensearch_index = PROJECT.get(
+        "opensearch_index", OpensearchSettings().default_index
+    )
+    for attempt in range(3):
+        try:
+            response = os_client.get(
+                index=opensearch_index,
+                id=series_uid,
+                _source_includes=["00000000 Tags_keyword"],
+            )
+            return response["_source"].get("00000000 Tags_keyword", [])
+        except Exception as e:
+            print(f"Attempt {attempt + 1} to fetch tags failed: {e}")
+    return []
+
+
+def tags_to_cs(tags: List[str]) -> str:
+    """CS value representation: uppercase, <=16 chars per value, backslash separated."""
+    clean_tags = []
+    for tag in tags:
+        clean_tag = "".join(
+            c.upper() if c.isalnum() or c == "_" else "_" for c in str(tag)
+        )[:16]
+        if clean_tag:
+            clean_tags.append(clean_tag)
+    return "\\".join(clean_tags)
+
+
+def stamp_routing_tags(dicom_files: List[Path], cs_tags: str) -> None:
+    for dicom in dicom_files:
+        dcm_file = pydicom.dcmread(dicom, force=True)
+        dcm_file.add_new("0x00120020", "LO", PROTOCOL_ID)
+        # The receiving Kaapana derives project and dataset from its own rules; stale
+        # sponsor/protocol names from a previous hop must not leak into them.
+        dcm_file.add_new("0x00120010", "LO", "")
+        dcm_file.add_new("0x00120021", "LO", "")
+        # Carry the Kaapana tags along in a private block:
+        # (0029,0010) LO private creator, (0029,1001) CS tag list.
+        dcm_file.add_new((0x0029, 0x0010), "LO", "RACOON-JIP Tags")
+        dcm_file.add_new((0x0029, 0x1001), "CS", cs_tags)
+        dcm_file.save_as(dicom)
+
+
+def send_dicom_data(send_dir, timeout=60):
     global dicom_sent_count
 
-    dicom_list: List[Path] = sorted(
-        [
-            f
-            for f in Path(send_dir).rglob("*")
-            if f.is_file() and pydicom.misc.is_dicom(f)
-        ]
-    )
+    dicom_list: List[Path] = [
+        f for f in Path(send_dir).rglob("*") if f.is_file() and pydicom.misc.is_dicom(f)
+    ]
 
     if len(dicom_list) == 0:
         print(send_dir)
@@ -63,34 +129,15 @@ def send_dicom_data(send_dir, project_short_id, aetitle=AETITLE, timeout=60):
         if len(dicom_list) == 0:
             continue
 
-        dcm_file = pydicom.dcmread(dicom_list[0])
+        dcm_file = pydicom.dcmread(dicom_list[0], stop_before_pixels=True)
         series_uid = str(dcm_file[0x0020, 0x000E].value)
-
         print(
             f"Found {len(dicom_list)} file(s) in {dicom_dir}. Will use series_uuid {series_uid}"
         )
-        if aetitle is None:
-            if "WORKFLOW_NAME" in os.environ:
-                aetitle = os.environ["WORKFLOW_NAME"]
-                print(f"Using workflow_name as aetitle:    {aetitle}")
-            else:
-                try:
-                    aetitle = str(dcm_file[0x012, 0x020].value)
-                    print(f"Found aetitle    {aetitle}")
-                except Exception as e:
-                    print(f"Could not load aetitle: {e}")
-                    aetitle = "KAAPANA export"
-                    print(f"Using default aetitle {aetitle}")
 
-        print(f"Sending {dicom_dir} to {PACS_HOST} {PACS_PORT} with aetitle {aetitle}")
-        aec = CALLED_AE_TITLE_SCP
-        if PACS_HOST == f"ctp-dicom-service.{SERVICES_NAMESPACE}.svc":
-            dataset = aetitle if aetitle.startswith("kp-") else f"kp-{aetitle}"
-            if CALLED_AE_TITLE_SCP == DEFAULT_SCP:
-                aec = project_short_id
-            aec = aec if aec.startswith("kp-") else f"kp-{aec}"
-        else:
-            dataset = aetitle
+        cs_tags = tags_to_cs(get_list_of_tags(series_uid))
+        stamp_routing_tags(dicom_list, cs_tags)
+        print(f"Set (0012,0020) ClinicalTrialProtocolID to {PROTOCOL_ID}, (0029,1001) tags to '{cs_tags}'.")
 
         env = dict(os.environ)
         # To process even if the input contains non-DICOM files the --no-halt option is needed (e.g. zip-upload functionality)
@@ -100,9 +147,9 @@ def send_dicom_data(send_dir, project_short_id, aetitle=AETITLE, timeout=60):
             f"{PACS_HOST}",
             f"{PACS_PORT}",
             "-aet",
-            dataset,
+            CALLING_AE_TITLE_SCU,
             "-aec",
-            aec,
+            CALLED_AE_TITLE_SCP,
             "--scan-directories",
             "--no-halt",
             f"{dicom_dir}",
@@ -161,14 +208,14 @@ if LEVEL == "element":
         element_input_dir = os.path.join(
             batch_element_dir, os.environ["OPERATOR_IN_DIR"]
         )
-        send_dicom_data(element_input_dir, project_short_id=PROJECT_SHORT_ID, timeout=600)
+        send_dicom_data(element_input_dir, timeout=600)
 
 elif LEVEL == "batch":
     batch_input_dir = os.path.join(
         "/", os.environ["WORKFLOW_DIR"], os.environ["OPERATOR_IN_DIR"]
     )
     print(f"Sending DICOM data from batch-level: {batch_input_dir}")
-    send_dicom_data(batch_input_dir, project_short_id=PROJECT_SHORT_ID, timeout=3600)
+    send_dicom_data(batch_input_dir, timeout=3600)
 else:
     raise NameError(
         'level must be either "element" or "batch". \

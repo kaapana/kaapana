@@ -15,14 +15,13 @@
             </v-card-title>
             <v-card-text>
               If you have images locally you can use e.g. DCMTK. However, any tool that
-              sends images to a DICOM receiver can be used. Here is an example of sending
-              images with DCMTK:
+              sends images to a DICOM receiver can be used. The DICOMs are assigned to the project whose
+              external ID (RACOON study shortcode) matches DICOM tag (0012,0020) ClinicalTrialProtocolID.
+              Series without a matching project go to the admin project.
               <br />
               <br />
               <code>
-                dcmsend -v {{ hostname }} 11112 --scan-directories --aetitle
-                kp-{{ "<" }}dataset-name{{ ">" }} --call
-                kp-{{ selectedProject.short_id }} --scan-pattern '*.dcm' --recurse
+                dcmsend -v {{ hostname }} 11113 --scan-directories --scan-pattern '*.dcm' --recurse
                 {{ "<" }}data-dir-of-DICOM-images{{ ">" }}
               </code>
             </v-card-text>

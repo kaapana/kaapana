@@ -49,8 +49,9 @@ class LocalRemoveDicomTagsOperator(KaapanaPythonBaseOperator):
                 )
             logger.info(f"length {len(files)}")
             for dcm_file_path in files:
-                logger.info(f"Remove tags for dicom file at {dcm_file_path}")
+                # logger.info(f"Remove tags for dicom file at {dcm_file_path}")
                 remove_tags(dicom_path=dcm_file_path)
+            logger.info(f"Removed tags for {len(files)} dicom files")
 
 
 def remove_tags(
@@ -67,10 +68,9 @@ def remove_tags(
     Raises:
         InvalidDicomError: If the input file is not a valid DICOM file.
     """
-    protocol_id_tag = (0x0012, 0x0020)
-    sponsor_name_tag = (0x0012, 0x0010)
     cli_sponsor_name_tag = "0012,0010"
     cli_protocol_id_tag = "0012,0020"
+    cli_protocol_name_tag = "0012,0021"
 
     command = [
         "/usr/bin/dcmodify",
@@ -79,6 +79,9 @@ def remove_tags(
         f"{cli_sponsor_name_tag}",
         "-e",
         f"{cli_protocol_id_tag}",
+        "-e",
+        f"{cli_protocol_name_tag}",
+        "-imt",
         str(dicom_path),
     ]
     output = run(command, stdout=PIPE, stderr=PIPE, universal_newlines=True)

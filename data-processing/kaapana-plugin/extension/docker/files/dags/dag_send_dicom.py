@@ -1,4 +1,5 @@
 from datetime import timedelta
+import requests
 
 from airflow.models import DAG
 from airflow.operators.empty import EmptyOperator
@@ -7,8 +8,30 @@ from airflow.utils.log.logging_mixin import LoggingMixin
 from kaapana.operators.DcmSendOperator import DcmSendOperator
 from kaapana.operators.GetInputOperator import GetInputOperator
 from kaapana.operators.LocalWorkflowCleanerOperator import LocalWorkflowCleanerOperator
+from kaapanapy.settings import KaapanaSettings
 
+SERVICES_NAMESPACE = KaapanaSettings().services_namespace
 log = LoggingMixin().log
+
+
+def _get_projects():
+    """
+    Return the projects the access-information-point database
+
+    Raises:
+        HttpException: If the response from the access-information code has status code >= 400.
+    """
+    response = requests.get(
+        f"http://aii-service.{SERVICES_NAMESPACE}.svc:8080/projects"
+    )
+    response.raise_for_status()
+    return response.json()
+
+
+existing_projects = _get_projects()
+existing_project_names = sorted(
+    {project["name"] for project in existing_projects if not project.get("is_archived")}
+)
 
 ui_forms = {
     "documentation_form": {
@@ -30,15 +53,21 @@ ui_forms = {
                 "required": True,
                 "default": 11112,
             },
-            "aetitle": {
-                "title": "Calling AE Title (SCU) / Dataset Name in Kaapana",
-                "description": "Specify the local Calling AE Title (AET). Kaapana interprets this as the dataset name. If not set, the workflow name will be used. When sending data to external Kaapana instances, add 'kp-' as a prefix.",
+            "calling_ae_title_scu": {
+                "title": "Calling AE Title (SCU)",
+                "description": "Specify the local Calling AE Title (AET). If not set, the workflow name will be used. When sending data to external Kaapana instances.",
                 "type": "string",
             },
             "called_ae_title_scp": {
-                "title": "Called AE Title (SCP) / Project Name in Kaapana",
-                "description": "Specify the remote Called AE Title (AET). Kaapana interprets this as the project name. When sending data to external Kaapana instances, add 'kp-' as a prefix.",
+                "title": "Called AE Title (SCP)",
+                "description": "Specify the remote Called AE Title (AET).",
                 "type": "string",
+            },
+            "project_id": {
+                "type": "string",
+                "title": "Target project (writes its study shortcode into 0012,0020 Clinical Trial Protocol ID)",
+                "description": "The project's external ID (RACOON study shortcode) is written into the DICOMs; the project's short ID is used if no external ID is set. Defaults to the current project.",
+                "enum": existing_project_names,
             },
             "single_execution": {
                 "title": "single execution",

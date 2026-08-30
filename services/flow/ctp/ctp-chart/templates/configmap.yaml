@@ -12,8 +12,6 @@ data:
             port="1050"/>
         <Pipeline name="Pipeline">
             <DicomImportService
-                calledAETTag="00120020"
-                callingAETTag="00120010"
                 class="org.rsna.ctp.stdstages.DicomImportService"
                 logConnections="rejected"
                 name="DicomImportService"

@@ -70,7 +70,14 @@ dcm_send = LocalDicomSendOperator(
 
 extract_metadata = LocalDcm2JsonOperator(dag=dag, input_operator=get_input)
 
-add_to_dataset = LocalAddToDatasetOperator(dag=dag, input_operator=extract_metadata)
+add_to_dataset = LocalAddToDatasetOperator(
+    dag=dag,
+    input_operator=extract_metadata,
+    # Group incoming series by the study shortcode the sender wrote into
+    # ClinicalTrialProtocolID, even when it matched no project and the series
+    # was assigned to the admin project instead.
+    tags_to_add_from_file=["RequestedClinicalTrialProtocolID_keyword"],
+)
 
 assign_to_project = LocalAssignDataToProjectOperator(
     dag=dag, input_operator=extract_metadata

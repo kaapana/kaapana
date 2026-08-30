@@ -7,9 +7,9 @@
                 <v-row class="pb-6">
                     <v-alert 
                         density="compact"
-                        text="Project name must follow Minio, OpenSearch, and Kubernetes naming convention, and be under 16 
-                        characters. Use a short, lowercase, alphanumeric name (max 13 chars), with - as a separator. 
-                        Avoid spaces and the word 'project' within the name."
+                        text="Use a short, lowercase, alphanumeric project name (max 30 chars) with - as a separator; avoid
+                        spaces and the word 'project'. Enter the study shortcode from Mint as the external ID: incoming DICOMs
+                        whose ClinicalTrialProtocolID (0012,0020) matches it are assigned to this project, and exports carry it."
                         type="info"
                         variant="tonal"
                     ></v-alert>
@@ -18,7 +18,7 @@
                     <v-text-field v-model="name" label="Project Name" :rules="project_name_rules"></v-text-field>
                 </v-row>
                 <v-row><v-text-field v-model="description" label="Description" required></v-text-field></v-row>
-                <v-row><v-text-field v-model="external_id" label="External ID"></v-text-field></v-row>
+                <v-row><v-text-field v-model="external_id" label="RACOON study shortcode (external ID)"></v-text-field></v-row>
             </v-container>
         </v-card-text>
         <v-card-actions>

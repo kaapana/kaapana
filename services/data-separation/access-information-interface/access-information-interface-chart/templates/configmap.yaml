@@ -164,7 +164,23 @@ data:
       { "software_uuid": "project-dicom-transfer"},
       { "software_uuid": "project-minio-transfer"},
       { "software_uuid": "register-dicoms"},
-      { "software_uuid": "test-task-operator"}
+      { "software_uuid": "test-task-operator"},
+      { "software_uuid": "service-mint-xml-parser"},
+      { "software_uuid": "send-data-to-satori"},
+      { "software_uuid": "send-data-to-mint"},
+      { "software_uuid": "send-data-to-imfusion"},
+      { "software_uuid": "cronjob-racoon-mon-local"},
+      { "software_uuid": "fastsurfer-brain-segmentation"},
+      { "software_uuid": "script-runner"},
+      { "software_uuid": "registration"},
+      { "software_uuid": "deface-mr-pydeface"},
+      { "software_uuid": "deface-ct-mr-totalsegmentator"},
+      { "software_uuid": "uids-to-dataset"},
+      { "software_uuid": "total-segmentator-v2-subtask"},
+      { "software_uuid": "export-series-uids"},
+      { "software_uuid": "export-airflow-logs"},
+      { "software_uuid": "print-dataset-series-uids"},
+      { "software_uuid": "uids-to-dataset-missing-seg"}
     ]
 
   # Init User, Project and Role mapping will be done at a later stage (FastAPI lifespan init function) to dynamically incorporate the keycloak id.

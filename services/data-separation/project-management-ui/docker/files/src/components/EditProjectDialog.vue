@@ -6,7 +6,7 @@
           <v-text-field v-model="form.name" label="Project Name" :rules="nameRules" />
         </v-col></v-row>
         <v-row><v-col>
-          <v-text-field v-model="form.external_id" label="External ID" />
+          <v-text-field v-model="form.external_id" label="RACOON study shortcode (external ID)" />
         </v-col></v-row>
         <v-row><v-col>
           <v-textarea v-model="form.description" label="Description" auto-grow rows="3" />

@@ -37,8 +37,10 @@ def is_valid_dicom_ae_title(ae_title: str) -> bool:
     # Strip leading and trailing spaces (non-significant)
     stripped_title = ae_title.strip()
 
-    # Check length after stripping spaces
-    if not (1 <= len(stripped_title) <= 16):
+    # Check length after stripping spaces. RACOON allows 30 instead of the 16 of a
+    # DICOM AE title: routing uses the project's external_id (study shortcode)
+    # written into ClinicalTrialProtocolID, never the name as an AE title.
+    if not (1 <= len(stripped_title) <= 30):
         return False
     if not stripped_title:
         return False

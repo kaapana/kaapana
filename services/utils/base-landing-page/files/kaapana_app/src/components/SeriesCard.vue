@@ -18,7 +18,25 @@
           <v-app-bar flat dense color="rgba(0, 0, 0, 0)">
             <Chip :items="[modality]" />
             <v-spacer></v-spacer>
-            <v-btn icon @click.stop="() => showDetails()" color="white">
+            <v-tooltip bottom>
+              <template v-slot:activator="{ on, attrs }">
+                <v-btn icon small @click.stop="openUrl(mintUrl)" color="white" v-bind="attrs" v-on="on">
+                  <v-icon>mdi-table-edit</v-icon>
+                </v-btn>
+              </template>
+              <span>Open in Mint Lesion</span>
+            </v-tooltip>
+
+            <v-tooltip bottom>
+              <template v-slot:activator="{ on, attrs }">
+                <v-btn icon small @click.stop="openUrl(satoriUrl)" color="white" v-bind="attrs" v-on="on">
+                  <v-icon>mdi-account-edit</v-icon>
+                </v-btn>
+              </template>
+              <span>Open in Satori</span>
+            </v-tooltip>
+
+            <v-btn icon small @click.stop="() => showDetails()" color="white">
               <v-icon>mdi-eye</v-icon>
             </v-btn>
           </v-app-bar>
@@ -78,6 +96,7 @@
 <script>
 import Chip from "./Chip.vue";
 import TagChip from "./TagChip.vue";
+import { mapGetters } from "vuex";
 
 import { loadSeriesData, updateTags } from "@/common/api.service";
 import { settings as defaultSettings } from "@/static/defaultUIConfig";
@@ -113,6 +132,15 @@ export default {
   async mounted() {
     this.get_data();
   },
+  computed: {
+    ...mapGetters(['commonData']),
+    satoriUrl() {
+      return `${this.commonData.satoriUrl}trials/${this.seriesData["Clinical Trial Protocol ID"]}/#/?patientid=${this.seriesData["Patient ID"]}&studyinstanceuid=${this.seriesData["Study Instance UID"]}&seriesinstanceuid=${this.seriesData["Series Instance UID"]}`;
+    },
+    mintUrl() {
+      return `${this.commonData.mintUrl}--patientid++${this.seriesData["Patient ID"]}++screen++read++seriesinstanceuid++${this.seriesData["Series Instance UID"]}`;
+    },
+  },
   watch: {
     // todo: why is this needed?
     async seriesInstanceUID() {
@@ -120,6 +148,9 @@ export default {
     },
   },
   methods: {
+    openUrl(url) {
+      window.open(url, '_blank');
+    },
     get_data() {
       if (this.seriesInstanceUID !== "") {
         loadSeriesData(this.seriesInstanceUID).then((data) => {

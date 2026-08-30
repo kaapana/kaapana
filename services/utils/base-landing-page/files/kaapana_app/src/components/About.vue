@@ -10,7 +10,7 @@
         <v-card>
             <v-container fluid>
               <v-card-title class="text-h5">
-                About Kaapana Platform
+                About the RACOON JIP
               </v-card-title>
               <v-card-text class="pt-2 pb-8">
                 <div class="text-h6">
@@ -19,14 +19,14 @@
                 <div class="py-2">
                   <v-btn
                     text target="_blank"
-                    href="https://join.slack.com/t/kaapana/shared_invite/zt-hilvek0w-ucabihas~jn9PDAM0O3gVQ/"
+                    href="https://racoongruppe.slack.com/archives/C064V9G533M"
                   >
                     Join Slack
                     <v-icon right>mdi-slack</v-icon>
                   </v-btn>
                   <v-btn
                     text target="_blank"
-                    href="https://codebase.helmholtz.cloud/kaapana/kaapana/-/issues"
+                    href="https://fdm-git.diz-ag.med.ovgu.de/racoon-planung/features/-/issues/new?description_template=bug_report"
                   >
                     Report Issue
                     <v-icon right>mdi-open-in-new</v-icon>
@@ -78,7 +78,7 @@
       ]),
     },
     created() {
-      this.versionObj['Repository URL'] = 'https://codebase.helmholtz.cloud/kaapana/kaapana';
+      this.versionObj['Repository URL'] = 'https://fdm-git.diz-ag.med.ovgu.de/racoon/jip/jip-racoon';
       this.formatVersions(this.commonData.version);
     },
     methods: {

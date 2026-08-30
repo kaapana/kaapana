@@ -6,7 +6,9 @@ data:
       "name": "Kaapana",
       "shortName": "Kaapana",
       "infoText": "Welcome to Kaapana",
-      "version": "{{ .Values.global.helm_chart_name | default .Values.global.helm_release_name }}:{{ .Values.global.kaapana_build_version }} | Build-Timestamp: {{ .Values.global.build_timestamp }} | Build-Branch: {{ .Values.global.platform_build_branch }} - {{ .Values.global.platform_last_commit_timestamp }}"
+      "version": "{{ .Values.global.helm_chart_name | default .Values.global.helm_release_name }}:{{ .Values.global.kaapana_build_version }} | Build-Timestamp: {{ .Values.global.build_timestamp }} | Build-Branch: {{ .Values.global.platform_build_branch }} - {{ .Values.global.platform_last_commit_timestamp }}",
+      "mintUrl": "{{ .Values.global.mint_url }}",
+      "satoriUrl": "{{ .Values.global.satori_url }}"
     }
   defaultExternalWebpages.json: |-
     {
@@ -107,34 +109,6 @@ data:
             "label": "Documentation",
             "endpoint": "/docs/",
             "linkTo": "/docs/"
-          }
-        }
-      },
-      "experimental": {
-        "label": "Experimental",
-        "icon": "mdi-flask",
-        "linkTo": "/experimental",
-        "description": "The experimental section contains applications and services which are not fully integrated in the platform yet. These applications might be unstable or have limited functionality.",
-        "subSections": {
-          "workflows": {
-            "label": "Workflows V2",
-            "endpoint": "/workflow-ui",
-            "linkTo": "/workflow-ui/workflows"
-          },
-          "runs": {
-            "label": "Workflow Runs V2",
-            "endpoint": "/workflow-ui",
-            "linkTo": "/workflow-ui/runs"
-          },
-          "data": {
-            "label": "Data",
-            "endpoint": "/data-ui",
-            "linkTo": "/data-ui/"
-          },
-          "extensionManager": {
-            "label": "Extension Manager",
-            "endpoint": "/extension-manager-ui",
-            "linkTo": "/extension-manager-ui/"
           }
         }
       }

@@ -1,3 +1,8 @@
 global:
   dev_files: false
 
+  # RACOON clinical systems linked from the series cards. Empty by default; a
+  # site sets them through the platform chart so the links render only where
+  # the systems exist.
+  mint_url: ""
+  satori_url: ""

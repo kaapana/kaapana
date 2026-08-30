@@ -801,6 +801,12 @@ function server_installation() {
     SET_MICROK8S_VERSION=false
     DNS=""
 
+    # NAMESERVERS is optional and read from the environment (e.g.
+    # NAMESERVERS=1.2.3.4 ./kaapanactl.sh install); netplan is used otherwise.
+    if [[ -z "$DNS" && -n "${NAMESERVERS:-}" ]]; then
+        DNS="$NAMESERVERS"
+    fi
+
     POSITIONAL=()
     while [[ $# -gt 0 ]]
     do
@@ -1489,14 +1495,23 @@ function load_kaapana_config {
     # Deployment configuration
     ######################################################
 
+    # Each setting below is written as "${VAR:-default}" so an environment
+    # variable that is already exported wins over the default. That lets a
+    # non-interactive caller pass the deployment configuration in the
+    # environment instead of editing this file. Values the argument loop or the
+    # deploy itself derives stay plain assignments - see GPU_SUPPORT below.
+
     # dev-mode -> containers will always be re-downloaded after pod-restart
-    DEV_MODE=true
+    DEV_MODE="${DEV_MODE:-true}"
     # on platform boot, PATCH existing workflows when the title already exists with different content
-    PATCH_WORKFLOWS_IF_CONFLICT=true
+    PATCH_WORKFLOWS_IF_CONFLICT="${PATCH_WORKFLOWS_IF_CONFLICT:-true}"
+    # Deliberately not "${GPU_SUPPORT:-false}": deploy() re-detects GPUs with
+    # nvidia-smi after this function runs and overwrites whatever is set here,
+    # so an environment value would be a knob that silently does nothing.
     GPU_SUPPORT=false
     # Adjust enable nvidia command if using GPU Operator below v25.10.0+
     GPU_OPERATOR_VERSION="v25.10.0"
-    PREFETCH_EXTENSIONS=false
+    PREFETCH_EXTENSIONS="${PREFETCH_EXTENSIONS:-false}"
     CHART_PATH=""
     NO_HOOKS=""
     AUTO_NO_HOOKS=false
@@ -1518,6 +1533,11 @@ function load_kaapana_config {
     ######################################################
 
     # Memory percentages for PACS, Airflow, and OpenSearch.
+    # NOT overridable from the environment, unlike the settings above, and deliberately so:
+    # these three are used inside $(( )) below, where bash evaluates the variable's CONTENTS -
+    # so a value like '1+$(cmd)' would execute cmd. The same applies to VERSION_IMAGE_COUNT
+    # (compared with -lt) and to CPU_CORES / AIRFLOW_* further down. A variable that reaches
+    # an arithmetic context must stay a literal here.
     PACS_PERCENT="30"
     AIRFLOW_PERCENT="50"
     OPENSEARCH_PERCENT="20"
@@ -1550,40 +1570,50 @@ function load_kaapana_config {
     ######################################################
     # Individual platform configuration
     ######################################################
-    CREDENTIALS_MINIO_USERNAME="kaapanaminio"
-    CREDENTIALS_MINIO_PASSWORD="Kaapana2020"
+    CREDENTIALS_MINIO_USERNAME="${CREDENTIALS_MINIO_USERNAME:-kaapanaminio}"
+    CREDENTIALS_MINIO_PASSWORD="${CREDENTIALS_MINIO_PASSWORD:-Kaapana2020}"
 
-    GRAFANA_USERNAME="admin"
-    GRAFANA_PASSWORD="admin"
+    GRAFANA_USERNAME="${GRAFANA_USERNAME:-admin}"
+    GRAFANA_PASSWORD="${GRAFANA_PASSWORD:-admin}"
 
-    KEYCLOAK_ADMIN_USERNAME="admin"
-    # KEYCLOAK_ADMIN_PASSWORD is resolved in the deploy function (see the password
-    # block): a random password unless --set-keycloak-admin-password is given, in
-    # which case the operator is prompted for one.
+    KEYCLOAK_ADMIN_USERNAME="${KEYCLOAK_ADMIN_USERNAME:-admin}"
+    # KEYCLOAK_ADMIN_PASSWORD: empty by default and then resolved in the deploy
+    # function (see the password block): a random password unless
+    # --set-keycloak-admin-password is given, in which case the operator is
+    # prompted for one. A value exported in the environment is used as-is, so a
+    # non-interactive deploy can pin the admin password without a prompt.
+    # Minimum policy for production: 1 specialChar + 1 upperCase + 1 lowerCase and 1 digit + min-length = 8
+    KEYCLOAK_ADMIN_PASSWORD="${KEYCLOAK_ADMIN_PASSWORD:-}"
     SET_KEYCLOAK_ADMIN_PASSWORD=false
 
     FAST_DATA_DIR="/home/kaapana" # Directory on the server, where stateful application-data will be stored (databases, processing tmp data etc.)
     SLOW_DATA_DIR="/home/kaapana" # Directory on the server, where the DICOM images will be stored (can be slower)
 
-    HTTP_PORT="80"      # -> has to be 80
+    HTTP_PORT="${HTTP_PORT:-80}"      # -> has to be 80
     HTTPS_PORT="443"    # HTTPS port
-    DICOM_PORT="11112"  # configure DICOM receiver port
+    DICOM_PORT="${DICOM_PORT:-11112}"  # configure DICOM receiver port
 
-    SMTP_HOST=""
-    SMTP_PORT="0"
-    EMAIL_ADDRESS_SENDER=""
-    SMTP_USERNAME=""
-    SMTP_PASSWORD=""
+    SMTP_HOST="${SMTP_HOST:-}"
+    SMTP_PORT="${SMTP_PORT:-0}"
+    EMAIL_ADDRESS_SENDER="${EMAIL_ADDRESS_SENDER:-}"
+    SMTP_USERNAME="${SMTP_USERNAME:-}"
+    SMTP_PASSWORD="${SMTP_PASSWORD:-}"
 
     # List the CIDRs of the site's LDAP or AD servers, separated by commas, e.g. "10.20.30.40/32".
     # Keycloak can only reach servers outside the cluster if they are listed here.
     KEYCLOAK_LDAP_EGRESS_CIDRS=""
 
     VERSION_IMAGE_COUNT="20"
-    DEPLOYMENT_TIMESTAMP=`date  --iso-8601=seconds`
-    MOUNT_POINTS_TO_MONITOR=""
+    DEPLOYMENT_TIMESTAMP=$(date --iso-8601=seconds)
+    MOUNT_POINTS_TO_MONITOR="${MOUNT_POINTS_TO_MONITOR:-}"
 
-    INSTANCE_NAME=""
+    INSTANCE_NAME="${INSTANCE_NAME:-}"
+
+    # The directory holding the deployment configuration file. Only passed on to the charts as a
+    # global; nothing here reads that file. The deploy wrapper knows the path (it was given it) and
+    # exports this so an in-cluster configuration editor mounts the same directory instead of a
+    # hardcoded one. The path itself can never be a setting inside that file.
+    DEPLOYMENT_CONFIG_DIR="${DEPLOYMENT_CONFIG_DIR:-/data}"
 
     # How the PACS identifies a patient: archive_default (dcm4chee's own behaviour),
     # patient_id_only, fixed_issuer or supplement_issuer; see the deployment guide in the docs.
@@ -1596,17 +1626,17 @@ function load_kaapana_config {
     ######################################################
     # Login page branding (shown on the Keycloak login page)
     ######################################################
-    LOGIN_HEADER="Kaapana"                              # bold title on the login page
-    LOGIN_SUBHEADER="End-to-End medical image analysis" # muted line under the title
-    LOGIN_NOTICE=""             # longer notice text (single line; basic HTML allowed)
-    LOGIN_INSTITUTION_NAME=""   # alt text for the institution logo
-    LOGIN_INSTITUTION_LOGO=""   # URL or "data:" URI of a logo shown next to the Kaapana logo
+    LOGIN_HEADER="${LOGIN_HEADER:-Kaapana}"                              # bold title on the login page
+    LOGIN_SUBHEADER="${LOGIN_SUBHEADER:-End-to-End medical image analysis}" # muted line under the title
+    LOGIN_NOTICE="${LOGIN_NOTICE:-}"             # longer notice text (single line; basic HTML allowed)
+    LOGIN_INSTITUTION_NAME="${LOGIN_INSTITUTION_NAME:-}"   # alt text for the institution logo
+    LOGIN_INSTITUTION_LOGO="${LOGIN_INSTITUTION_LOGO:-}"   # URL or "data:" URI of a logo shown next to the Kaapana logo
 
     ######################################################
     # Storage
     ######################################################
-    STORAGE_PROVIDER="hostpath" # e.g. "hostpath" (microk8s) or "longhorn"
-    VOLUME_SLOW_DATA="100Gi" # size of volumes in slow data dir (e.g. 100Gi or 100Ti)
+    STORAGE_PROVIDER="${STORAGE_PROVIDER:-hostpath}" # e.g. "hostpath" (microk8s) or "longhorn"
+    VOLUME_SLOW_DATA="${VOLUME_SLOW_DATA:-100Gi}" # size of volumes in slow data dir (e.g. 100Gi or 100Ti)
 }
 
 function delete_all_images_docker {
@@ -2373,7 +2403,8 @@ function deploy_chart {
                 # microk8s >= 1.36 no longer sets nvidia as the default containerd runtime
                 # we therefore set nvidia as default (so that not every deployment needs to set the runtimeClassName individually)
                 # (the offline path does the same via CONTAINERD_SET_AS_DEFAULT=1).
-                microk8s enable nvidia --gpu-operator-driver host --gpu-operator-version $GPU_OPERATOR_VERSION \
+                # The GPU operator manages the driver itself; hosts do not ship a preinstalled NVIDIA driver.
+                microk8s enable nvidia --gpu-operator-driver operator --gpu-operator-version $GPU_OPERATOR_VERSION \
                     --gpu-operator-set-as-default-runtime \
                     --gpu-operator-set cdi.enabled=false \
                     --gpu-operator-set toolkit.env[3].name=RUNTIME_CONFIG_SOURCE --gpu-operator-set \
@@ -2472,9 +2503,14 @@ function deploy_chart {
     # random password is generated; with --set-keycloak-admin-password the
     # operator is prompted for one (an empty entry falls back to random). The
     # password is always printed after the deploy and is never validated against
-    # a policy - an entered value is accepted as-is.
+    # a policy - an entered value is accepted as-is. A KEYCLOAK_ADMIN_PASSWORD
+    # already set in the environment (see load_kaapana_config) is used unchanged
+    # and skips both the prompt and the generator, so a non-interactive deploy
+    # keeps a stable, site-chosen admin password.
     KEYCLOAK_ADMIN_PASSWORD_TEMPORARY=false
-    if [ "${SET_KEYCLOAK_ADMIN_PASSWORD:-false}" = true ]; then
+    if [ -n "${KEYCLOAK_ADMIN_PASSWORD:-}" ]; then
+        echo -e "${GREEN}Using the Keycloak admin password from the environment.${NC}"
+    elif [ "${SET_KEYCLOAK_ADMIN_PASSWORD:-false}" = true ]; then
         if [ ! -t 0 ] || [ "${QUIET:-false}" = true ]; then
             echo -e "${RED}--set-keycloak-admin-password needs an interactive terminal (not --quiet).${NC}"
             exit 1
@@ -2561,6 +2597,7 @@ function deploy_chart {
     --set-string global.slow_data_dir="$SLOW_DATA_DIR" \
     --set-string global.instance_uid="$INSTANCE_UID" \
     --set-string global.instance_name="$INSTANCE_NAME" \
+    --set-string global.deployment_config_dir="$DEPLOYMENT_CONFIG_DIR" \
     --set-string global.login_header="$LOGIN_HEADER" \
     --set-string global.login_subheader="$LOGIN_SUBHEADER" \
     --set-string global.login_notice="$LOGIN_NOTICE" \

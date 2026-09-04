@@ -415,7 +415,11 @@ class OCIRegistryDiscovery:
             "PUT",
             f"{self.registry_url}/v2/{self.repository}/manifests/{tag}",
             headers={"Content-Type": "application/vnd.oci.image.manifest.v1+json"},
-            content=json.dumps(manifest).encode("utf-8"),
+            # Indented like docker and oras write theirs: artifacts published here are also read by
+            # small shell clients that scan the manifest line by line, and a single-line manifest
+            # puts the config digest on the same line as "layers", so such a reader downloads the
+            # config blob as the first layer. The registry stores the bytes as sent.
+            content=json.dumps(manifest, indent=2).encode("utf-8"),
         )
         self.logger.info(f"Published tag {tag} with metadata and {len(layers)} layers")
         return True

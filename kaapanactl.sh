@@ -178,6 +178,18 @@ function parse_chart_reference() {
     echo -e "${GREEN}Using chart ${PLATFORM_NAME}:${PLATFORM_VERSION} from ${CONTAINER_REGISTRY_URL}${NC}"
 }
 
+# Subcharts sit at <platform>/charts/<name>, or one level deeper when the
+# platform chart is itself a dependency of a distribution's own platform chart,
+# so locate them by name inside the extracted archive instead of hardcoding the
+# layout (see kaapana#2107).
+function find_subchart() {
+    local dir
+    dir=$(find "$1" -type d -name "$2" -path "*/charts/*" -print -quit)
+    [[ -n "$dir" && -f "$dir/Chart.yaml" ]] && { echo "$dir"; return 0; }
+    echo -e "${RED}Subchart '$2' not found in $CHART_PATH${NC}" >&2
+    return 1
+}
+
 function get_platform_prefix() {
     PLATFORM_PREFIX="${PLATFORM_PREFIX:-}"
 
@@ -1916,7 +1928,7 @@ function run_migration_chart() {
     WORKDIR=$(mktemp -d)
     tar -xzf "$CHART_PATH" -C "$WORKDIR"
 
-    MIGRATION_CHART_PATH="$WORKDIR/$PLATFORM_NAME/charts/migration-chart"
+    MIGRATION_CHART_PATH="$(find_subchart "$WORKDIR" "migration-chart")"
     if [[ ! -d "$MIGRATION_CHART_PATH" ]]; then
         echo -e "${RED}Migration chart not found inside chart package!${NC}"
         exit 1
@@ -2309,7 +2321,7 @@ function setup_storage_classes() {
 
     WORKDIR=$(mktemp -d)
     tar -xzf "$CHART_PATH" -C "$WORKDIR"
-    KAAPANA_STORAGE_CHARTPATH="$WORKDIR/$PLATFORM_NAME/charts/kaapana-storage-chart"
+    KAAPANA_STORAGE_CHARTPATH="$(find_subchart "$WORKDIR" "kaapana-storage-chart")"
 
     $HELM_EXECUTABLE -n kaapana-system upgrade --install kaapana-storageclass $KAAPANA_STORAGE_CHARTPATH \
         --create-namespace \

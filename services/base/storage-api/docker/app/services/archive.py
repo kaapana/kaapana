@@ -5,58 +5,78 @@ import tarfile
 import zipfile
 from typing import Iterable, Iterator, Tuple
 
-FileStream = Iterable[Tuple[str, bytes]]
+# See ``StorageBackend.fetch`` for the (arcname, size, chunks) contract.
+FileStream = Iterable[Tuple[str, int, Iterator[bytes]]]
 
-
-class _StreamBuffer:
-    """A minimal write-only file object that collects bytes for draining.
-
-    Lets ``tarfile`` in streaming mode (``w|``) write into a generator without
-    seeking, so the archive is produced incrementally and only one member's
-    bytes are held in memory at a time.
-    """
-
-    def __init__(self) -> None:
-        self._chunks: list[bytes] = []
-
-    def write(self, data: bytes) -> int:
-        self._chunks.append(data)
-        return len(data)
-
-    def drain(self) -> bytes:
-        data = b"".join(self._chunks)
-        self._chunks.clear()
-        return data
+_BLOCK = tarfile.BLOCKSIZE  # 512
 
 
 def stream_tar(files: FileStream) -> Iterator[bytes]:
-    """Stream a tar archive of ``(arcname, content)`` pairs."""
-    buffer = _StreamBuffer()
-    tar = tarfile.open(fileobj=buffer, mode="w|")
-    try:
-        for arcname, content in files:
-            info = tarfile.TarInfo(name=arcname)
-            info.size = len(content)
-            tar.addfile(info, io.BytesIO(content))
-            chunk = buffer.drain()
-            if chunk:
-                yield chunk
-    finally:
-        tar.close()
-    chunk = buffer.drain()
-    if chunk:
-        yield chunk
+    """Stream a tar archive of ``(arcname, size, chunks)`` members.
+
+    Frames the tar manually so the response is drained *within* a member (not
+    just between members): peak memory is ~one chunk regardless of member size.
+    ``tarfile.TarInfo.tobuf`` produces the (PAX) header — PAX is pinned so long
+    ``<entity-id>/<nested/s3/key>`` arcnames encode and re-read cleanly without
+    appearing as extra ``getnames()`` entries.
+    """
+    for arcname, size, chunks in files:
+        info = tarfile.TarInfo(name=arcname)
+        info.size = size
+        yield info.tobuf(tarfile.PAX_FORMAT)
+        written = 0
+        for chunk in chunks:
+            written += len(chunk)
+            yield chunk
+        if written != size:
+            # A wrong size silently misframes the next member — fail loudly.
+            raise ValueError(f"{arcname}: declared size {size} but streamed {written} bytes")
+        pad = (-size) % _BLOCK
+        if pad:
+            yield b"\x00" * pad
+    # End-of-archive marker: two zero blocks, always emitted (a zero-member
+    # request still produces a valid empty tar).
+    yield b"\x00" * (_BLOCK * 2)
+
+
+class _ZipSink(io.RawIOBase):
+    """Write-only, unseekable target for ``zipfile``: collects what it writes until drained."""
+
+    def __init__(self) -> None:
+        self._parts: list = []
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, data) -> int:
+        self._parts.append(bytes(data))
+        return len(data)
+
+    def drain(self) -> bytes:
+        data = b"".join(self._parts)
+        self._parts.clear()
+        return data
 
 
 def stream_zip(files: FileStream) -> Iterator[bytes]:
-    """Build a zip archive of ``(arcname, content)`` pairs.
+    """Stream a zip archive of ``(arcname, size, chunks)`` members, stored uncompressed.
 
-    NOTE: buffered in memory for v1 (zip's central directory needs final
-    offsets). Intended for the future UI download button; switch to a streaming
-    zip writer if very large selections become common.
+    ``zipfile`` writes to an unseekable sink with data descriptors after each member and keeps only the
+    central directory in memory, so peak memory is ~one chunk plus about 1 KB per member. The declared
+    ``size`` lets ``zipfile`` pick zip64 headers for members over 2 GiB up front.
     """
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for arcname, content in files:
-            zf.writestr(arcname, content)
-    yield buffer.getvalue()
+    sink = _ZipSink()
+    with zipfile.ZipFile(sink, mode="w") as zf:
+        for arcname, size, chunks in files:
+            info = zipfile.ZipInfo(arcname)
+            info.file_size = size
+            written = 0
+            with zf.open(info, mode="w") as member:
+                for chunk in chunks:
+                    written += len(chunk)
+                    member.write(chunk)
+                    yield sink.drain()
+                if written != size:
+                    raise ValueError(f"{arcname}: declared size {size} but streamed {written} bytes")
+            yield sink.drain()
+    yield sink.drain()

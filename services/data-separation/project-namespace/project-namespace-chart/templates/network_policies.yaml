@@ -391,3 +391,31 @@ spec:
       port: 8001
     - protocol: TCP
       port: 8002
+---
+### Allow a processing container to scrape a metrics exporter an extension runs in the services
+### namespace. Both ends opt in by label: the task carries network-access-metrics-exporter, the
+### exporter pod kaapana.ai/network-target: metrics-exporter. Without this the default-deny egress
+### of the project namespace drops the packets and the scrape hangs until its own timeout, because
+### the service's ClusterIP is inside internalCidrs and therefore excluded from allow-external-ips.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-access-to-metrics-exporter
+  namespace: {{ .Values.global.project_namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      network-access-metrics-exporter: "true"
+  policyTypes:
+    - Egress
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: {{ .Values.global.services_namespace }}
+      podSelector:
+        matchLabels:
+          kaapana.ai/network-target: metrics-exporter
+    ports:
+    - protocol: TCP
+      port: 8000

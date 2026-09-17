@@ -29,11 +29,11 @@
 
             <v-tooltip bottom>
               <template v-slot:activator="{ on, attrs }">
-                <v-btn icon small @click.stop="openUrl(satoriUrl)" color="white" v-bind="attrs" v-on="on">
+                <v-btn icon small @click.stop="openUrl(curamateUrl)" color="white" v-bind="attrs" v-on="on">
                   <v-icon>mdi-account-edit</v-icon>
                 </v-btn>
               </template>
-              <span>Open in Satori</span>
+              <span>Open in CuraMate</span>
             </v-tooltip>
 
             <v-btn icon small @click.stop="() => showDetails()" color="white">
@@ -134,8 +134,8 @@ export default {
   },
   computed: {
     ...mapGetters(['commonData']),
-    satoriUrl() {
-      return `${this.commonData.satoriUrl}trials/${this.seriesData["Clinical Trial Protocol ID"]}/#/?patientid=${this.seriesData["Patient ID"]}&studyinstanceuid=${this.seriesData["Study Instance UID"]}&seriesinstanceuid=${this.seriesData["Series Instance UID"]}`;
+    curamateUrl() {
+      return `${this.commonData.curamateUrl}trials/${this.seriesData["Clinical Trial Protocol ID"]}/#/?patientid=${this.seriesData["Patient ID"]}&studyinstanceuid=${this.seriesData["Study Instance UID"]}&seriesinstanceuid=${this.seriesData["Series Instance UID"]}`;
     },
     mintUrl() {
       return `${this.commonData.mintUrl}--patientid++${this.seriesData["Patient ID"]}++screen++read++seriesinstanceuid++${this.seriesData["Series Instance UID"]}`;

@@ -5,4 +5,4 @@ global:
   # site sets them through the platform chart so the links render only where
   # the systems exist.
   mint_url: ""
-  satori_url: ""
+  curamate_url: ""

@@ -8,7 +8,7 @@ data:
       "infoText": "Welcome to Kaapana",
       "version": "{{ .Values.global.helm_chart_name | default .Values.global.helm_release_name }}:{{ .Values.global.kaapana_build_version }} | Build-Timestamp: {{ .Values.global.build_timestamp }} | Build-Branch: {{ .Values.global.platform_build_branch }} - {{ .Values.global.platform_last_commit_timestamp }}",
       "mintUrl": "{{ .Values.global.mint_url }}",
-      "satoriUrl": "{{ .Values.global.satori_url }}"
+      "curamateUrl": "{{ .Values.global.curamate_url }}"
     }
   defaultExternalWebpages.json: |-
     {

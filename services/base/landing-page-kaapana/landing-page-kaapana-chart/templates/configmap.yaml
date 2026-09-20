@@ -8,6 +8,56 @@ data:
       "infoText": "Welcome to Kaapana",
       "version": "{{ .Values.global.release_name }}:{{ .Values.global.kaapana_build_version }} | Build-Timestamp: {{ .Values.global.build_timestamp }} | Build-Branch: {{ .Values.global.platform_build_branch }} - {{ .Values.global.platform_last_commit_timestamp }}"
     }
+  # Layout of the main menu (left sidebar). The frontend renders the sidebar from
+  # this file, so a deployment can add, reorder or completely replace menu entries
+  # without rebuilding the landing-page image, by setting the Helm value
+  # global.landing_page_menu_b64 (the whole object below is then replaced).
+  #
+  # That value is base64 of the menu JSON, not the JSON or a nested object, because
+  # this chart is installed through kube-helm: it forwards every global.* of the
+  # admin release as a flat --set argument, mangling strings (spaces stripped, "{",
+  # "}" and "," escaped) and serializing a nested object as its Python repr. The
+  # base64 alphabet survives that transformation unchanged; plain JSON does not.
+  #
+  # Item types: "link" (internal route), "webpage" (single iframe page referencing
+  # defaultExternalWebpages.json via section/subSection), "group" (collapsible group
+  # whose children are internal links and/or such iframe references),
+  # "externalSection" (pins one section from defaultExternalWebpages.json by key),
+  # "externalSections" (all remaining, unpinned external sections — keep one so that
+  # entries an extension patches into the ConfigMap at runtime still appear).
+  # Optionally, a "roleMenus" list next to "items" defines a completely different
+  # layout per Keycloak role: roleMenus: [{ "role": "<role>", "items": [...] }].
+  # The first entry whose role the user has wins; users matching none get "items".
+  # Role-based ACCESS is NOT configured here — entries are still filtered per
+  # user against the OPA policy (and external entries against live traefik routes).
+  defaultMenu.json: |-
+{{- if .Values.global.landing_page_menu_b64 }}
+{{ .Values.global.landing_page_menu_b64 | b64dec | indent 4 }}
+{{- else }}
+    {
+      "items": [
+        { "type": "link", "label": "Home", "icon": "mdi-home", "to": "/", "alwaysVisible": true },
+        {
+          "type": "group",
+          "key": "workflows",
+          "label": "Workflows",
+          "icon": "mdi-gamepad-variant",
+          "open": true,
+          "items": [
+            { "label": "Data Upload", "icon": "mdi-cloud-upload", "to": "/data-upload" },
+            { "label": "Datasets", "icon": "mdi-view-gallery-outline", "to": "/datasets" },
+            { "label": "Workflow Execution", "icon": "mdi-play", "to": "/workflow-execution" },
+            { "label": "Workflow List", "icon": "mdi-clipboard-text-outline", "to": "/workflows" },
+            { "label": "Workflow Results", "icon": "mdi-chart-bar-stacked", "to": "/results-browser" },
+            { "label": "Instance Overview", "icon": "mdi-vector-triangle", "to": "/runner-instances" },
+            { "label": "Active Applications", "icon": "mdi-laptop", "to": "/active-applications" }
+          ]
+        },
+        { "type": "externalSections" },
+        { "type": "link", "label": "Extensions", "icon": "mdi-puzzle", "to": "/extensions" }
+      ]
+    }
+{{- end }}
   defaultExternalWebpages.json: |-
     {
       "store": {

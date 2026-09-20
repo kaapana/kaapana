@@ -2,6 +2,8 @@ export const CHECK_AUTH = 'checkAuth'
 export const LOGIN = 'login'
 export const LOGOUT = 'logout'
 export const CHECK_AVAILABLE_WEBSITES = 'check_available_websites'
+// Loads the configurable main-menu layout (defaultMenu.json from the landing-page-config ConfigMap)
+export const LOAD_MENU = 'load_menu'
 export const LOAD_COMMON_DATA = 'load_common_data'
 export const GET_POLICY_DATA = 'get_policy_data'
 export const GET_SELECTED_PROJECT = 'get_selected_project'

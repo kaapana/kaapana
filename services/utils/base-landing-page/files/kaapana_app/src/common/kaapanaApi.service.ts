@@ -46,6 +46,21 @@ import httpClient from './httpClient'
     })
   }
 
+  // Loads the configurable main-menu layout (defaultMenu.json) from the mounted
+  // landing-page-config ConfigMap. Resolves null when the file is missing or
+  // unreadable so the store can fall back to the built-in default menu — this keeps
+  // the sidebar working with ConfigMaps from older chart versions.
+  const getMenu = () => {
+    return new Promise((resolve) => {
+      httpClient.get('/jsons/defaultMenu.json').then((response: { data: any }) => {
+        resolve(response.data)
+      }).catch((error: any) => {
+        console.log('No menu configuration found, using built-in default menu', error)
+        resolve(null)
+      })
+    })
+  }
+
   const getExternalWebpages = () => {
     return new Promise((resolve, reject) => {
 
@@ -290,6 +305,7 @@ import httpClient from './httpClient'
     helmApiPost,
     helmApiGet,
     getPolicyData,
+    getMenu,
     getExternalWebpages,
     checkUrl,
     federatedClientApiPost,

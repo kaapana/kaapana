@@ -4,9 +4,12 @@
 // served from the "landing-page-config" ConfigMap and can be overridden via the
 // Helm value global.landing_page_menu_b64, which carries the menu JSON base64-encoded
 // (see landing-page-kaapana-chart/templates/configmap.yaml for why base64).
-// This constant mirrors the ConfigMap default 1:1 and is only used when the JSON
-// cannot be fetched (e.g. an older ConfigMap without the defaultMenu.json key),
-// so the sidebar keeps working during upgrades.
+// It is only used when that JSON cannot be fetched (e.g. an older ConfigMap without
+// the defaultMenu.json key), so the sidebar keeps working during upgrades. It holds
+// the plain upstream arrangement on purpose and does NOT mirror the ConfigMap's
+// default, which a distribution may have replaced with a layout of its own: this
+// file is the last resort when nothing is known, and it keeps every deployment's
+// naming out of the image.
 //
 // Item types:
 //   link             internal SPA route; hidden unless the user's roles allow "to"

@@ -19,6 +19,17 @@ data:
   # "}" and "," escaped) and serializing a nested object as its Python repr. The
   # base64 alphabet survives that transformation unchanged; plain JSON does not.
   #
+  # THE DEFAULT BELOW IS THE RACOON/JIP LAYOUT, not the upstream one: groups named
+  # after what a user wants to do, and entries named after their function rather
+  # than the product behind them. Several of its references — the "workflowtasklist",
+  # "niftiviewer" and "racoonmonitoring" sections and the "patienterasure",
+  # "deployconfig" and "platformupdate" entries of "system" — belong to applications
+  # that patch themselves into defaultExternalWebpages.json at runtime, so no chart
+  # here ships them; each entry simply does not render while its application is
+  # absent. This default is the one RACOON-specific part of the menu work and is
+  # meant to be dropped wholesale for Kaapana 0.8, whose portal UI builds its menu
+  # from ingress annotations instead.
+  #
   # Item types: "link" (internal route), "webpage" (single iframe page referencing
   # defaultExternalWebpages.json via section/subSection), "group" (collapsible group
   # whose children are internal links and/or such iframe references),
@@ -28,8 +39,12 @@ data:
   # Optionally, a "roleMenus" list next to "items" defines a completely different
   # layout per Keycloak role: roleMenus: [{ "role": "<role>", "items": [...] }].
   # The first entry whose role the user has wins; users matching none get "items".
-  # Role-based ACCESS is NOT configured here — entries are still filtered per
-  # user against the OPA policy (and external entries against live traefik routes).
+  #
+  # Role-based ACCESS is NOT configured here — entries are filtered per user against
+  # the OPA policy, and a group all of whose entries are denied is not drawn at all.
+  # That is the only thing keeping the admin applications (Patient Erasure, Deploy
+  # Configuration, Platform Update) out of a normal user's sidebar: they stay out of
+  # allowed_user_endpoints on purpose, so widening that list would expose them here.
   defaultMenu.json: |-
 {{- if .Values.global.landing_page_menu_b64 }}
 {{ .Values.global.landing_page_menu_b64 | b64dec | indent 4 }}
@@ -39,22 +54,85 @@ data:
         { "type": "link", "label": "Home", "icon": "mdi-home", "to": "/", "alwaysVisible": true },
         {
           "type": "group",
-          "key": "workflows",
-          "label": "Workflows",
-          "icon": "mdi-gamepad-variant",
+          "key": "data",
+          "label": "Data",
+          "icon": "mdi-database",
           "open": true,
           "items": [
-            { "label": "Data Upload", "icon": "mdi-cloud-upload", "to": "/data-upload" },
-            { "label": "Datasets", "icon": "mdi-view-gallery-outline", "to": "/datasets" },
-            { "label": "Workflow Execution", "icon": "mdi-play", "to": "/workflow-execution" },
-            { "label": "Workflow List", "icon": "mdi-clipboard-text-outline", "to": "/workflows" },
-            { "label": "Workflow Results", "icon": "mdi-chart-bar-stacked", "to": "/results-browser" },
-            { "label": "Instance Overview", "icon": "mdi-vector-triangle", "to": "/runner-instances" },
-            { "label": "Active Applications", "icon": "mdi-laptop", "to": "/active-applications" }
+            { "label": "Upload Data", "icon": "mdi-cloud-upload", "to": "/data-upload" },
+            { "label": "Gallery View", "icon": "mdi-view-gallery-outline", "to": "/datasets" },
+            { "label": "DICOM Metadata", "icon": "mdi-chart-box-outline", "section": "meta", "subSection": "meta-dashboard" },
+            { "label": "Files", "icon": "mdi-folder-outline", "section": "store", "subSection": "minio" },
+            { "label": "Documents", "icon": "mdi-file-document-outline", "section": "store", "subSection": "Documents" }
           ]
         },
-        { "type": "externalSections" },
-        { "type": "link", "label": "Extensions", "icon": "mdi-puzzle", "to": "/extensions" }
+        {
+          "type": "group",
+          "key": "viewers",
+          "label": "Viewers",
+          "icon": "mdi-eye-outline",
+          "items": [
+            { "label": "DICOM Viewer", "icon": "mdi-image-outline", "section": "store", "subSection": "ohif" },
+            { "label": "Pathology Viewer", "icon": "mdi-microscope", "section": "store", "subSection": "slim" },
+            { "label": "NIfTI Viewer", "icon": "mdi-brain", "section": "niftiviewer", "subSection": "viewer" }
+          ]
+        },
+        {
+          "type": "group",
+          "key": "workflows",
+          "label": "Analysis",
+          "icon": "mdi-cog-play-outline",
+          "open": true,
+          "items": [
+            { "label": "Run Workflow", "icon": "mdi-play", "to": "/workflow-execution" },
+            { "label": "Workflow Runs", "icon": "mdi-clipboard-text-outline", "to": "/workflows" },
+            { "label": "Results", "icon": "mdi-chart-bar-stacked", "to": "/results-browser" },
+            { "label": "Task List", "icon": "mdi-format-list-checks", "section": "workflowtasklist", "subSection": "tasklist" },
+            { "label": "Running Apps", "icon": "mdi-laptop", "to": "/active-applications" }
+          ]
+        },
+        {
+          "type": "group",
+          "key": "monitoring",
+          "label": "Monitoring",
+          "icon": "mdi-monitor-dashboard",
+          "items": [
+            { "label": "Overview", "icon": "mdi-view-dashboard-outline", "section": "racoonmonitoring", "subSection": "overview" },
+            { "label": "Study Data", "icon": "mdi-file-chart-outline", "section": "racoonmonitoring", "subSection": "studies" },
+            { "label": "Infrastructure", "icon": "mdi-server-network", "section": "racoonmonitoring", "subSection": "infrastructure" }
+          ]
+        },
+        {
+          "type": "group",
+          "key": "administration",
+          "label": "Administration",
+          "icon": "mdi-shield-account-outline",
+          "items": [
+            { "label": "Projects", "icon": "mdi-card-multiple", "section": "system", "subSection": "projects" },
+            { "label": "Extensions", "icon": "mdi-puzzle", "to": "/extensions" },
+            { "label": "Federated Instances", "icon": "mdi-vector-triangle", "to": "/runner-instances" },
+            { "label": "Patient Erasure", "icon": "mdi-account-remove-outline", "section": "system", "subSection": "patienterasure" },
+            { "label": "Deploy Configuration", "icon": "mdi-file-cog-outline", "section": "system", "subSection": "deployconfig" },
+            { "label": "Platform Update", "icon": "mdi-update", "section": "system", "subSection": "platformupdate" }
+          ]
+        },
+        {
+          "type": "group",
+          "key": "internals",
+          "label": "Platform Internals",
+          "icon": "mdi-server",
+          "items": [
+            { "label": "Airflow", "icon": "mdi-air-filter", "section": "system", "subSection": "airflow" },
+            { "label": "Kubernetes", "icon": "mdi-kubernetes", "section": "system", "subSection": "dashboard" },
+            { "label": "Keycloak", "icon": "mdi-account-key-outline", "section": "system", "subSection": "keycloak" },
+            { "label": "Traefik", "icon": "mdi-router-network", "section": "system", "subSection": "traefik" },
+            { "label": "Prometheus", "icon": "mdi-fire", "section": "system", "subSection": "prometheus" },
+            { "label": "Grafana", "icon": "mdi-chart-areaspline", "section": "system", "subSection": "grafana" },
+            { "label": "PACS", "icon": "mdi-server-security", "section": "system", "subSection": "pacs" }
+          ]
+        },
+        { "type": "webpage", "label": "Documentation", "icon": "mdi-book-open-variant", "section": "system", "subSection": "documentation" },
+        { "type": "externalSections" }
       ]
     }
 {{- end }}

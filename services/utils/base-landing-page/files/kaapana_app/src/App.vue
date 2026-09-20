@@ -122,7 +122,9 @@
           overridable via the Helm value global.landing_page_menu_b64). sidebarItems
           expands the layout by resolving externalSection(s) placeholders against
           the traefik-filtered externalWebpages store data. Role-based visibility
-          (checkAuthR / checkAuthSection against OPA policy data) is unchanged.
+          still comes from the OPA policy data, but for grouped entries it is
+          applied in sidebarItems rather than here, so that a group nobody may
+          open disappears instead of showing an empty header.
         -->
         <v-list dense>
           <template v-for="(item, idx) in sidebarItems">
@@ -139,9 +141,10 @@
                 <v-list-item-title>{{ item.label }}</v-list-item-title>
               </v-list-item-content>
             </v-list-item>
-            <!-- group mixing internal links and iframe pages (children are
-                 pre-resolved in sidebarItems); like the previously hardcoded
-                 Workflows group, the header itself is always shown -->
+            <!-- group mixing internal links and iframe pages; children are
+                 resolved AND policy-filtered in sidebarItems, and a group whose
+                 children all dropped out is not in sidebarItems at all, so no
+                 empty header can appear here -->
             <v-list-group
               v-else-if="item.type === 'group'"
               :key="'menu-' + idx"
@@ -154,7 +157,7 @@
                 v-for="(child, childIdx) in item.children"
                 :key="'menu-' + idx + '-' + childIdx"
                 :to="child.to"
-                v-if="!mini && isAuthenticated && _checkAuthR(policyData, child.authPath, currentUser)"
+                v-if="!mini"
               >
                 <v-list-item-action></v-list-item-action>
                 <v-list-item-title>{{ child.label }}</v-list-item-title>
@@ -285,6 +288,16 @@ export default Vue.extend({
       // mapGetters properties are untyped on `this` inside Vue.extend
       const self = this as any;
       const menuItems: any[] = (self.menu && self.menu.items) || [];
+      // The OPA check moved out of the template so that a group can be dropped
+      // when it would render no child at all. checkAuthR reads user.roles
+      // unconditionally, and this runs before login too, so both are guarded
+      // here rather than by a v-if further down.
+      const allowed = (authPath: any) => {
+        if (!self.isAuthenticated || !self.currentUser || !self.currentUser.roles) {
+          return false;
+        }
+        return checkAuthR(self.policyData, authPath, self.currentUser);
+      };
       const resolveEntry = (entry: any) => {
         if (entry.section && entry.subSection) {
           const section = self.externalWebpages[entry.section];
@@ -303,11 +316,23 @@ export default Vue.extend({
         }
         return { label: entry.label, icon: entry.icon, to: entry.to, authPath: entry.to };
       };
-      const pinned = new Set(
-        menuItems
-          .filter((item: any) => item.type === "externalSection")
-          .map((item: any) => item.section)
-      );
+      // A section counts as placed once the layout mentions it at all: either
+      // pinned whole, or entry-by-entry through "webpage" items and group
+      // children. Without the latter, a layout that sorts single pages of a
+      // section into its own groups would still get the entire section repeated
+      // by the trailing "externalSections" catch-all.
+      const pinned = new Set<string>();
+      for (const item of menuItems) {
+        if (item.type === "externalSection" && item.section) {
+          pinned.add(item.section);
+        } else if (item.type === "webpage" && item.section) {
+          pinned.add(item.section);
+        } else if (item.type === "group") {
+          for (const child of item.items || []) {
+            if (child.section) pinned.add(child.section);
+          }
+        }
+      }
       const expanded: any[] = [];
       for (const item of menuItems) {
         if (item.type === "externalSection") {
@@ -331,10 +356,14 @@ export default Vue.extend({
             expanded.push({ type: "link", ...resolved });
           }
         } else if (item.type === "group") {
-          const children = (item.items || []).map(resolveEntry).filter(Boolean);
-          // Hide the whole group when no child resolved (e.g. a group of iframe
-          // pages whose backing apps are all uninstalled) — an empty header
-          // would only confuse users.
+          const children = (item.items || [])
+            .map(resolveEntry)
+            .filter(Boolean)
+            .filter((child: any) => allowed(child.authPath));
+          // Hide the whole group when no child survived — because the backing
+          // apps are uninstalled, or because the user's roles reach none of
+          // them. An administration group must not leave a bare header behind
+          // for a user who may open nothing inside it.
           if (children.length) {
             expanded.push({
               type: "group",

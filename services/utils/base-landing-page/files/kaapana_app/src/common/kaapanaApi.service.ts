@@ -109,7 +109,16 @@ import httpClient from './httpClient'
               var dashboards = response.data['dashboards']
               const osDashboardsSubsections: { [k: string]: any } = {};
               dashboards.forEach((title: string, index: any) => {
-                osDashboardsSubsections['osdashboard' + String(index)] =
+                // Keyed by a slug of the title, not by position: the backend
+                // returns the dashboards sorted by title, so an index-based key
+                // silently starts pointing at a different dashboard as soon as
+                // one sorting earlier is created. The configurable menu
+                // references a dashboard by this key, so it has to be stable.
+                // The index is only the fallback for a title that slugifies to
+                // nothing, and the tie-breaker for two titles sharing a slug.
+                const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+                const key = slug && !(slug in osDashboardsSubsections) ? slug : 'osdashboard' + String(index)
+                osDashboardsSubsections[key] =
                 {
                   label: title,
                   linkTo: location.protocol + '//' + location.host + '/meta/app/dashboards#?title=' + title + '&embed=true&_g=()',

@@ -30,6 +30,13 @@ data:
   # meant to be dropped wholesale for Kaapana 0.8, whose portal UI builds its menu
   # from ingress annotations instead.
   #
+  # "Reports" under "Data" is the /results-browser view. It is not a per-run result
+  # list: it browses the HTML files stored under the staticwebsiteresults prefix, so
+  # it belongs with the other storage entries rather than under "Analysis". What a
+  # user usually wants from it - the DICOM validation report of one series - is
+  # reached from the Gallery instead; the browser is what is left for the reports no
+  # other view shows (exported Airflow logs, nnU-Net and radiomics runs).
+  #
   # Item types: "link" (internal route), "webpage" (single iframe page referencing
   # defaultExternalWebpages.json via section/subSection), "group" (collapsible group
   # whose children are internal links and/or such iframe references),
@@ -63,7 +70,8 @@ data:
             { "label": "Gallery View", "icon": "mdi-view-gallery-outline", "to": "/datasets" },
             { "label": "DICOM Metadata", "icon": "mdi-chart-box-outline", "section": "meta", "subSection": "meta-dashboard" },
             { "label": "Files", "icon": "mdi-folder-outline", "section": "store", "subSection": "minio" },
-            { "label": "Documents", "icon": "mdi-file-document-outline", "section": "store", "subSection": "Documents" }
+            { "label": "Documents", "icon": "mdi-file-document-outline", "section": "store", "subSection": "Documents" },
+            { "label": "Reports", "icon": "mdi-chart-bar-stacked", "to": "/results-browser" }
           ]
         },
         {
@@ -86,7 +94,6 @@ data:
           "items": [
             { "label": "Run Workflow", "icon": "mdi-play", "to": "/workflow-execution" },
             { "label": "Workflow Runs", "icon": "mdi-clipboard-text-outline", "to": "/workflows" },
-            { "label": "Results", "icon": "mdi-chart-bar-stacked", "to": "/results-browser" },
             { "label": "Task List", "icon": "mdi-format-list-checks", "section": "workflowtasklist", "subSection": "tasklist" },
             { "label": "Running Apps", "icon": "mdi-laptop", "to": "/active-applications" }
           ]

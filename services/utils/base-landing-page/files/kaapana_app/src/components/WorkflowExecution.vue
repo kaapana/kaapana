@@ -152,7 +152,10 @@
                         </v-chip>
                       </div>
                     </v-expansion-panel-header>
-                    <v-expansion-panel-content>
+                    <!-- eager: VJSF copies the schema defaults into formData when it
+                         mounts, so a panel left collapsed would submit an empty form
+                         (no sub-tasks, no thread counts) instead of the DAG's defaults. -->
+                    <v-expansion-panel-content eager>
                       <!-- Parameter forms, still rendered by VJSF from the DAG's schema -->
                       <v-jsf
                         v-if="panel.kind === 'schema'"
@@ -663,11 +666,12 @@ export default {
         if (!form || !form.properties) {
           return;
         }
+        const requiredList = Array.isArray(form.required) ? form.required : [];
         Object.keys(form.properties).forEach((key) => {
           const property = form.properties[key];
           if (
             property &&
-            property.required === true &&
+            (property.required === true || requiredList.indexOf(key) !== -1) &&
             property.title &&
             property.title.slice(-2) !== " *"
           ) {
@@ -924,7 +928,13 @@ export default {
         if (key === "oneOf") {
           continue;
         }
-        if (value && typeof value === "object") {
+        if (key === "required" && Array.isArray(value)) {
+          // JSON Schema spells required as a list next to `properties`; the
+          // per-property `required: true` below is the other spelling the DAGs
+          // use. Both have to land as `<form>.properties.<field>.required`,
+          // which is the path shape the validator and panelHasRequired parse.
+          value.forEach((name) => result.push(`${prefix}.properties.${name}.required`));
+        } else if (value && typeof value === "object") {
           this.findRequiredFields(value, result, fullKey);
         } else if (key === "required") {
           result.push(fullKey);
@@ -978,8 +988,8 @@ export default {
             }
           }
           // find req_prop_name in form_name and check if valid
-          // The form key can be missing entirely: a collapsed panel never
-          // mounts its VJSF form, so it never writes its slice of formData.
+          // The form key can be missing entirely: a required field without a
+          // default gets no entry in formData until the user fills it in.
           if (this.formData[form_name] && this.formData[form_name].hasOwnProperty(req_prop_name)) {
             const fieldValue = this.formData[form_name][req_prop_name];
 

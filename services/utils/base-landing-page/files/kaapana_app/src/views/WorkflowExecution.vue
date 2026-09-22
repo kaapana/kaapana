@@ -2,7 +2,7 @@
   <v-container w-50 text-left fluid>
     <IdleTracker />
     <v-row justify="center">
-      <v-col sm="12" md="6" xl="4">
+      <v-col cols="12" lg="10" xl="8">
         <workflow-execution></workflow-execution>
       </v-col>
     </v-row>

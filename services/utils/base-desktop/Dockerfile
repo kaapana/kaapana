@@ -154,14 +154,14 @@ RUN ln -sf libva.so.2.2200.0 /usr/lib/x86_64-linux-gnu/libva.so.2 && ldconfig
 
 # Selkies server (pixelflux/websocket mode), installed from the same ${SELKIES_COMMIT} that built
 # the dashboard above; selkies' pyproject pins pixelflux and pcmflux. evdev + xkbcommon are
-# sdist-only, so install the dev headers to build them and purge again in the same layer
-# (build-essential is already in the base).
+# sdist-only, so install the compilers and dev headers to build them and purge again in the same
+# layer (the base images carry no compilers).
 ARG SELKIES_COMMIT
 RUN --mount=type=bind,from=selkies-src,source=/src,target=/tmp/selkies,rw \
     apt-get update \
-    && apt-get install -y --no-install-recommends python3-dev libxkbcommon-dev pkg-config \
+    && apt-get install -y --no-install-recommends build-essential python3-dev libxkbcommon-dev pkg-config \
     && python3 -m pip install --no-cache-dir /tmp/selkies \
-    && apt-get purge -y python3-dev libxkbcommon-dev pkg-config \
+    && apt-get purge -y build-essential python3-dev libxkbcommon-dev pkg-config \
     && apt-get autoremove -y && apt-get autoclean -y && rm -rf /var/lib/apt/lists/*
 
 # pixelflux uses hardware H.264 (NVENC) when it can dlopen libnvidia-encode, which the NVIDIA

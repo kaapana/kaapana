@@ -23,10 +23,10 @@ data:
   # after what a user wants to do, and entries named after their function rather
   # than the product behind them. Several of its references — the "workflowtasklist",
   # "niftiviewer" and "racoonmonitoring" sections and the "patienterasure",
-  # "deployconfig" and "platformupdate" entries of "system" — belong to applications
-  # that patch themselves into defaultExternalWebpages.json at runtime, so no chart
-  # here ships them; each entry simply does not render while its application is
-  # absent. This default is the one RACOON-specific part of the menu work and is
+  # "deployconfig", "platformupdate" and "dagstudio" entries of "system" — belong to
+  # applications that patch themselves into defaultExternalWebpages.json at runtime,
+  # so no chart here ships them; each entry simply does not render while its
+  # application is absent. This default is the one RACOON-specific part of the menu work and is
   # meant to be dropped wholesale for Kaapana 0.8, whose portal UI builds its menu
   # from ingress annotations instead.
   #
@@ -50,8 +50,9 @@ data:
   # Role-based ACCESS is NOT configured here — entries are filtered per user against
   # the OPA policy, and a group all of whose entries are denied is not drawn at all.
   # That is the only thing keeping the admin applications (Patient Erasure, Deploy
-  # Configuration, Platform Update) out of a normal user's sidebar: they stay out of
-  # allowed_user_endpoints on purpose, so widening that list would expose them here.
+  # Configuration, Platform Update, DAG Studio) out of a normal user's sidebar: they
+  # stay out of allowed_user_endpoints on purpose, so widening that list would expose
+  # them here.
   defaultMenu.json: |-
 {{- if .Values.global.landing_page_menu_b64 }}
 {{ .Values.global.landing_page_menu_b64 | b64dec | indent 4 }}
@@ -94,6 +95,7 @@ data:
           "items": [
             { "label": "Run Workflow", "icon": "mdi-play", "to": "/workflow-execution" },
             { "label": "Workflow Runs", "icon": "mdi-clipboard-text-outline", "to": "/workflows" },
+            { "label": "DAG Studio", "icon": "mdi-graph-outline", "section": "system", "subSection": "dagstudio" },
             { "label": "Task List", "icon": "mdi-format-list-checks", "section": "workflowtasklist", "subSection": "tasklist" },
             { "label": "Running Apps", "icon": "mdi-laptop", "to": "/active-applications" }
           ]

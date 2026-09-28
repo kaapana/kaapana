@@ -11,10 +11,10 @@ rather than loudly, and each is one class below:
   up in everybody's sidebar, because the menu hides such entries only by asking the OPA
   policy.
 
-The second is the reason this file exists. Patient Erasure, Deploy Configuration and
-Platform Update are admin tools whose applications deliberately do *not* allowlist
-themselves for role ``user``; the menu keeps them out of a normal user's sidebar purely
-because ``allowed_user_endpoints`` denies their paths.
+The second is the reason this file exists. Patient Erasure, Deploy Configuration,
+Platform Update and DAG Studio are admin tools whose applications deliberately do *not*
+allowlist themselves for role ``user``; the menu keeps them out of a normal user's
+sidebar purely because ``allowed_user_endpoints`` denies their paths.
 
 Reads the chart templates as text; needs no cluster, no helm and no YAML parser.
 """
@@ -53,18 +53,20 @@ RUNTIME_PATCHED = {
         "patienterasure": "/patient-erasure/",
         "deployconfig": "/deploy-config/",
         "platformupdate": "/platform-update/",
+        "dagstudio": "/dag-studio/",
     },
     # Built client-side from /kaapana-backend/get-os-dashboards, keyed by a slug of the
     # dashboard title. Meta-Dashboard is the one the platform ships.
     "meta": {"meta-dashboard": "/meta/app/dashboards"},
 }
 
-# Entries that must never be reachable without the admin role. The first three are the
+# Entries that must never be reachable without the admin role. The first four are the
 # admin applications above; the rest are raw infrastructure UIs.
 ADMIN_ONLY_LABELS = {
     "Patient Erasure",
     "Deploy Configuration",
     "Platform Update",
+    "DAG Studio",
     "Airflow",
     "Kubernetes",
     "Keycloak",

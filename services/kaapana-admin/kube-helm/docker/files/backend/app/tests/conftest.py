@@ -108,6 +108,7 @@ class FakeCli:
 
 @pytest.fixture
 def fake_cli(tmp_path, monkeypatch):
+    from app import utils
     from app.config import settings
 
     fake = FakeCli(tmp_path)
@@ -130,6 +131,7 @@ def fake_cli(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "helm_platforms_cache", str(tmp_path / "platforms"))
     monkeypatch.setattr(settings, "helm_helpers_cache", str(tmp_path / "helpers"))
     monkeypatch.setattr(settings, "helm_collections_cache", str(tmp_path / "collections"))
+    monkeypatch.setattr(utils, "create_namespace_if_not_exists", lambda namespace: None)
     return fake
 
 

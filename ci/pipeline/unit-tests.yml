@@ -311,6 +311,7 @@ kube_helm_tests:
     - pytest $KAAPANA_DIR/services/kaapana-admin/kube-helm/docker/files/backend/app/tests/test_ttl_cache.py
       $KAAPANA_DIR/services/kaapana-admin/kube-helm/docker/files/backend/app/tests/test_executors.py
       $KAAPANA_DIR/services/kaapana-admin/kube-helm/docker/files/backend/app/tests/test_helm_commands.py
+      $KAAPANA_DIR/services/kaapana-admin/kube-helm/docker/files/backend/app/tests/test_namespaces.py
       $KAAPANA_DIR/services/kaapana-admin/kube-helm/docker/files/backend/app/tests/test_routes.py
       $KAAPANA_DIR/services/kaapana-admin/kube-helm/docker/files/backend/app/tests/test_validation.py
       --junitxml=kube_helm_report.xml

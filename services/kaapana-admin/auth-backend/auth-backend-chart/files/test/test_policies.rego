@@ -38,6 +38,10 @@ test_deny_kubernetes_for_user {
     not allow with input as {"access_token": {"realm_access" : {"roles": ["user"] } }, "requested_prefix": "/kubernetes", "method": "POST"}
 }
 
+test_allow_nninteractive_for_user {
+    allow with input as {"access_token": {"realm_access" : {"roles": ["user"] } }, "requested_prefix": "/nninteractive/infer/segmentation", "method": "POST"}
+}
+
 test_allow_kaapana_backend_for_admin {
     allow with input as {"access_token": {"realm_access" : {"roles": ["admin"] } }, "requested_prefix": "/kaapana-backend/", "method": "POST"}
 }

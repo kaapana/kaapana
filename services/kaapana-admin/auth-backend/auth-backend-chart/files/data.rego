@@ -22,6 +22,7 @@ allowed_user_endpoints := [
     {"path": "^/web-ide", "methods": ["GET","POST","PUT","DELETE"]},
     {"path": "^/minio-console.*", "methods": ["GET","POST","PUT","DELETE"]},
     {"path": "^/ohif.*", "methods": ["GET","POST","PUT","DELETE"]},
+    {"path": "^/nninteractive/.*", "methods": ["GET","POST"]},
     {"path": "^/dicom-web-filter/.*", "methods": ["GET","POST","PUT","DELETE"]},
     {"path": "^/meta/.*", "methods": ["GET","POST","PUT","DELETE"]},
     {"path": "^/slim.*", "methods": ["GET","POST","PUT","DELETE"]},

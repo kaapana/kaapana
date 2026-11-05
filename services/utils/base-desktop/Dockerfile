@@ -155,10 +155,10 @@ RUN ln -sf libva.so.2.2200.0 /usr/lib/x86_64-linux-gnu/libva.so.2 && ldconfig
 # (build-essential is already in the base).
 ARG SELKIES_COMMIT
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends python3-dev libxkbcommon-dev pkg-config \
+    && apt-get install -y --no-install-recommends build-essential python3-dev libxkbcommon-dev pkg-config \
     && python3 -m pip install --no-cache-dir \
         "selkies @ git+https://github.com/selkies-project/selkies.git@${SELKIES_COMMIT}" \
-    && apt-get purge -y python3-dev libxkbcommon-dev pkg-config \
+    && apt-get purge -y build-essential python3-dev libxkbcommon-dev pkg-config \
     && apt-get autoremove -y && apt-get autoclean -y && rm -rf /var/lib/apt/lists/*
 
 # pixelflux uses hardware H.264 (NVENC) when it can dlopen libnvidia-encode, which the NVIDIA

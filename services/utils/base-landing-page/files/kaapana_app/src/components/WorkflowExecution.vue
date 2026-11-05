@@ -1,155 +1,314 @@
 <template>
   <v-card>
     <v-form v-model="valid" ref="executeWorkflow" lazy-validation>
-      <v-card-title class="d-flex justify-space-between">
-        <h5>Workflow Execution</h5>
+      <v-card-title class="d-flex justify-space-between align-center">
+        <div class="d-flex align-center">
+          <v-icon color="primary" class="mr-2">mdi-sitemap-outline</v-icon>
+          <h5>Run Workflow</h5>
+        </div>
         <v-tooltip bottom>
           <template v-slot:activator="{ on, attrs }">
-            <v-btn v-on="on" @click='getKaapanaInstances()' small icon>
-              <v-icon color="primary" dark>
-                mdi-refresh
-              </v-icon>
+            <v-btn
+              v-on="on"
+              v-bind="attrs"
+              @click="refreshClient()"
+              small
+              icon
+              aria-label="Reload workflows and instances"
+            >
+              <v-icon color="primary">mdi-refresh</v-icon>
             </v-btn>
           </template>
-          <span>refresh Workflow Execution component</span>
+          <span>Reload workflows and instances</span>
         </v-tooltip>
       </v-card-title>
+
+      <v-divider></v-divider>
+
       <v-card-text>
-        <v-container>
-          <v-row v-if="available_kaapana_instance_names.length > 1">
-            <v-icon color="primary" class="mx-2" small>mdi-home</v-icon>
-            Local instance: {{ localKaapanaInstance }}
-          </v-row>
-          <v-row v-if="available_kaapana_instance_names.length > 1">
-            <v-col cols="12">
-              <v-select v-model="selected_kaapana_instance_names" :items="available_kaapana_instance_names"
-                label="Runner instances" multiple chips
-                hint="On which instances do you want to execute the workflow?"></v-select>
-            </v-col>
-          </v-row>
-          <!-- DAG: select dag -->
-          <v-row>
-            <v-col cols="12" v-if="available_dags.length">
-              <v-select v-if="selected_kaapana_instance_names.length" v-model="dag_id" :items="available_dags"
-                label="Workflow" chips hint="Workflow to execute" :rules="dagRules()" required></v-select>
-            </v-col>
-            <v-col cols="12" align="center" justify="center" v-else>
-              <v-progress-circular indeterminate color="primary"></v-progress-circular>
-            </v-col>
-          </v-row>
-          <!-- Workflow name -->
-          <v-row v-if="dag_id">
-            <v-col cols="12">
-              <v-text-field label="Workflow name" v-model="workflow_name" :rules="workflownameRules()"
-                required></v-text-field>
-            </v-col>
-            <!-- don't do workflow_id rn-->
-          </v-row>
-          <!-- Data- and Workflow forms -->
-          <v-row v-if="datasets_available" :key="dag_id">
-            <v-col v-for="(schema, name) in schemas" cols="12">
-              <!-- <p>{{name}}</p> -->
-              <a v-if="name === 'documentation_form'" :href="getHref('/docs/' + schema.path)"
-                target="_blank">
-                <span> Link to the documentation </span>
-              </a>
-              <v-jsf v-if="name != 'documentation_form'" v-model="formData[name]" :schema="schema" required="required"></v-jsf>
-            </v-col>
-            <div v-if="hasBackendField">
-              <v-row>
-                  <v-card>
-                  <v-treeview
-                      v-model="selectedItems"
-                      :items="treeItems"
-                      item-key="path"
-                      selectable
-                      activatable
-                      open-on-click
-                      :load-children="fetchChildren"
+        <!-- The three states the old spinner could not tell apart -->
+        <div v-if="loadError" class="text-center py-8">
+          <v-icon color="error" size="64">mdi-alert-circle</v-icon>
+          <p class="mt-4 mb-4 text-body-1 error--text">{{ loadError }}</p>
+          <v-btn color="primary" outlined @click="refreshClient()">Retry</v-btn>
+        </div>
+
+        <div v-else-if="loadingWorkflows" class="text-center py-8">
+          <v-progress-circular indeterminate color="primary" size="64"></v-progress-circular>
+          <p class="mt-4 text-body-1">Loading workflows…</p>
+        </div>
+
+        <div v-else-if="!available_dags.length" class="text-center py-8">
+          <v-icon color="grey" size="64">mdi-tray-remove</v-icon>
+          <p class="mt-4 mb-1 text-body-1">No workflows are available in this project.</p>
+          <p class="text-body-2 grey--text">
+            Ask a project administrator to make workflows available to this project.
+          </p>
+        </div>
+
+        <v-row v-else>
+          <!-- Left pane: pick a workflow -->
+          <v-col v-if="showLeftPane" cols="12" :md="isDialog ? 12 : 4">
+            <workflow-picker
+              v-if="showPicker"
+              ref="picker"
+              :value="dag_id"
+              :dags="available_dags"
+              :compact="isDialog"
+              @input="selectDag"
+            ></workflow-picker>
+            <template v-if="available_kaapana_instance_names.length > 1">
+              <v-divider v-if="showPicker" class="my-3"></v-divider>
+              <div class="text-caption grey--text mb-1">
+                <v-icon small color="primary">mdi-home</v-icon>
+                Local instance: {{ localKaapanaInstance }}
+              </div>
+              <v-select
+                v-model="selected_kaapana_instance_names"
+                :items="available_kaapana_instance_names"
+                label="Runner instances"
+                multiple
+                chips
+                dense
+                hide-details
+              ></v-select>
+            </template>
+          </v-col>
+
+          <v-divider
+            v-if="showLeftPane && !isDialog"
+            vertical
+            class="d-none d-md-block"
+          ></v-divider>
+
+          <!-- Right pane: configure and start -->
+          <v-col cols="12" :md="showLeftPane && !isDialog ? 7 : 12">
+            <div v-if="!dag_id" class="text-center py-8 grey--text">
+              <v-icon size="64" color="grey">mdi-gesture-tap</v-icon>
+              <p class="mt-4 text-body-1">Select a workflow to configure and start it.</p>
+            </div>
+
+            <template v-else>
+              <div class="d-flex align-start mb-3">
+                <div class="flex-grow-1">
+                  <div class="text-caption grey--text">Run Workflow</div>
+                  <div class="text-h6">{{ selectedMeta.title }}</div>
+                  <div class="workflow-execution__dag-id grey--text">{{ dag_id }}</div>
+                </div>
+                <v-tooltip bottom v-if="documentationHref">
+                  <template v-slot:activator="{ on, attrs }">
+                    <v-btn
+                      v-on="on"
+                      v-bind="attrs"
+                      icon
+                      :href="documentationHref"
+                      target="_blank"
+                      aria-label="Open the workflow documentation"
+                    >
+                      <v-icon color="primary">mdi-book-open-variant</v-icon>
+                    </v-btn>
+                  </template>
+                  <span>Open the workflow documentation</span>
+                </v-tooltip>
+              </div>
+
+              <v-sheet
+                v-if="selectedMeta.description"
+                outlined
+                rounded
+                class="pa-3 mb-3 d-flex align-start"
+              >
+                <v-icon small color="grey" class="mr-2">mdi-information-outline</v-icon>
+                <span class="text-body-2">{{ selectedMeta.description }}</span>
+              </v-sheet>
+
+              <v-alert v-if="!datasets_available" type="error" dense text class="mb-3">
+                The selected runner instances have no common allowed datasets.
+              </v-alert>
+
+              <div v-else-if="loadingSchemas" class="text-center py-6">
+                <v-progress-circular indeterminate color="primary"></v-progress-circular>
+                <p class="mt-3 text-body-2">Loading workflow parameters…</p>
+              </div>
+
+              <template v-else>
+                <div v-if="panels.length > 1" class="d-flex justify-end mb-1">
+                  <v-btn x-small text @click="expandAll">Expand all</v-btn>
+                  <v-btn x-small text @click="collapseAll">Collapse all</v-btn>
+                </div>
+
+                <v-expansion-panels v-model="expandedPanels" accordion multiple>
+                  <v-expansion-panel
+                    v-for="panel in panels"
+                    :key="panel.key"
+                    :ref="'panel-' + panel.key"
                   >
-                      <template v-slot:prepend="{ item, open }">
-                      <v-icon v-if="!item.file">
-                          {{ open ? "mdi-folder-open" : "mdi-folder" }}
-                      </v-icon>
-                      <v-icon v-else>
-                          mdi-file-document-outline
-                        </v-icon>
+                    <v-expansion-panel-header>
+                      <div class="d-flex align-center">
+                        <v-icon small color="primary" class="mr-2">{{ panel.icon }}</v-icon>
+                        <span>{{ panel.title }}</span>
+                        <v-chip v-if="panel.count" x-small outlined color="primary" class="ml-2">
+                          {{ panel.count }}
+                        </v-chip>
+                      </div>
+                    </v-expansion-panel-header>
+                    <!-- eager: VJSF copies the schema defaults into formData when it
+                         mounts, so a panel left collapsed would submit an empty form
+                         (no sub-tasks, no thread counts) instead of the DAG's defaults. -->
+                    <v-expansion-panel-content eager>
+                      <!-- Parameter forms, still rendered by VJSF from the DAG's schema -->
+                      <v-jsf
+                        v-if="panel.kind === 'schema'"
+                        v-model="formData[panel.key]"
+                        :schema="schemas[panel.key]"
+                        required="required"
+                      ></v-jsf>
+
+                      <v-treeview
+                        v-else-if="panel.kind === 'files'"
+                        v-model="selectedItems"
+                        :items="treeItems"
+                        item-key="path"
+                        selectable
+                        activatable
+                        open-on-click
+                        :load-children="fetchChildren"
+                      >
+                        <template v-slot:prepend="{ item, open }">
+                          <v-icon v-if="!item.file">
+                            {{ open ? "mdi-folder-open" : "mdi-folder" }}
+                          </v-icon>
+                          <v-icon v-else>mdi-file-document-outline</v-icon>
+                        </template>
+                        <template v-slot:label="{ item }">
+                          <span class="text-wrap">{{ item.name }}</span>
+                        </template>
+                      </v-treeview>
+
+                      <template v-else-if="panel.kind === 'remote'">
+                        <v-select
+                          v-model="selected_remote_instances_w_external_dag_available"
+                          :items="remote_instances_w_external_dag_available"
+                          label="External instance names"
+                          hint="On which remote nodes do you want to execute the workflow?"
+                          persistent-hint
+                          multiple
+                          chips
+                        ></v-select>
+                        <div
+                          v-for="(schema, name) in external_schemas"
+                          :key="'external-' + name"
+                          class="mt-3"
+                        >
+                          <v-jsf
+                            v-model="formData['external_schema_' + name]"
+                            :schema="schema"
+                            required="required"
+                          ></v-jsf>
+                        </div>
                       </template>
-                      <template v-slot:label="{ item }">
-                      <span class="text-wrap">{{ item.name }}</span>
-                      </template>
-                  </v-treeview>
-                  </v-card>
-              </v-row>
-          </div>
-          </v-row>
-          <!-- Select remote instance for remote workflow -->
-          <v-row v-show="remote_instances_w_external_dag_available.length">
-            <v-col cols="12">
-              <h3>Remote Workflow</h3>
-            </v-col>
-            <v-col cols="12">
-              <v-select v-model="selected_remote_instances_w_external_dag_available"
-                :items="remote_instances_w_external_dag_available" label="External Instance names" multiple chips
-                hint="On which (remote) nodes do you want to execute the workflow"></v-select>
-            </v-col>
-          </v-row>
-          <!-- Forms of external workflows -->
-          <v-row v-if="Object.keys(external_schemas).length">
-            <v-col v-for="(schema, name) in external_schemas" cols="12">
-              <p>{{ name }}</p>
-              <v-jsf v-model="formData['external_schema_' + name]" :schema="schema" required="required"></v-jsf>
-            </v-col>
-          </v-row>
-          <!-- Conf data summarizing the configured workflow -->
-          <v-row>
-            <v-col cols="12">
-              <v-tooltip v-model="showConfData" top>
-                <template v-slot:activator="{ on, attrs }">
-                  <v-btn icon v-bind="attrs" v-on="on">
-                    <v-icon color="grey lighten-1">mdi-email</v-icon>
-                  </v-btn>
-                </template>
-                <pre class="text-left">Workflow name: {{ workflow_name }}</pre>
-                <pre class="text-left">Dag id: {{ dag_id }}</pre>
-                <pre class="text-left">
-            Instance name: {{ selected_kaapana_instance_names }}
-          </pre>
-                <pre class="text-left">
-            External instance name: {{
-              selected_remote_instances_w_external_dag_available
-            }}
-          </pre>
-                <pre class="text-left">{{ formDataFormatted }}</pre>
-              </v-tooltip>
-            </v-col>
-          </v-row>
-        </v-container>
+
+                      <v-text-field
+                        v-else-if="panel.kind === 'advanced'"
+                        v-model="workflow_name"
+                        label="Run label"
+                        :placeholder="dag_id"
+                        persistent-placeholder
+                        hint="Shown in the workflow list. The platform appends a unique suffix."
+                        persistent-hint
+                      ></v-text-field>
+                    </v-expansion-panel-content>
+                  </v-expansion-panel>
+                </v-expansion-panels>
+
+                <p v-if="!hasParameters" class="text-body-2 grey--text text-center my-4">
+                  This workflow has no configurable parameters.
+                </p>
+
+                <!-- Replaces the unlabeled envelope: what will actually be submitted -->
+                <v-expansion-panels v-model="reviewPanel" accordion class="mt-3">
+                  <v-expansion-panel>
+                    <v-expansion-panel-header>
+                      <div class="d-flex align-center">
+                        <v-icon small color="primary" class="mr-2">mdi-clipboard-check-outline</v-icon>
+                        <span>Review</span>
+                        <span class="ml-2 text-caption grey--text">{{ reviewSummary }}</span>
+                      </div>
+                    </v-expansion-panel-header>
+                    <v-expansion-panel-content>
+                      <div v-for="row in reviewRows" :key="row.label" class="d-flex py-1">
+                        <span class="text-body-2 grey--text workflow-execution__review-label">
+                          {{ row.label }}
+                        </span>
+                        <span class="text-body-2">{{ row.value }}</span>
+                      </div>
+                      <div
+                        v-for="section in reviewSections"
+                        :key="section.title"
+                        class="mt-3"
+                      >
+                        <div class="text-caption text-uppercase grey--text">{{ section.title }}</div>
+                        <div v-for="row in section.rows" :key="row.label" class="d-flex py-1">
+                          <span class="text-body-2 grey--text workflow-execution__review-label">
+                            {{ row.label }}
+                          </span>
+                          <span class="text-body-2">{{ row.value }}</span>
+                        </div>
+                      </div>
+                    </v-expansion-panel-content>
+                  </v-expansion-panel>
+                </v-expansion-panels>
+              </template>
+            </template>
+          </v-col>
+        </v-row>
       </v-card-text>
-      <v-card-actions v-if="available_dags.length">
-        <v-spacer></v-spacer>
-        <v-btn color="primary" @click="submissionValidator()">
-          Start Workflow
-        </v-btn>
-        <v-btn @click="isDialog ? cancel() : clearForm()">
-          {{ this.isDialog ? "Cancel" : "Clear" }}
-        </v-btn>
-      </v-card-actions>
+
+      <template v-if="dag_id && !loadError">
+        <v-divider></v-divider>
+        <v-card-actions>
+          <v-spacer></v-spacer>
+          <v-btn text :disabled="submitting" @click="isDialog ? cancel() : clearForm()">
+            {{ isDialog ? "Cancel" : "Clear" }}
+          </v-btn>
+          <v-btn
+            color="primary"
+            depressed
+            :loading="submitting"
+            :disabled="submitting || loadingSchemas"
+            @click="submissionValidator()"
+          >
+            <v-icon left>mdi-play</v-icon>
+            Run Workflow
+          </v-btn>
+        </v-card-actions>
+      </template>
     </v-form>
   </v-card>
 </template>
-
 <script>
 import { mapGetters } from "vuex";
 import kaapanaApiService from "@/common/kaapanaApi.service";
+import WorkflowPicker from "@/components/WorkflowPicker.vue";
+import { workflowMeta } from "@/static/workflowCatalog";
 import VJsf from "@koumoul/vjsf/lib/VJsf.js";
 import "@koumoul/vjsf/lib/VJsf.css";
 import "@koumoul/vjsf/lib/deps/third-party.js";
+
+// Headings for the schema sections the workflow backend delivers. Anything not
+// listed here is still rendered, under a title derived from its key.
+const SCHEMA_PANELS = {
+  data_form: { title: "Data", icon: "mdi-database" },
+  workflow_form: { title: "Parameters", icon: "mdi-cog" },
+  federated_form: { title: "Federated", icon: "mdi-lan-connect" },
+  backend_form: { title: "Backend", icon: "mdi-server" },
+};
 
 export default {
   name: "WorkflowExecution",
   components: {
     VJsf,
+    WorkflowPicker,
   },
   data() {
     return this.initialState();
@@ -253,6 +412,8 @@ export default {
       }
       this.datasets_available = true;
       this.processDefaultsFromSettings(this.schemas);
+      this.markRequiredFields();
+      this.seedFormData();
 
       if (this.schemas["data_form"] !== null && this.schemas["data_form"] !== undefined) {
         Object.entries(this.schemas["data_form"]).forEach(([key, value]) => {
@@ -266,6 +427,7 @@ export default {
         });
       }
       // functions have to be called after the schemas are set
+      this.openDefaultPanels();
     },
     external_dag_id() {
       this.external_schemas = {};
@@ -295,12 +457,121 @@ export default {
     formDataFormatted() {
       return this.formatFormData(this.formData);
     },
+    // True while neither the instance nor the dag request has come back yet.
+    loadingWorkflows() {
+      return this.loadingDags;
+    },
+    // The picker only earns its space when there is something to choose from.
+    showPicker() {
+      return this.available_dags.length > 1;
+    },
+    showLeftPane() {
+      return this.showPicker || this.available_kaapana_instance_names.length > 1;
+    },
+    selectedMeta() {
+      return workflowMeta(this.dag_id || "");
+    },
+    documentationHref() {
+      const documentation = this.schemas["documentation_form"];
+      if (!documentation || !documentation.path) {
+        return null;
+      }
+      return this.getHref("/docs/" + documentation.path);
+    },
+    // One entry per section of the form, in the order they are drawn. The
+    // indices double as the v-model of the expansion panels, so the special
+    // sections live in the same list as the schema ones.
+    panels() {
+      const panels = [];
+      Object.keys(this.schemas).forEach((name) => {
+        if (name === "documentation_form") {
+          return;
+        }
+        const known = SCHEMA_PANELS[name];
+        panels.push({
+          key: name,
+          kind: "schema",
+          title: known ? known.title : this.humanizeFormName(name),
+          icon: known ? known.icon : "mdi-cog",
+          count: this.visiblePropertyCount(this.schemas[name]),
+        });
+      });
+      if (this.hasBackendField) {
+        panels.push({ key: "__files__", kind: "files", title: "Files", icon: "mdi-file-tree", count: 0 });
+      }
+      if (this.remote_instances_w_external_dag_available.length) {
+        panels.push({ key: "__remote__", kind: "remote", title: "Remote execution", icon: "mdi-lan", count: 0 });
+      }
+      panels.push({ key: "__advanced__", kind: "advanced", title: "Advanced", icon: "mdi-tune", count: 0 });
+      return panels;
+    },
+    hasParameters() {
+      return this.panels.some(
+        (panel) =>
+          (panel.kind === "schema" && panel.count > 0) ||
+          panel.kind === "files" ||
+          panel.kind === "remote"
+      );
+    },
+    // What the run will be applied to, as one line for the collapsed Review header.
+    dataSummary() {
+      if (this.identifiers.length > 0) {
+        return `${this.identifiers.length} selected series`;
+      }
+      return this.datasetSummary();
+    },
+    reviewSummary() {
+      const parts = [this.dataSummary, this.selected_kaapana_instance_names.join(", ")];
+      return parts.filter((part) => !!part).join(" · ");
+    },
+    reviewRows() {
+      const rows = [
+        { label: "Workflow", value: `${this.selectedMeta.title} (${this.dag_id})` },
+        { label: "Run label", value: this.workflow_name },
+        { label: "Runner instances", value: this.selected_kaapana_instance_names.join(", ") },
+      ];
+      if (this.dataSummary) {
+        rows.push({ label: "Data", value: this.dataSummary });
+      }
+      if (this.selected_remote_instances_w_external_dag_available.length) {
+        rows.push({
+          label: "Remote instances",
+          value: this.selected_remote_instances_w_external_dag_available.join(", "),
+        });
+      }
+      return rows;
+    },
+    // The payload that would be posted, as readable rows instead of raw JSON.
+    reviewSections() {
+      const sections = [];
+      Object.entries(this.formDataFormatted).forEach(([formName, formValue]) => {
+        if (!formValue || typeof formValue !== "object" || Array.isArray(formValue)) {
+          return;
+        }
+        const rows = Object.entries(formValue)
+          .map(([key, value]) => ({
+            label: this.fieldTitle(key),
+            value: this.formatReviewValue(key, value),
+          }))
+          .filter((row) => row.value !== "");
+        if (rows.length) {
+          sections.push({ title: this.humanizeFormName(formName), rows });
+        }
+      });
+      return sections;
+    },
   },
   methods: {
     initialState() {
       return {
         // UI stuff
         valid: false,
+        submitting: false,
+        loadingDags: true,
+        loadingSchemas: false,
+        loadError: null,
+        expandedPanels: [],
+        reviewPanel: undefined,
         // instances
         localKaapanaInstance: {},
         available_kaapana_instance_names: [],
@@ -317,9 +588,10 @@ export default {
         schemas_dict: {},
         external_schemas: {},
         // validation stuff
+        form_requiredFields: [],
         // other stuff
         workflow_name: null, // or to ''
-        showConfData: false,
+        federated_data: false,
         datasets_available: true,
         workflowsSettings: {},
         hasBackendField: false,
@@ -339,6 +611,8 @@ export default {
       this.loadWorkflowSettings();
     },
     refreshClient() {
+      this.loadError = null;
+      this.loadingDags = true;
       this.getKaapanaInstances();
     },
     loadWorkflowSettings() {
@@ -348,11 +622,22 @@ export default {
       }
     },
     clearForm() {
+      // Clearing has to undo everything the user touched, not only the dag:
+      // the file tree and the runner instances survived the old reset.
+      this.selectedItems = [];
+      this.treeItems = [];
+      this.selected_remote_instances_w_external_dag_available = [];
+      if (this.$refs.picker) {
+        this.$refs.picker.clearQuery();
+      }
       this.dag_id = null;
     },
     cancel() {
       this.$emit("cancel");
       this.reset();
+    },
+    selectDag(dagId) {
+      this.dag_id = dagId;
     },
     // methods for form rendering
     formatFormData(formData) {
@@ -370,6 +655,174 @@ export default {
       });
       return formDataFormatted;
     },
+    /**
+     * Appends a star to the label of every property the schema marks required,
+     * so a missing value is visible while filling the form instead of only
+     * after pressing Run. VJSF renders `title` as the field label.
+     */
+    markRequiredFields() {
+      Object.keys(this.schemas).forEach((formName) => {
+        const form = this.schemas[formName];
+        if (!form || !form.properties) {
+          return;
+        }
+        const requiredList = Array.isArray(form.required) ? form.required : [];
+        Object.keys(form.properties).forEach((key) => {
+          const property = form.properties[key];
+          if (
+            property &&
+            (property.required === true || requiredList.indexOf(key) !== -1) &&
+            property.title &&
+            property.title.slice(-2) !== " *"
+          ) {
+            property.title = property.title + " *";
+          }
+        });
+      });
+    },
+    /**
+     * Gives formData a key per form before the panels are drawn. Panels render
+     * lazily, and a key a VJSF form adds to formData after the fact would not be
+     * reactive in Vue 2, so the review section would not see it.
+     */
+    seedFormData() {
+      const seeded = {};
+      Object.keys(this.schemas).forEach((name) => {
+        if (name !== "documentation_form") {
+          seeded[name] = this.formData[name] || {};
+        }
+      });
+      this.formData = seeded;
+    },
+    humanizeFormName(name) {
+      return name
+        .replace(/_form$/, "")
+        .split(/[-_]/)
+        .filter((part) => part.length > 0)
+        .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+        .join(" ");
+    },
+    /** Fields hidden through the user settings must not be counted as content. */
+    visiblePropertyCount(schema) {
+      const properties = schema && schema.properties ? schema.properties : {};
+      return Object.keys(properties).filter((key) => {
+        const property = properties[key] || {};
+        const style = property["x-style"] ? String(property["x-style"]) : "";
+        return style.indexOf("display: none") === -1;
+      }).length;
+    },
+    /** Label a user saw for a schema property, used in messages and the review. */
+    fieldTitle(propertyName) {
+      let title = null;
+      Object.keys(this.schemas).forEach((formName) => {
+        const form = this.schemas[formName];
+        if (!title && form && form.properties && form.properties[propertyName]) {
+          title = form.properties[propertyName].title;
+        }
+      });
+      if (!title) {
+        return propertyName;
+      }
+      return title.replace(/ \*$/, "");
+    },
+    /** Name and size of the chosen dataset, as the backend titled its option. */
+    datasetSummary() {
+      const dataForm = this.formData["data_form"];
+      const schema = this.schemas["data_form"];
+      if (!dataForm || !dataForm.dataset_name || !schema) {
+        return "";
+      }
+      const selected = dataForm.dataset_name;
+      const options =
+        schema.properties && schema.properties.dataset_name
+          ? schema.properties.dataset_name.oneOf || []
+          : [];
+      const match = options.find(
+        (option) => JSON.stringify(option.const) === JSON.stringify(selected)
+      );
+      if (match) {
+        return match.title;
+      }
+      return typeof selected === "object" ? selected.name : String(selected);
+    },
+    formatReviewValue(key, value) {
+      if (value === null || value === undefined || value === "") {
+        return "";
+      }
+      if (key === "dataset_name") {
+        return this.datasetSummary();
+      }
+      if (Array.isArray(value)) {
+        return value.length ? value.join(", ") : "";
+      }
+      if (typeof value === "object") {
+        return value.name ? value.name : JSON.stringify(value);
+      }
+      return String(value);
+    },
+    expandAll() {
+      this.expandedPanels = this.panels.map((panel, index) => index);
+    },
+    collapseAll() {
+      this.expandedPanels = [];
+    },
+    panelHasRequired(formName) {
+      return this.form_requiredFields.some(
+        (field) => field.indexOf(formName + ".") === 0
+      );
+    },
+    /** Opens the sections that need input; the rest starts collapsed. */
+    openDefaultPanels() {
+      this.$nextTick(() => {
+        const indices = [];
+        this.panels.forEach((panel, index) => {
+          if (panel.kind !== "schema") {
+            return;
+          }
+          if (panel.key === "data_form" || this.panelHasRequired(panel.key)) {
+            indices.push(index);
+          }
+        });
+        if (!indices.length) {
+          const first = this.panels.findIndex(
+            (panel) => panel.kind === "schema" && panel.count > 0
+          );
+          if (first !== -1) {
+            indices.push(first);
+          }
+        }
+        this.expandedPanels = indices;
+        this.reviewPanel = undefined;
+      });
+    },
+    /** Opens and scrolls to the section holding a field that failed validation. */
+    revealInvalidField(propertyName) {
+      const formName = Object.keys(this.schemas).find((name) => {
+        const form = this.schemas[name];
+        return !!(form && form.properties && form.properties[propertyName]);
+      });
+      if (!formName) {
+        return;
+      }
+      const index = this.panels.findIndex((panel) => panel.key === formName);
+      if (index === -1) {
+        return;
+      }
+      if (this.expandedPanels.indexOf(index) === -1) {
+        this.expandedPanels.push(index);
+      }
+      this.$nextTick(() => {
+        const panel = this.$refs["panel-" + formName];
+        const target = Array.isArray(panel) ? panel[0] : panel;
+        if (target && this.$vuetify && this.$vuetify.goTo) {
+          try {
+            this.$vuetify.goTo(target, { offset: 40 });
+          } catch (err) {
+            // Scrolling is a nicety; the notification already named the field.
+          }
+        }
+      });
+    },
     async getBackendRootItems() {
       try {
           //clear values
@@ -380,7 +833,7 @@ export default {
             this.treeItems = [];
             return;
           }
-          const response = await kaapanaApiService.kaapanaApiGet(this.backendRoute);          
+          const response = await kaapanaApiService.kaapanaApiGet(this.backendRoute);
           if (response && response.data) {
             this.treeItems = response.data;
           } else {
@@ -398,7 +851,7 @@ export default {
         // Don't fetch for files or already loaded directories
         return;
       }
- 
+
       try {
         // Fetch the children for this directory
         const response = await kaapanaApiService.kaapanaApiGet(this.backendRoute, {prefix :item.path});
@@ -411,7 +864,7 @@ export default {
     },
     /**
     * Set the default value for VJsf schema (workflow form)
-    * for the selected dag, if default value is availabe in 
+    * for the selected dag, if default value is availabe in
     * user settings from local storage
     * Default value in user settings should be under `workflows` key as follows:
     * dagName: {
@@ -419,18 +872,18 @@ export default {
     *            param1Name: 'param1 value',
     *            param2Name: 'param2 Value',
     *        },
-    *        hideOnUI: ['param2Name'],  // if param2Name should be hidden on the workflow form in UI       
+    *        hideOnUI: ['param2Name'],  // if param2Name should be hidden on the workflow form in UI
     *    },
     * }
     * all the dag name and param names should be in camelCase in settings. Dag name and parameter name
-    * in snakecase/dashcase from airflow backend will be converted in camelCase. 
+    * in snakecase/dashcase from airflow backend will be converted in camelCase.
     * e.g. validate-dicoms -> validateDicoms
     * Here is a sample workflow settings example:
     * validateDicoms: {
     *    properties: {
     *            validator_algorithm: 'dciodvfy',
     *            exit_on_error: false,
-    *            tags_whitelist: [], 
+    *            tags_whitelist: [],
     *        },
     *        hideOnUI: ['tags_whitelist'],    // tags-whitelist param won't be visible on the ui while selecting
     *                                        // workflow, but default parameter will be passed to airflow.
@@ -468,12 +921,6 @@ export default {
       }
     },
     // other methods
-    dagRules() {
-      return [(v) => !!v || "Workflow is required"];
-    },
-    workflownameRules() {
-      return [(v) => !!v || "Workflow name is required"];
-    },
     findRequiredFields(obj, result = [], prefix = "") {
       for (const key in obj) {
         const value = obj[key];
@@ -481,7 +928,13 @@ export default {
         if (key === "oneOf") {
           continue;
         }
-        if (value && typeof value === "object") {
+        if (key === "required" && Array.isArray(value)) {
+          // JSON Schema spells required as a list next to `properties`; the
+          // per-property `required: true` below is the other spelling the DAGs
+          // use. Both have to land as `<form>.properties.<field>.required`,
+          // which is the path shape the validator and panelHasRequired parse.
+          value.forEach((name) => result.push(`${prefix}.properties.${name}.required`));
+        } else if (value && typeof value === "object") {
           this.findRequiredFields(value, result, fullKey);
         } else if (key === "required") {
           result.push(fullKey);
@@ -535,9 +988,11 @@ export default {
             }
           }
           // find req_prop_name in form_name and check if valid
-          if (this.formData[form_name].hasOwnProperty(req_prop_name)) {
+          // The form key can be missing entirely: a required field without a
+          // default gets no entry in formData until the user fills it in.
+          if (this.formData[form_name] && this.formData[form_name].hasOwnProperty(req_prop_name)) {
             const fieldValue = this.formData[form_name][req_prop_name];
-            
+
             // Validate arrays - check if array has at least one non-empty element
             // Validate all others, excluding null and "", but allowing 0 or false
             const isValid = Array.isArray(fieldValue)
@@ -563,7 +1018,7 @@ export default {
             this.$notify({
               type: "error",
               title: "Please accept all required confirmations before starting the workflow.",
-              text: `Missing confirmation in: ${failedConfirmations.join(", ")}`,
+              text: `Missing confirmation in: ${failedConfirmations.map((form) => this.humanizeFormName(form)).join(", ")}`,
             });
             return false;
           }
@@ -571,14 +1026,14 @@ export default {
           this.submitWorkflow();
           return true;
         } else {
-          // NOT all checks have been successful --> return false
-          const message = `Validation of form input values failed! Please set required values for ${invalid_fields.join(
-            ", "
-          )}!`;
+          // Name the fields the way they are labelled on screen and open the
+          // section holding the first one, instead of only raising a toast.
+          const labels = invalid_fields.map((field) => this.fieldTitle(field));
           this.$notify({
             type: "error",
-            title: message,
+            title: `Please set required values for ${labels.join(", ")}!`,
           });
+          this.revealInvalidField(invalid_fields[0]);
           return false;
         }
       } else {
@@ -590,6 +1045,17 @@ export default {
         });
         return false;
       }
+    },
+    /** One place to turn a failed request into something the user can act on. */
+    handleLoadError(message, err) {
+      console.log(err);
+      this.loadError = message;
+      this.loadingDags = false;
+      this.loadingSchemas = false;
+      this.$notify({
+        type: "error",
+        title: message,
+      });
     },
     getKaapanaInstances() {
       kaapanaApiService
@@ -611,7 +1077,7 @@ export default {
             .map(({ instance_name }) => instance_name)[0];
         })
         .catch((err) => {
-          console.log(err);
+          this.handleLoadError("The instances could not be loaded.", err);
         });
     },
     getKaapanaInstancesWithExternalDagAvailable() {
@@ -632,9 +1098,14 @@ export default {
         })
         .catch((err) => {
           console.log(err);
+          this.$notify({
+            type: "error",
+            title: "The remote instances for this workflow could not be loaded.",
+          });
         });
     },
     getDags() {
+      this.loadingDags = true;
       kaapanaApiService
         .federatedClientApiPost("/get-dags", {
           instance_names: this.selected_kaapana_instance_names,
@@ -645,14 +1116,16 @@ export default {
           if (this.validDags.length > 0) {
             this.available_dags = response.data.filter(item => this.validDags.includes(item));
           }
+          this.loadingDags = false;
         })
         .catch((err) => {
-          console.log(err);
+          this.handleLoadError("The available workflows could not be loaded.", err);
         });
     },
     // API Calls: Schemas
     getUiFormSchemas() {
       // remove 'undefined' from instance_names list
+      this.loadingSchemas = true;
       kaapanaApiService
         .federatedClientApiPost("/get-ui-form-schemas", {
           workflow_name: this.workflow_name,
@@ -660,9 +1133,10 @@ export default {
         })
         .then((response) => {
           this.schemas_dict = response.data;
+          this.loadingSchemas = false;
         })
         .catch((err) => {
-          console.log(err);
+          this.handleLoadError("The workflow parameters could not be loaded.", err);
         });
     },
     getExternalUiFormSchemas() {
@@ -678,6 +1152,10 @@ export default {
         })
         .catch((err) => {
           console.log(err);
+          this.$notify({
+            type: "error",
+            title: "The parameters of the remote workflow could not be loaded.",
+          });
         });
     },
     submitWorkflow() {
@@ -699,17 +1177,18 @@ export default {
           selectedFilesAndFolders : this.selectedItems,
         };
       }
+      this.submitting = true;
       kaapanaApiService
         .federatedClientApiPost("/workflow", {
-          workflow_name: this.workflow_name,
+          // The run label is optional in the form; the dag id is what the
+          // platform used before it was editable.
+          workflow_name: this.workflow_name || this.dag_id,
           dag_id: this.dag_id,
           instance_names: this.selected_kaapana_instance_names,
           conf_data: this.formatFormData(this.formData),
-          remote: this.remote,
           federated: this.federated_data,
         })
         .then((response) => {
-          // console.log(response);
           this.$notify({
             type: "success",
             title: "Workflow successfully created!",
@@ -723,6 +1202,7 @@ export default {
         })
         .catch((err) => {
           console.log(err);
+          this.submitting = false;
           this.$notify({
             type: "error",
             title: "An error occured during the workflow creation!",
@@ -742,7 +1222,12 @@ export default {
   border: 1px solid red;
 }
 
-.justify-space-between {
-  justify-content: 0;
+.workflow-execution__dag-id {
+  font-family: monospace;
+  font-size: 0.75rem;
+}
+
+.workflow-execution__review-label {
+  min-width: 10rem;
 }
 </style>

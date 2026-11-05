@@ -25,11 +25,11 @@
                 v-card-text
                   span Mattermost
             v-flex(py-1)
-              v-card(href="mailto:racoon-team@dkfz.de?subject=RACOON%20JIP%20Support%20Question" elevation=0)
+              v-card(href="mailto:racoon-team@lists.dkfz.de?subject=RACOON%20JIP%20Support%20Question" elevation=0)
                 v-card-title.justify-center
                   v-icon(x-large) mdi-email
                 v-card-text
-                  span racoon-team@dkfz.de
+                  span racoon-team@lists.dkfz.de
             v-flex(py-1)
               v-card(to="/web/system/Documentation" elevation=0)
                 v-card-title.justify-center

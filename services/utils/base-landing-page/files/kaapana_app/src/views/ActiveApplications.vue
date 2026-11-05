@@ -313,6 +313,9 @@ export default Vue.extend({
         .helmApiGet("/active-applications", {})
         .then((response: any) => {
           const selectedProjectId = (this as any).$store.getters.selectedProject.id;
+          const projectRulePattern = new RegExp(
+            `^\/applications\/project\/${selectedProjectId}\/release\/.+$`
+          );
           // filter and format ingress routes
           const allActiveApplications = response.data
             .filter((item: any) => {
@@ -346,19 +349,23 @@ export default Vue.extend({
                 releaseName: item.release_name,
               };
             });
+          // Prefer the backend-provided project association and only fall back
+          // to ingress path matching for older entries without a project field.
+          const matchesSelectedProject = (item: any) => {
+            if (item.project) {
+              return item.project === selectedProjectId;
+            }
+            return item.paths.every((path: string) => {
+              return projectRulePattern.test(path);
+            });
+          };
           // get applications that are triggered from workflow runs, scoped to the selected project
           this.triggeredApplications = allActiveApplications.filter((item: any) => {
-            return item.fromWorkflowRun === true && item.project === selectedProjectId && !this.finished.includes(item.releaseName);
+            return item.fromWorkflowRun === true && matchesSelectedProject(item) && !this.finished.includes(item.releaseName);
           });
-          // get applications that are not triggered from a workflow run and includes current project name in all paths
+          // get applications that are not triggered from a workflow run and belong to the selected project
           this.projectApplications = allActiveApplications.filter((item: any) => {
-            const rulePattern = new RegExp(
-              `^\/applications\/project\/${selectedProjectId}\/release\/.+$`
-            );
-            let hasProjectURL = item.paths.every((path: string) => {
-              return rulePattern.test(path);
-            });
-            return hasProjectURL && (item.fromWorkflowRun === false);
+            return matchesSelectedProject(item) && (item.fromWorkflowRun === false);
           });
           this.loadingProject = false;
           this.loadingTriggered = false;

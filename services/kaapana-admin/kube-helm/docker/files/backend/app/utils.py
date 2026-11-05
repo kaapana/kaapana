@@ -1093,7 +1093,8 @@ def get_active_apps_from_ingresses(
     Args:
         annotation_filters  List[Dict[str, str]]: A list of dicts to filter by annotations. An ingress matches if **any** filter dict matches (OR logic).
     Returns:
-        List[schemas.ActiveApplication]: A list of ActiveApplication objects.
+        List[schemas.ActiveApplication]: A list of ActiveApplication objects with the
+        project inferred from ingress paths or, if needed, the deployed Helm values.
     Raises:
         kubernetes.client.exceptions.ApiException: If there is an error while fetching the ingresses.
     """
@@ -1103,6 +1104,10 @@ def get_active_apps_from_ingresses(
         if match:
             return match.group(1)
         return ""
+
+    def _extract_project_from_release(release_name: str) -> str:
+        values = helm_helper.helm_get_values(release_name)
+        return values.get("global", {}).get("project_id", "")
 
     # load kube config and get client
     try:
@@ -1135,8 +1140,6 @@ def get_active_apps_from_ingresses(
         # Helm normally injects the release-name annotation. Fall back to the
         # ingress name so older or externally mutated resources stay visible.
         release_name = annotations.get("meta.helm.sh/release-name", ingress.metadata.name)
-        # No need for error logging now that we have a fallback.
-
 
         created_at = ingress.metadata.creation_timestamp.isoformat()
 
@@ -1144,17 +1147,26 @@ def get_active_apps_from_ingresses(
         paths = []
         project = ""
         if ingress.spec.rules:
-            rule = ingress.spec.rules[0]
-            if rule.http and rule.http.paths:
+            for rule in ingress.spec.rules:
+                if not rule.http or not rule.http.paths:
+                    continue
                 for p in rule.http.paths:
                     paths.append(p.path)
                     extracted_project = _extract_project_name(p.path)
-                    # confirm that the project is the same for all paths, raise error if not
+                    if not extracted_project:
+                        continue
+                    # Confirm that all project-scoped paths resolve to the same
+                    # project before returning the application to the UI.
                     if project != "" and extracted_project != project:
                         raise AttributeError(
                             f"Multiple projects found in paths: {paths}"
                         )
                     project = extracted_project
+
+        if not project and release_name:
+            # Some charts or legacy ingresses do not expose the project in the
+            # final route. Fall back to the Helm values used for the release.
+            project = _extract_project_from_release(release_name)
 
         res.append(
             schemas.ActiveApplication(

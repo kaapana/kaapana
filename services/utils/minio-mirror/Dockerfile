@@ -13,6 +13,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends fuse3 && \
 USER 1000
 
 COPY files/start.sh /kaapana/app/
+COPY files/check_host_filesystem.sh /kaapana/app/
 COPY files/input_from_minio.txt /kaapana/app/
 COPY files/output_from_application.txt /kaapana/app/
 COPY files/README.txt /kaapana/app/

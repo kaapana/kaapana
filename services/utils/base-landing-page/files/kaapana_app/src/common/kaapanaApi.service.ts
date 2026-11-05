@@ -46,6 +46,21 @@ import httpClient from './httpClient'
     })
   }
 
+  // Loads the configurable main-menu layout (defaultMenu.json) from the mounted
+  // landing-page-config ConfigMap. Resolves null when the file is missing or
+  // unreadable so the store can fall back to the built-in default menu — this keeps
+  // the sidebar working with ConfigMaps from older chart versions.
+  const getMenu = () => {
+    return new Promise((resolve) => {
+      httpClient.get('/jsons/defaultMenu.json').then((response: { data: any }) => {
+        resolve(response.data)
+      }).catch((error: any) => {
+        console.log('No menu configuration found, using built-in default menu', error)
+        resolve(null)
+      })
+    })
+  }
+
   const getExternalWebpages = () => {
     return new Promise((resolve, reject) => {
 
@@ -94,7 +109,16 @@ import httpClient from './httpClient'
               var dashboards = response.data['dashboards']
               const osDashboardsSubsections: { [k: string]: any } = {};
               dashboards.forEach((title: string, index: any) => {
-                osDashboardsSubsections['osdashboard' + String(index)] =
+                // Keyed by a slug of the title, not by position: the backend
+                // returns the dashboards sorted by title, so an index-based key
+                // silently starts pointing at a different dashboard as soon as
+                // one sorting earlier is created. The configurable menu
+                // references a dashboard by this key, so it has to be stable.
+                // The index is only the fallback for a title that slugifies to
+                // nothing, and the tie-breaker for two titles sharing a slug.
+                const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+                const key = slug && !(slug in osDashboardsSubsections) ? slug : 'osdashboard' + String(index)
+                osDashboardsSubsections[key] =
                 {
                   label: title,
                   linkTo: location.protocol + '//' + location.host + '/meta/app/dashboards#?title=' + title + '&embed=true&_g=()',
@@ -290,6 +314,7 @@ import httpClient from './httpClient'
     helmApiPost,
     helmApiGet,
     getPolicyData,
+    getMenu,
     getExternalWebpages,
     checkUrl,
     federatedClientApiPost,

@@ -116,69 +116,81 @@
           </v-container>
         </div>
 
+        <!--
+          The main menu is no longer hardcoded: it is rendered from the configurable
+          menu layout (defaultMenu.json from the landing-page-config ConfigMap,
+          overridable via the Helm value global.landing_page_menu_b64). sidebarItems
+          expands the layout by resolving externalSection(s) placeholders against
+          the traefik-filtered externalWebpages store data. Role-based visibility
+          still comes from the OPA policy data, but for grouped entries it is
+          applied in sidebarItems rather than here, so that a group nobody may
+          open disappears instead of showing an empty header.
+        -->
         <v-list dense>
-          <v-list-item :to="'/'">
-            <v-list-item-icon>
-              <v-icon>mdi-home</v-icon>
-            </v-list-item-icon>
-            <v-list-item-content>
-              <v-list-item-title>Home</v-list-item-title>
-            </v-list-item-content>
-          </v-list-item>
-          <v-list-group prepend-icon="mdi-gamepad-variant" :value="true">
-            <template v-slot:activator>
-              <v-list-item-title>Workflows</v-list-item-title>
-            </template>
-            <!-- WORKFLOWS -->
-            <v-list-item dense
-              v-for="([title, icon, to], i) in workflowsList"
-              :key="i"
-              :to="to"
-              :value="to"
-              v-if="!mini && isAuthenticated && _checkAuthR(policyData, to, currentUser)"
-            >
-              <v-list-item-action></v-list-item-action>
-              <v-list-item-title>{{ title }}</v-list-item-title>
+          <template v-for="(item, idx) in sidebarItems">
+            <!-- single entry: internal link (e.g. Home, Extensions) or resolved
+                 "webpage" iframe entry (authPath = OPA-checked target path) -->
+            <v-list-item
+              v-if="item.type === 'link' && (item.alwaysVisible || (isAuthenticated && _checkAuthR(policyData, item.authPath, currentUser)))"
+              :key="'menu-' + idx"
+              :to="item.to">
               <v-list-item-icon>
-                <v-icon>{{ icon }}</v-icon>
+                <v-icon>{{ item.icon }}</v-icon>
               </v-list-item-icon>
+              <v-list-item-content>
+                <v-list-item-title>{{ item.label }}</v-list-item-title>
+              </v-list-item-content>
             </v-list-item>
-          </v-list-group>
-          <v-list-group :prepend-icon="section.icon"
-            v-if="isAuthenticated && checkAuthSection(policyData, section, currentUser)"
-            v-for="(section, sectionKey) in externalWebpages" :key="section.id">
-            <template v-slot:activator>
-              <v-list-item-title>{{ section.label }}</v-list-item-title>
-            </template>
-            <v-list-item dense
-              v-if="
-                !mini &&
-                section.subSections &&
-                _checkAuthR(policyData, subSection.linkTo, currentUser)
-              "
-              v-for="(subSection, subSectionKey) in section.subSections"
-              :key="subSection.id"
-              :to="{
-                name: 'ew-section-view',
-                params: { ewSection: sectionKey, ewSubSection: subSectionKey },
-              }">
-              <v-list-item-action></v-list-item-action>
-              <v-list-item-title v-text="subSection.label"></v-list-item-title>
-            </v-list-item>
-          </v-list-group>
-          <!-- EXTENSIONS -->
-          <v-list-item :to="'/extensions'"
-            v-if="isAuthenticated && _checkAuthR(policyData, '/extensions', currentUser)">
-            <v-list-item-action>
-              <!-- <v-icon>mdi-view-comfy</v-icon> -->
-              <!-- <v-icon>mdi-toy-brick-plus</v-icon> -->
-              <v-icon>mdi-puzzle</v-icon>
-            </v-list-item-action>
-            <v-list-item-content>
-              <v-list-item-title>Extensions</v-list-item-title>
-            </v-list-item-content>
-            <v-list-item-icon></v-list-item-icon>
-          </v-list-item>
+            <!-- group mixing internal links and iframe pages; children are
+                 resolved AND policy-filtered in sidebarItems, and a group whose
+                 children all dropped out is not in sidebarItems at all, so no
+                 empty header can appear here -->
+            <v-list-group
+              v-else-if="item.type === 'group'"
+              :key="'menu-' + idx"
+              :prepend-icon="item.icon"
+              :value="item.open === true">
+              <template v-slot:activator>
+                <v-list-item-title>{{ item.label }}</v-list-item-title>
+              </template>
+              <v-list-item dense
+                v-for="(child, childIdx) in item.children"
+                :key="'menu-' + idx + '-' + childIdx"
+                :to="child.to"
+                v-if="!mini"
+              >
+                <v-list-item-action></v-list-item-action>
+                <v-list-item-title>{{ child.label }}</v-list-item-title>
+                <v-list-item-icon>
+                  <v-icon>{{ child.icon }}</v-icon>
+                </v-list-item-icon>
+              </v-list-item>
+            </v-list-group>
+            <!-- external webpage section (iframe views, e.g. Store/Meta/System) -->
+            <v-list-group
+              v-else-if="item.type === 'external' && isAuthenticated && checkAuthSection(policyData, item.section, currentUser)"
+              :key="'menu-' + idx"
+              :prepend-icon="item.section.icon">
+              <template v-slot:activator>
+                <v-list-item-title>{{ item.section.label }}</v-list-item-title>
+              </template>
+              <v-list-item dense
+                v-if="
+                  !mini &&
+                  item.section.subSections &&
+                  _checkAuthR(policyData, subSection.linkTo, currentUser)
+                "
+                v-for="(subSection, subSectionKey) in item.section.subSections"
+                :key="'menu-' + idx + '-' + subSectionKey"
+                :to="{
+                  name: 'ew-section-view',
+                  params: { ewSection: item.sectionKey, ewSubSection: subSectionKey },
+                }">
+                <v-list-item-action></v-list-item-action>
+                <v-list-item-title v-text="subSection.label"></v-list-item-title>
+              </v-list-item>
+            </v-list-group>
+          </template>
         </v-list>
 
         <!-- Sidebar bottom section -->
@@ -228,6 +240,7 @@ import NotificationButton from "@/components/NotificationButton.vue";
 import { settings as defaultSettings } from "@/static/defaultUIConfig";
 import {
   CHECK_AVAILABLE_WEBSITES,
+  LOAD_MENU,
   LOGIN,
   LOGOUT,
   LOAD_COMMON_DATA,
@@ -253,12 +266,119 @@ export default Vue.extend({
       "currentUser",
       "isAuthenticated",
       "externalWebpages",
-      "workflowsList",
+      "menu",
       "commonData",
       "policyData",
       "selectedProject",
       "availableProjects"
     ]),
+    sidebarItems(): any[] {
+      // Expands the configurable menu layout into a flat render list:
+      // - "externalSection" items pin a named section from externalWebpages to a
+      //   fixed position, an "externalSections" item renders all remaining
+      //   (unpinned) sections — so dynamically registered sections (e.g. injected
+      //   into the ConfigMap by platform extensions) still show up automatically.
+      // - "webpage" items and group children referencing {section, subSection}
+      //   resolve against externalWebpages, so single iframe pages can appear as
+      //   top-level entries or be mixed with internal links inside one group.
+      //   Unresolvable references are dropped — that keeps the traefik-route
+      //   gating (entries disappear while the backing app is not installed).
+      // Every produced entry carries authPath, the path checked against the OPA
+      // policy data, so role-based visibility applies uniformly.
+      // mapGetters properties are untyped on `this` inside Vue.extend
+      const self = this as any;
+      const menuItems: any[] = (self.menu && self.menu.items) || [];
+      // The OPA check moved out of the template so that a group can be dropped
+      // when it would render no child at all. checkAuthR reads user.roles
+      // unconditionally, and this runs before login too, so both are guarded
+      // here rather than by a v-if further down.
+      const allowed = (authPath: any) => {
+        if (!self.isAuthenticated || !self.currentUser || !self.currentUser.roles) {
+          return false;
+        }
+        return checkAuthR(self.policyData, authPath, self.currentUser);
+      };
+      const resolveEntry = (entry: any) => {
+        if (entry.section && entry.subSection) {
+          const section = self.externalWebpages[entry.section];
+          const sub =
+            section && section.subSections ? section.subSections[entry.subSection] : null;
+          if (!sub) return null; // not installed / traefik-filtered
+          return {
+            label: entry.label || sub.label,
+            icon: entry.icon,
+            to: {
+              name: "ew-section-view",
+              params: { ewSection: entry.section, ewSubSection: entry.subSection },
+            },
+            authPath: sub.linkTo,
+          };
+        }
+        return { label: entry.label, icon: entry.icon, to: entry.to, authPath: entry.to };
+      };
+      // A section counts as placed once the layout mentions it at all: either
+      // pinned whole, or entry-by-entry through "webpage" items and group
+      // children. Without the latter, a layout that sorts single pages of a
+      // section into its own groups would still get the entire section repeated
+      // by the trailing "externalSections" catch-all.
+      const pinned = new Set<string>();
+      for (const item of menuItems) {
+        if (item.type === "externalSection" && item.section) {
+          pinned.add(item.section);
+        } else if (item.type === "webpage" && item.section) {
+          pinned.add(item.section);
+        } else if (item.type === "group") {
+          for (const child of item.items || []) {
+            if (child.section) pinned.add(child.section);
+          }
+        }
+      }
+      const expanded: any[] = [];
+      for (const item of menuItems) {
+        if (item.type === "externalSection") {
+          if (self.externalWebpages[item.section]) {
+            expanded.push({
+              type: "external",
+              sectionKey: item.section,
+              section: self.externalWebpages[item.section],
+            });
+          }
+        } else if (item.type === "externalSections") {
+          for (const [sectionKey, section] of Object.entries(self.externalWebpages)) {
+            if (!pinned.has(sectionKey)) {
+              expanded.push({ type: "external", sectionKey, section });
+            }
+          }
+        } else if (item.type === "webpage") {
+          // single iframe page as a top-level menu entry (e.g. Projects, Documentation)
+          const resolved = resolveEntry(item);
+          if (resolved) {
+            expanded.push({ type: "link", ...resolved });
+          }
+        } else if (item.type === "group") {
+          const children = (item.items || [])
+            .map(resolveEntry)
+            .filter(Boolean)
+            .filter((child: any) => allowed(child.authPath));
+          // Hide the whole group when no child survived — because the backing
+          // apps are uninstalled, or because the user's roles reach none of
+          // them. An administration group must not leave a bare header behind
+          // for a user who may open nothing inside it.
+          if (children.length) {
+            expanded.push({
+              type: "group",
+              label: item.label,
+              icon: item.icon,
+              open: item.open === true,
+              children,
+            });
+          }
+        } else if (item.type === "link") {
+          expanded.push({ ...item, authPath: item.to });
+        }
+      }
+      return expanded;
+    },
   },
   methods: {
     update_selected_project(newProject:any){
@@ -340,6 +460,8 @@ export default Vue.extend({
   },
   beforeCreate() {
     this.$store.dispatch(CHECK_AVAILABLE_WEBSITES);
+    // Load the configurable main-menu layout (falls back to the built-in default)
+    this.$store.dispatch(LOAD_MENU);
     this.$store.dispatch(LOAD_COMMON_DATA);
     this.$store.dispatch(GET_POLICY_DATA);
     this.$store.dispatch(GET_SELECTED_PROJECT);

@@ -1,6 +1,7 @@
 ---
-# Volumes of multi-installable applications. Same directory as the fast class, but a class of
-# their own lets released-volume-archiver select their Released PVs without parsing names.
+# Application volumes that are discarded on removal, e.g. those of multi-installable applications.
+# Same directory as the fast class, but a class of their own lets released-volume-archiver select
+# their Released PVs without parsing names.
 kind: StorageClass
 apiVersion: storage.k8s.io/v1
 metadata:

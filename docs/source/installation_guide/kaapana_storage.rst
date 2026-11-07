@@ -297,7 +297,7 @@ When using the **microk8s hostpath provisioner**, Kaapana uses the following sto
    * - ``kaapana-hostpath-fast-data-dir``
      - Mapping to Kaapana ``FAST_DATA_DIR``, fast local storage for databases and workflow execution
    * - ``kaapana-hostpath-app-data``
-     - Mapping to Kaapana ``FAST_DATA_DIR``, for applications that can be started several times (e.g. JupyterLab)
+     - Mapping to Kaapana ``FAST_DATA_DIR``, for application volumes that are discarded on removal, e.g. those of applications that can be started several times
 
 
 For hostpath provisioner, the storage classes differ only in their storage location. All use local hostpath directories as their backing storage. This approach is suitable only for single-node deployments where all data resides on one machine.

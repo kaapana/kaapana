@@ -136,10 +136,12 @@ def run_archiver(tmp_path, data_dir, pvs):
     deletes = tmp_path / "deletes.log"
     deletes.touch()
     kubectl = bin_dir / "kubectl"
+    # A delete that waits fails like on a real cluster: the role has no watch verb.
     kubectl.write_text(
         "#!/usr/bin/env bash\n"
         f'[[ "$1 $2" == "get pv" ]] && exec cat "{fixture}"\n'
-        f'[[ "$1 $2" == "delete pv" ]] && {{ echo "$3" >> "{deletes}"; exit 0; }}\n'
+        '[[ "$1 $2" == "delete pv" && " $* " == *" --wait=false "* ]] && '
+        f'{{ echo "$3" >> "{deletes}"; exit 0; }}\n'
         "exit 1\n"
     )
     kubectl.chmod(0o755)

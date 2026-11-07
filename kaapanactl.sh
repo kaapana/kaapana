@@ -2215,6 +2215,7 @@ function setup_storage_provider() {
         STORAGE_CLASS_SLOW="kaapana-hostpath-slow-data-dir"
         STORAGE_CLASS_FAST="kaapana-hostpath-fast-data-dir"
         STORAGE_CLASS_WORKFLOW="kaapana-hostpath-fast-data-dir"
+        STORAGE_CLASS_APP="kaapana-hostpath-app-data"
         if [ -z "${VOLUME_SLOW_DATA}" ]; then
             VOLUME_SLOW_DATA="10Gi"
         fi
@@ -2223,6 +2224,7 @@ function setup_storage_provider() {
         STORAGE_CLASS_SLOW="kaapana-longhorn-slow-data"
         STORAGE_CLASS_FAST="kaapana-longhorn-fast-db"
         STORAGE_CLASS_WORKFLOW="kaapana-longhorn-fast-workflow"
+        STORAGE_CLASS_APP="$STORAGE_CLASS_FAST"
 
         if [ -z "${VOLUME_SLOW_DATA}" ]; then
             echo "${VOLUME_SLOW_DATA}" must be set for Longhorn storage provider.
@@ -2381,10 +2383,10 @@ function setup_storage_classes() {
     KAAPANA_STORAGE_CHARTPATH="$(find_subchart "$WORKDIR" "kaapana-storage-chart")"
 
     # reclaimPolicy is immutable, so switching an existing site to Retain would fail the
-    # helm upgrade. Deleting the two hostpath classes lets helm recreate them; bound PVs,
+    # helm upgrade. Deleting the hostpath classes lets helm recreate them; bound PVs,
     # PVCs and their data are not affected by a StorageClass being replaced.
     microk8s.kubectl delete storageclass kaapana-hostpath-fast-data-dir \
-        kaapana-hostpath-slow-data-dir --ignore-not-found
+        kaapana-hostpath-slow-data-dir kaapana-hostpath-app-data --ignore-not-found
 
     $HELM_EXECUTABLE -n kaapana-system upgrade --install kaapana-storageclass $KAAPANA_STORAGE_CHARTPATH \
         --create-namespace \
@@ -2715,6 +2717,7 @@ function deploy_chart {
     --set-string global.storage_class_fast="$STORAGE_CLASS_FAST" \
     --set-string global.storage_class_slow="$STORAGE_CLASS_SLOW" \
     --set-string global.storage_class_workflow="$STORAGE_CLASS_WORKFLOW" \
+    --set-string global.storage_class_app="$STORAGE_CLASS_APP" \
     --set-string global.main_node_name="$MAIN_NODE_NAME" \
     --set-string global.volume_slow_data="$VOLUME_SLOW_DATA" \
     --set-string global.storage_node="$STORAGE_NODE" \

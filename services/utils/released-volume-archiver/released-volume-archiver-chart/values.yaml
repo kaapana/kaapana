@@ -1,0 +1,18 @@
+---
+global:
+  pull_policy_images: "IfNotPresent"
+
+releasedVolumeArchiver:
+  schedule: "30 3 * * *"
+  # Only Released PVs of this class are archived. On hostpath sites the volumes of
+  # multi-installable applications get it (global.storage_class_app).
+  storageClass: "kaapana-hostpath-app-data"
+  # Archive date folders older than this are deleted.
+  retentionDays: 30
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi

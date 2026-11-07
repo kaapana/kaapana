@@ -296,9 +296,13 @@ When using the **microk8s hostpath provisioner**, Kaapana uses the following sto
      - Mapping to Kaapana ``SLOW_DATA_DIR``, suitable for medical imaging data storage
    * - ``kaapana-hostpath-fast-data-dir``
      - Mapping to Kaapana ``FAST_DATA_DIR``, fast local storage for databases and workflow execution
+   * - ``kaapana-hostpath-app-data``
+     - Mapping to Kaapana ``FAST_DATA_DIR``, for applications that can be started several times (e.g. JupyterLab)
 
 
-For hostpath provisioner, the only difference between storage classes is their storage location. Both use local hostpath directories as their backing storage. This approach is suitable only for single-node deployments where all data resides on one machine.
+For hostpath provisioner, the storage classes differ only in their storage location. All use local hostpath directories as their backing storage. This approach is suitable only for single-node deployments where all data resides on one machine.
+
+With reclaim policy ``Retain``, a removed application's volume directory stays on disk. Every night the ``released-volume-archiver`` job moves the directories of released ``kaapana-hostpath-app-data`` volumes to ``<FAST_DATA_DIR>/archived-volumes/<date>/`` and deletes their PersistentVolumes. It deletes archive folders after 30 days and never touches other classes.
 
 
 Longhorn Storage Classes

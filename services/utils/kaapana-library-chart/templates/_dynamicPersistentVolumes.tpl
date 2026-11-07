@@ -12,6 +12,11 @@
   {{- if not $volume.use_existing_pvc }} 
     {{- $postfix := (has "kaapanamultiinstallable" $keywords) | ternary (printf "-%s" $release_name) "" }}
     {{- $storage_class := $global.storage_class_fast | default "default" -}}
+    {{- /* Volumes of multi-installable apps get their own class so that their Released PVs
+           can be told apart from platform volumes (see released-volume-archiver). */}}
+    {{- if has "kaapanamultiinstallable" $keywords }}
+      {{- $storage_class = $global.storage_class_app | default $storage_class -}}
+    {{- end }}
     {{- $storage := $volume.storage -}}
     {{- $accessMode := "ReadWriteOnce" -}}
 
@@ -34,6 +39,8 @@
     {{- $existing_pvc := lookup "v1" "PersistentVolumeClaim" $namespace $pvc_name }}
     {{- if $existing_pvc }}
       {{- $storage = $existing_pvc.spec.resources.requests.storage -}}
+      {{- /* storageClassName is immutable: a claim created before storage_class_app existed keeps its class. */}}
+      {{- $storage_class = $existing_pvc.spec.storageClassName | default $storage_class -}}
     {{- end }}
 
 ---

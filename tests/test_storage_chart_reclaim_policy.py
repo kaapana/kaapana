@@ -25,5 +25,5 @@ def test_hostpath_reclaim_policy_can_be_set_to_retain():
         for doc in yaml.safe_load_all(rendered)
         if doc and doc.get("provisioner") == "microk8s.io/hostpath"
     ]
-    assert len(hostpath_classes) == 2
+    assert len(hostpath_classes) == 3
     assert all(doc["reclaimPolicy"] == "Retain" for doc in hostpath_classes)

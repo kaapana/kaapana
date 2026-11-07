@@ -69,6 +69,8 @@ dependencies:
     version: 0.0.0
   - name: cert-copy-chart
     version: 0.0.0
+  - name: released-volume-archiver-chart
+    version: 0.0.0
   # BASE
   - name: landing-page-kaapana-chart
     version: 0.0.0

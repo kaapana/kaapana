@@ -63,7 +63,8 @@ while IFS=$'\t' read -r pv path; do
     else
         echo "GONE $pv: $path does not exist"
     fi
-    if kubectl delete pv "$pv" --ignore-not-found; then
+    # --wait=false: waiting needs the watch verb, which the job's role does not grant.
+    if kubectl delete pv "$pv" --ignore-not-found --wait=false; then
         deleted=$((deleted + 1))
     else
         echo "FAIL $pv: could not delete the PersistentVolume"

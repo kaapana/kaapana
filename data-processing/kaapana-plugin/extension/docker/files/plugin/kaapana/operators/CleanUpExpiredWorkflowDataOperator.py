@@ -39,3 +39,8 @@ class CleanUpExpiredWorkflowDataOperator(KaapanaBaseOperator):
             env_vars=env_vars,
             **kwargs,
         )
+
+    def create_conf_configmap(self, context):
+        # The container reads no conf.json, and no workflow cleaner runs after this
+        # operator to delete the ConfigMap, so each run would leave one per namespace.
+        return

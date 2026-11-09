@@ -46,7 +46,6 @@ dag = DAG(
     max_active_runs=1,
     tags=["service"],
     template_undefined=jinja2.Undefined,
-    catchup=False,
 )
 
 @task

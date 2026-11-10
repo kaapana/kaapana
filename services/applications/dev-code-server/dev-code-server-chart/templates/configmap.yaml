@@ -102,7 +102,9 @@ data:
         "security.workspace.trust.startupPrompt": "never",
         "security.workspace.trust.untrustedFiles": "open",
         "extensions.supportUntrustedWorkspaces": true,
-        "workbench.colorTheme": "Default Dark+",
+        // Current theme id: code-server rewrites old ids such as "Default Dark+" at
+        // start, which fails on this read-only file.
+        "workbench.colorTheme": "Dark+",
         // The workspace /kaapana contains the hidden FUSE mount of the project
         // bucket; watching or indexing it would list the whole bucket from MinIO.
         "files.exclude": { "**/.minio-share": true },

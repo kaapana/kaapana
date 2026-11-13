@@ -163,8 +163,9 @@
 
                     <QueryChannelField
                       v-else-if="param.ui_form.type === 'query'"
-                      v-model="formData[fieldKey(param)]"
+                      :model-value="formData[fieldKey(param)]"
                       :ui-form="param.ui_form"
+                      @update:model-value="(v: QuerySelection) => setQuerySelection(param, v)"
                     />
 
                     <v-text-field
@@ -330,7 +331,21 @@ function snapshot() {
   return JSON.stringify([formData.value, cleanupPolicy.value])
 }
 
+// A query field reports its selection as soon as it mounts. That first report
+// completes the field's default, so it moves the clean baseline instead of
+// making the form dirty.
+const reportedQueryFields = new Set<string>()
+
+function setQuerySelection(param: WorkflowParameter, value: QuerySelection) {
+  const key = fieldKey(param)
+  const isDefault = !reportedQueryFields.has(key) && !dirty.value
+  reportedQueryFields.add(key)
+  formData.value[key] = value
+  if (isDefault) initialState = snapshot()
+}
+
 function resetForm() {
+  reportedQueryFields.clear()
   formData.value = Object.fromEntries(parameters.value.map((p) => [fieldKey(p), defaultValue(p)]))
   cleanupPolicy.value = 'on_success'
   generalPanel.value = ['general']

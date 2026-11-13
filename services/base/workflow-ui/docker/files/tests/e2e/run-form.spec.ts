@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, type Page } from '@playwright/test'
 import {
   dialog,
   openRunForm,
@@ -7,6 +7,7 @@ import {
   recordShellMessages,
   toasts,
 } from './fixtures/helpers'
+import { defaultMockData, task, workflow } from './fixtures/mock-backend'
 
 test.describe('run form', () => {
   test('starts a run with the chosen parameters and reports success', async ({ page }) => {
@@ -118,6 +119,62 @@ test.describe('unsaved changes in the run form', () => {
     const form = await openRunForm(page, 'Segmentation')
     await form.getByRole('button', { name: 'Cancel' }).click()
     await expect(dialog(page)).toHaveCount(0)
+  })
+
+  // A workflow with one single-entity query field over the given entity ids.
+  async function openQueryRunForm(page: Page, entityIds: string[]) {
+    const data = defaultMockData()
+    data.workflows.push(
+      workflow({
+        title: 'Finetune',
+        workflow_parameters: [
+          {
+            task_title: 'train',
+            env_variable_name: 'MODEL',
+            ui_form: {
+              type: 'query',
+              title: 'Model',
+              description: 'Base model.',
+              cardinality: 'single',
+            },
+          },
+        ],
+      }),
+    )
+    data.tasks['Finetune-1'] = [task(6, 'train', 'Finetune-1')]
+    const results = entityIds.map((id) => ({
+      id,
+      storage_coordinates: [],
+      metadata: [],
+      outgoing_links: [],
+      incoming_links: [],
+    }))
+    await openWorkflows(page, {
+      data,
+      routes: (p) =>
+        p.route('**/data-api/v1/entities/query', (r) =>
+          r.fulfill({
+            contentType: 'application/json',
+            body: JSON.stringify({ results, total_count: results.length, next_cursor: null }),
+          }),
+        ),
+    })
+    const form = await openRunForm(page, 'Finetune')
+    await expect(form).toContainText(`${results.length} match`)
+    return form
+  }
+
+  test('a query field reporting its initial selection is no change', async ({ page }) => {
+    const form = await openQueryRunForm(page, [])
+    await form.getByRole('button', { name: 'Cancel' }).click()
+    await expect(dialog(page)).toHaveCount(0)
+  })
+
+  test('picking an entity in a query field is a change', async ({ page }) => {
+    const form = await openQueryRunForm(page, ['entity-1'])
+    await form.getByText('entity-1').click()
+    await form.getByRole('button', { name: 'Cancel' }).click()
+    await expect(page.getByText('Discard changes?')).toBeVisible()
   })
 
   test('closing an edited form asks first, and keeping it keeps the values', async ({ page }) => {

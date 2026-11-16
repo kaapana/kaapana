@@ -20,15 +20,21 @@ _QIDO_PAGE = 5000  # instances requested per QIDO page
 @contextmanager
 def _translate_http_errors() -> Iterator[None]:
     """Map a failed DICOMweb request to a :class:`StorageError`: a 4xx keeps its
-    status, a 5xx or an unreachable endpoint becomes a 502.
+    status, an invalid endpoint URL is a 400, a 5xx, an unparsable answer or an
+    unreachable endpoint becomes a 502.
     """
     import requests
+    from requests.exceptions import InvalidSchema, InvalidURL, MissingSchema
 
     try:
         yield
     except requests.HTTPError as exc:
         status = exc.response.status_code
         raise StorageError(status if status < 500 else 502, f"DICOMweb request failed with HTTP {status}") from exc
+    except requests.JSONDecodeError as exc:
+        raise StorageError(502, "DICOMweb endpoint answered with invalid JSON") from exc
+    except (MissingSchema, InvalidSchema, InvalidURL) as exc:
+        raise StorageError(400, "Invalid DICOMweb endpoint URL") from exc
     except requests.RequestException as exc:
         raise StorageError(502, "DICOMweb endpoint unreachable") from exc
 
@@ -62,10 +68,7 @@ def _list_instance_uids(session, series_url: str, headers: dict) -> List[str]:
             try:
                 sop_uid = entry["00080018"]["Value"][0]  # SOPInstanceUID
             except (KeyError, IndexError, TypeError) as exc:
-                raise RuntimeError(
-                    f"QIDO instance listing for {series_url} has an entry without a "
-                    f"SOPInstanceUID; refusing to silently drop an instance"
-                ) from exc
+                raise StorageError(502, "QIDO listing has an entry without a SOPInstanceUID") from exc
             if sop_uid not in seen:
                 seen.add(sop_uid)
                 uids.append(sop_uid)
@@ -83,7 +86,10 @@ def _retrieve_instance(session, url: str, headers: dict) -> bytes:
 
     response = session.get(url, headers=headers, timeout=_TIMEOUT)
     response.raise_for_status()
-    return decoder.MultipartDecoder.from_response(response).parts[0].content
+    try:
+        return decoder.MultipartDecoder.from_response(response).parts[0].content
+    except (decoder.NonMultipartContentTypeException, decoder.ImproperBodyPartContentException, IndexError) as exc:
+        raise StorageError(502, "WADO-RS response is not a DICOM multipart") from exc
 
 
 class PacsBackend(StorageBackend):
@@ -119,12 +125,12 @@ class PacsBackend(StorageBackend):
 
         series_url = f"{base}/studies/{coordinate.study_uid}/series/{coordinate.series_uid}"
 
-        with requests.Session() as session:
+        with requests.Session() as session, _translate_http_errors():
             uids = _list_instance_uids(session, series_url, headers)
             if not uids:
                 # The dicom-web-filter answers 204 for a series outside the caller's
                 # project, so "no instances" is never a successful download.
-                raise RuntimeError(f"QIDO listed no instances for {series_url}")
+                raise StorageError(404, f"No instances visible in series {coordinate.series_uid}")
             for sop_uid in uids:
                 content = _retrieve_instance(session, f"{series_url}/instances/{sop_uid}", headers)
                 yield f"{sop_uid}.dcm", len(content), iter([content])

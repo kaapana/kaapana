@@ -297,6 +297,7 @@ def test_pacs_fetch_raises_on_missing_sop_uid(monkeypatch) -> None:
     import requests
     from app.models import PacsCoordinate
     from app.services.backends import pacs
+    from app.services.backends.base import StorageError
 
     class _Qido:
         status_code = 200
@@ -310,8 +311,10 @@ def test_pacs_fetch_raises_on_missing_sop_uid(monkeypatch) -> None:
     monkeypatch.setattr(requests, "Session", lambda: _FakeSession(lambda *a, **k: _Qido()))
 
     coord = PacsCoordinate(pacs_id="http://pacs", study_uid="s", series_uid="se")
-    with pytest.raises(RuntimeError, match="without a SOPInstanceUID"):
+    with pytest.raises(StorageError) as excinfo:
         list(pacs.PacsBackend().fetch(coord, "tok"))
+    assert excinfo.value.status_code == 502
+    assert excinfo.value.detail == "QIDO listing has an entry without a SOPInstanceUID"
 
 
 def test_pacs_fetch_raises_when_series_lists_no_instances(monkeypatch) -> None:
@@ -320,6 +323,7 @@ def test_pacs_fetch_raises_when_series_lists_no_instances(monkeypatch) -> None:
     import requests
     from app.models import PacsCoordinate
     from app.services.backends import pacs
+    from app.services.backends.base import StorageError
 
     class _NoContent:
         status_code = 204
@@ -333,8 +337,90 @@ def test_pacs_fetch_raises_when_series_lists_no_instances(monkeypatch) -> None:
     monkeypatch.setattr(requests, "Session", lambda: _FakeSession(lambda *a, **k: _NoContent()))
 
     coord = PacsCoordinate(pacs_id="http://pacs", study_uid="s", series_uid="se")
-    with pytest.raises(RuntimeError, match="no instances"):
+    with pytest.raises(StorageError) as excinfo:
         list(pacs.PacsBackend().fetch(coord, "tok"))
+    assert excinfo.value.status_code == 404
+    assert excinfo.value.detail == "No instances visible in series se"
+
+
+@pytest.mark.parametrize("outcome, expected", [(403, 403), (503, 502), ("unreachable", 502)])
+def test_pacs_fetch_maps_filter_rejection_to_its_status(monkeypatch, outcome, expected) -> None:
+    pytest.importorskip("requests")
+    import requests
+    from app.models import PacsCoordinate
+    from app.services.backends import pacs
+    from app.services.backends.base import StorageError
+
+    def _get(url, **kwargs):
+        if outcome == "unreachable":
+            raise requests.ConnectionError("Connection refused")
+        response = requests.Response()
+        response.status_code = outcome
+        response.url = url
+        return response
+
+    monkeypatch.setattr(requests, "Session", lambda: _FakeSession(_get))
+
+    coord = PacsCoordinate(pacs_id="http://pacs", study_uid="s", series_uid="se")
+    with pytest.raises(StorageError) as excinfo:
+        list(pacs.PacsBackend().fetch(coord, "tok"))
+    assert excinfo.value.status_code == expected
+
+
+@pytest.mark.parametrize(
+    "qido, wado, detail",
+    [
+        (("text/html", b"<html>"), None, "DICOMweb endpoint answered with invalid JSON"),
+        (None, ("text/html", b"<html>"), "WADO-RS response is not a DICOM multipart"),
+        (
+            None,
+            ("multipart/related; boundary=B", b"--B\r\nno-headers\r\n--B--"),
+            "WADO-RS response is not a DICOM multipart",
+        ),
+        (None, ("multipart/related; boundary=B", b""), "WADO-RS response is not a DICOM multipart"),
+    ],
+    ids=["qido-not-json", "wado-not-multipart", "wado-part-without-headers", "wado-no-parts"],
+)
+def test_pacs_fetch_maps_unusable_answer_to_502(monkeypatch, qido, wado, detail) -> None:
+    pytest.importorskip("requests_toolbelt")
+    pytest.importorskip("requests")
+    import requests
+    from app.models import PacsCoordinate
+    from app.services.backends import pacs
+    from app.services.backends.base import StorageError
+
+    def _get(url, params=None, **kwargs):
+        if url.endswith("/instances"):
+            first_page = b'[{"00080018": {"Value": ["1.2.3"]}}]' if not (params or {}).get("offset") else b"[]"
+            content_type, content = qido or ("application/dicom+json", first_page)
+        else:
+            content_type, content = wado
+        response = requests.Response()
+        response.status_code = 200
+        response.url = url
+        response.headers["Content-Type"] = content_type
+        response._content = content
+        return response
+
+    monkeypatch.setattr(requests, "Session", lambda: _FakeSession(_get))
+
+    coord = PacsCoordinate(pacs_id="http://pacs", study_uid="s", series_uid="se")
+    with pytest.raises(StorageError) as excinfo:
+        list(pacs.PacsBackend().fetch(coord, "tok"))
+    assert (excinfo.value.status_code, excinfo.value.detail) == (502, detail)
+
+
+@pytest.mark.parametrize("pacs_id", ["not-a-url", "ftp://pacs", "http://"])
+def test_pacs_fetch_rejects_invalid_endpoint_url_with_400(pacs_id) -> None:
+    pytest.importorskip("requests")
+    from app.models import PacsCoordinate
+    from app.services.backends import pacs
+    from app.services.backends.base import StorageError
+
+    coord = PacsCoordinate(pacs_id=pacs_id, study_uid="s", series_uid="se")
+    with pytest.raises(StorageError) as excinfo:
+        list(pacs.PacsBackend().fetch(coord, "tok"))
+    assert (excinfo.value.status_code, excinfo.value.detail) == (400, "Invalid DICOMweb endpoint URL")
 
 
 def test_pacs_fetch_stops_when_server_ignores_offset(monkeypatch) -> None:

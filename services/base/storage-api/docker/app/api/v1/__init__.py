@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import itertools
 import json
 import logging
+from contextlib import contextmanager
 from typing import Iterator, List, Optional, Tuple
 
 from fastapi import APIRouter, File, Form, Header, HTTPException, UploadFile
@@ -29,6 +31,19 @@ def _resolve_token(x_forwarded_access_token: Optional[str], authorization: Optio
     return None
 
 
+@contextmanager
+def _storage_errors() -> Iterator[None]:
+    """Map a backend's ValueError to 400 and a StorageError to its own status instead of a 500."""
+    try:
+        yield
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except StorageError as exc:
+        if exc.status_code >= 500:
+            logger.warning("Store request failed: %s", exc.detail, exc_info=exc)
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+
+
 @router.get("/health")
 def health() -> dict:
     return {"status": "ok"}
@@ -48,8 +63,8 @@ def download(
     x_forwarded_access_token: Optional[str] = Header(default=None),
     authorization: Optional[str] = Header(default=None),
 ) -> StreamingResponse:
-    # Validate every coordinate type up front so unsupported types fail with a
-    # clean 400 before the stream starts (mid-stream errors can't change status).
+    # StreamingResponse sends 200 before pulling the body, so only failures raised here can set the status:
+    # validate every coordinate type up front and pull the first member before answering.
     for item in request.items:
         for coordinate in item.coordinates:
             if get_backend(coordinate.type) is None:
@@ -61,14 +76,17 @@ def download(
     token = _resolve_token(x_forwarded_access_token, authorization)
 
     files = _iter_files(request.items, token)
+    with _storage_errors():
+        first = next(files, None)
+    members = files if first is None else itertools.chain([first], files)
     if request.format == "zip":
         return StreamingResponse(
-            stream_zip(files),
+            stream_zip(members),
             media_type="application/zip",
             headers={"Content-Disposition": "attachment; filename=download.zip"},
         )
     return StreamingResponse(
-        stream_tar(files),
+        stream_tar(members),
         media_type="application/x-tar",
         headers={"Content-Disposition": "attachment; filename=download.tar"},
     )
@@ -106,15 +124,7 @@ def upload(
     token = _resolve_token(x_forwarded_access_token, authorization)
 
     payload = [(f.filename or "object", f.file.read()) for f in files]
-    try:
+    with _storage_errors():
         coordinates = backend.store(target, payload, token)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    except StorageError as exc:
-        # Store-level failure with a known status (e.g. MinIO AccessDenied -> 403);
-        # surface it instead of letting it fall through as a 500.
-        if exc.status_code >= 500:
-            logger.warning("Store request failed: %s", exc.detail, exc_info=exc)
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
     return UploadResponse(coordinates=coordinates)

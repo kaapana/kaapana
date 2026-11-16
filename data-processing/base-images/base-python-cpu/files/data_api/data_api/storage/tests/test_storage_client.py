@@ -263,6 +263,51 @@ async def test_download_entity_does_not_retry_4xx(tmp_path):
     assert exc_info.value.response.status_code == 404
 
 
+async def test_download_entity_4xx_error_names_entity_and_server_detail(tmp_path):
+    calls = {"n": 0}
+
+    class _Detail(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'{"detail": "No instances visible in series se-1"}'
+
+    def handler(request):
+        calls["n"] += 1
+        return httpx.Response(404, stream=_Detail())
+
+    data = _FakeData({"entity-7": [{"type": "pacs", "pacs_id": "p", "study_uid": "s", "series_uid": "se-1"}]})
+    with pytest.raises(httpx.HTTPStatusError) as exc_info:
+        async with StorageClient(base_url="http://s", transport=httpx.MockTransport(handler)) as storage:
+            await storage.download_entities(["entity-7"], tmp_path, data_client=data, retry_backoff=0.0)
+
+    assert calls["n"] == 1
+    assert exc_info.value.response.status_code == 404
+    assert "entity-7" in str(exc_info.value)
+    assert "No instances visible in series se-1" in str(exc_info.value)
+
+
+async def test_download_entity_dropped_stream_names_entity_after_retries(tmp_path):
+    calls = {"n": 0}
+
+    class _Truncated(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"\x00" * 512
+            raise httpx.RemoteProtocolError("peer closed connection without sending complete message body")
+
+    def handler(request):
+        calls["n"] += 1
+        return httpx.Response(200, stream=_Truncated())
+
+    data = _FakeData({"entity-7": [{"type": "s3", "bucket": "b", "key": "k"}]})
+    with pytest.raises(RuntimeError, match="entity entity-7 failed after 2 attempts") as exc_info:
+        async with StorageClient(base_url="http://s", transport=httpx.MockTransport(handler)) as storage:
+            await storage.download_entities(
+                ["entity-7"], tmp_path, data_client=data, download_retries=1, retry_backoff=0.0
+            )
+
+    assert calls["n"] == 2
+    assert isinstance(exc_info.value.__cause__, httpx.TransportError)
+
+
 async def test_download_entity_mid_body_drop_leaves_existing_files_untouched(tmp_path):
     # The realistic failure: the body starts streaming, then the peer goes away.
     calls = {"e1": 0}

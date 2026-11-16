@@ -105,7 +105,14 @@ class StorageClient:
         tmp.close()
         try:
             async with self._client.stream("POST", url, json={"items": items, "format": format}) as response:
-                response.raise_for_status()
+                if not response.is_success:
+                    await response.aread()
+                    ids = [item["id"] for item in items]
+                    raise httpx.HTTPStatusError(
+                        f"storage-api answered {response.status_code} for {ids}: {response.text}",
+                        request=response.request,
+                        response=response,
+                    )
                 with open(tmp_path, "wb") as fh:
                     async for chunk in response.aiter_bytes():
                         fh.write(chunk)
@@ -170,6 +177,7 @@ class StorageClient:
         mid-stream when it restarts) and retryable 5xx/429. The ``/v1/download``
         request body is small replayable JSON, so re-issuing it is safe (unlike a
         streamed upload). Non-retryable errors (4xx, a corrupt archive) fail fast.
+        A 4xx raises ``httpx.HTTPStatusError`` naming the entity; exhausted transport retries raise ``RuntimeError``.
         A failed attempt never touches ``<entity_id>/``: :meth:`download` stages
         the archive in a temp file and unpacks it only once fully received.
         """
@@ -212,6 +220,11 @@ class StorageClient:
                             delay,
                         )
                         await asyncio.sleep(delay)
+                if isinstance(last_exc, httpx.TransportError):
+                    raise RuntimeError(
+                        f"Download of entity {entity_id} failed after {retries + 1} attempt{'s' if retries else ''}: "
+                        f"{last_exc!r}"
+                    ) from last_exc
                 raise last_exc
 
         await asyncio.gather(*(_one(eid) for eid in entity_ids))

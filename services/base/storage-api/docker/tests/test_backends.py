@@ -6,15 +6,126 @@ skipped automatically in the bare venv and run in the container/CI image.
 """
 
 import io
+import socket
+import threading
+import traceback
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
+from urllib.parse import parse_qs
 
 import pytest
 
 
+@contextmanager
+def _sts_server(status: int, body: str):
+    """Answer every POST with ``status``/``body``; yield the endpoint and the requests as sent on the wire."""
+    seen: list = []
+    payload = body.encode()
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            seen.append(
+                {
+                    "path": self.path,
+                    "content_type": self.headers.get("Content-Type"),
+                    "body": self.rfile.read(length).decode(),
+                }
+            )
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+    try:
+        yield f"127.0.0.1:{server.server_port}", seen
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.fixture
+def no_proxy(monkeypatch):
+    """Keep requests from routing the loopback STS fakes through a proxy taken from the environment."""
+    for name in ("http_proxy", "https_proxy", "all_proxy", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.upper(), raising=False)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+
+
+@pytest.mark.usefixtures("no_proxy")
+def test_sts_rejection_is_401_and_token_stays_out_of_url_and_error() -> None:
+    pytest.importorskip("minio")
+    pytest.importorskip("requests")
+    from app.services.backends import s3
+    from app.services.backends.base import StorageError
+
+    token = "secret.jwt&DurationSeconds=900"  # an "&" must not inject STS parameters
+    with _sts_server(400, "<ErrorResponse/>") as (endpoint, seen):
+        with pytest.raises(StorageError) as excinfo:
+            s3._minio_client(token, endpoint)
+
+    assert excinfo.value.status_code == 401
+    assert "secret" not in "".join(traceback.format_exception(excinfo.value))
+    [request] = seen
+    assert request["path"] == "/"
+    assert request["content_type"] == "application/x-www-form-urlencoded"
+    form = parse_qs(request["body"])
+    assert form["WebIdentityToken"] == [token]
+    assert "DurationSeconds" not in form
+
+
+@pytest.mark.usefixtures("no_proxy")
+@pytest.mark.parametrize(
+    "status, body",
+    [
+        (500, "<ErrorResponse/>"),
+        (200, "<html>not xml"),
+        (200, '<R xmlns="https://sts.amazonaws.com/doc/2011-06-15/"/>'),
+        (200, '<R xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><Credentials/></R>'),
+    ],
+    ids=["sts-5xx", "not-xml", "no-credentials", "missing-field"],
+)
+def test_sts_failure_or_unusable_answer_is_502(status, body) -> None:
+    pytest.importorskip("minio")
+    pytest.importorskip("requests")
+    from app.services.backends import s3
+    from app.services.backends.base import StorageError
+
+    with _sts_server(status, body) as (endpoint, _):
+        with pytest.raises(StorageError) as excinfo:
+            s3._minio_client("tok", endpoint)
+    assert excinfo.value.status_code == 502
+
+
+@pytest.mark.usefixtures("no_proxy")
+def test_sts_unreachable_is_502_without_token_in_error() -> None:
+    pytest.importorskip("minio")
+    pytest.importorskip("requests")
+    from app.services.backends import s3
+    from app.services.backends.base import StorageError
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        endpoint = f"127.0.0.1:{sock.getsockname()[1]}"
+    token = "secret.jwt"
+    with pytest.raises(StorageError) as excinfo:
+        s3._minio_client(token, endpoint)
+
+    assert excinfo.value.status_code == 502
+    assert "secret" not in "".join(traceback.format_exception(excinfo.value))
+
+
+@pytest.mark.usefixtures("no_proxy")
 def test_s3_sts_xml_parse_and_client_wiring(monkeypatch) -> None:
     pytest.importorskip("minio")
     pytest.importorskip("requests")
-    import requests
     from app.services.backends import s3
 
     xml = (
@@ -30,20 +141,6 @@ def test_s3_sts_xml_parse_and_client_wiring(monkeypatch) -> None:
         "</AssumeRoleWithWebIdentityResponse>"
     )
 
-    class _Resp:
-        text = xml
-
-        def raise_for_status(self):
-            pass
-
-    captured: dict = {}
-
-    def _fake_post(url, timeout=None):
-        captured["url"] = url
-        return _Resp()
-
-    monkeypatch.setattr(requests, "post", _fake_post)
-
     minio_args: dict = {}
 
     class _FakeMinio:
@@ -58,9 +155,13 @@ def test_s3_sts_xml_parse_and_client_wiring(monkeypatch) -> None:
 
     monkeypatch.setattr("minio.Minio", _FakeMinio)
 
-    s3._minio_client("web-token", "minio-service.services.svc:9000")
+    with _sts_server(200, xml) as (endpoint, seen):
+        s3._minio_client("web-token", endpoint)
 
-    assert "WebIdentityToken=web-token" in captured["url"]
+    [request] = seen
+    assert "web-token" not in request["path"]
+    assert parse_qs(request["body"])["WebIdentityToken"] == ["web-token"]
+    assert minio_args["endpoint"] == endpoint
     assert minio_args["access_key"] == "AK"
     assert minio_args["secret_key"] == "SK"
     assert minio_args["session_token"] == "ST"
@@ -278,6 +379,23 @@ def test_pacs_fetch_stops_when_server_ignores_offset(monkeypatch) -> None:
     assert qido_calls["n"] == 2  # first page adds two, the repeat adds none
 
 
+def test_pacs_fetch_requires_access_token_and_sends_nothing(monkeypatch) -> None:
+    pytest.importorskip("requests")
+    import requests
+    from app.models import PacsCoordinate
+    from app.services.backends import pacs
+    from app.services.backends.base import StorageError
+
+    sent: list = []
+    monkeypatch.setattr(requests, "Session", lambda: _FakeSession(lambda *args, **kwargs: sent.append(args)))
+
+    coord = PacsCoordinate(pacs_id="http://pacs", study_uid="s", series_uid="se")
+    with pytest.raises(StorageError) as excinfo:
+        list(pacs.PacsBackend().fetch(coord, None))
+    assert excinfo.value.status_code == 401
+    assert sent == []
+
+
 class _FakeMinio:
     """Minimal in-memory MinIO stand-in: put/stat/list/stream of objects by key."""
 
@@ -414,9 +532,22 @@ def test_s3_store_requires_access_token() -> None:
     pytest.importorskip("minio")
     from app.models import S3UploadTarget
     from app.services.backends import s3
+    from app.services.backends.base import StorageError
 
-    with pytest.raises(ValueError):
+    with pytest.raises(StorageError) as excinfo:
         s3.S3Backend().store(S3UploadTarget(bucket="b"), [("f", b"x")], None)
+    assert excinfo.value.status_code == 401
+
+
+def test_s3_fetch_requires_access_token() -> None:
+    pytest.importorskip("minio")
+    from app.models import S3Coordinate
+    from app.services.backends import s3
+    from app.services.backends.base import StorageError
+
+    with pytest.raises(StorageError) as excinfo:
+        list(s3.S3Backend().fetch(S3Coordinate(bucket="b", key="k"), None))
+    assert excinfo.value.status_code == 401
 
 
 def _s3_error(status: int, code: str):
@@ -454,45 +585,88 @@ def test_s3_store_translates_access_denied_to_storage_error(monkeypatch):
     assert excinfo.value.status_code == 403
 
 
-def test_s3_store_passes_through_non_4xx_s3_error(monkeypatch):
-    """A genuine upstream 5xx is not the caller's fault — it must stay an
-    S3Error (-> 500), not be masked as a 4xx."""
+@pytest.mark.parametrize("error", ["S3Error", "InvalidResponseError", "retried-503", "dropped-connection"])
+def test_s3_store_maps_upstream_failure_to_502(monkeypatch, error):
     pytest.importorskip("minio")
     from app.models import S3UploadTarget
     from app.services.backends import s3
-    from minio.error import S3Error
+    from app.services.backends.base import StorageError
+    from minio.error import InvalidResponseError
+    from urllib3 import HTTPConnectionPool
+    from urllib3.exceptions import MaxRetryError, ProtocolError, ResponseError
+
+    # minio's urllib3 pool retries 5xx and dropped connections on PUT/GET, then raises MaxRetryError.
+    pool = HTTPConnectionPool("minio", 9000)
+    raised = {
+        "S3Error": _s3_error(500, "InternalError"),
+        "InvalidResponseError": InvalidResponseError(502, "text/html", "<html>Bad Gateway</html>"),
+        "retried-503": MaxRetryError(pool, "/proj/p/f.bin", ResponseError("too many 503 error responses")),
+        "dropped-connection": MaxRetryError(pool, "/proj/p/f.bin", ProtocolError("Connection aborted.")),
+    }[error]
 
     class _FailingMinio:
         def put_object(self, bucket, key, data, length):
-            raise _s3_error(500, "InternalError")
+            raise raised
 
     monkeypatch.setattr(s3, "_minio_client", lambda token, endpoint: _FailingMinio())
     target = S3UploadTarget(bucket="proj", key_prefix="p/", unit="file")
 
-    with pytest.raises(S3Error):
+    with pytest.raises(StorageError) as excinfo:
         s3.S3Backend().store(target, [("f.bin", b"x")], "tok")
+    assert excinfo.value.status_code == 502
 
 
-def test_pacs_store_stows_multipart_and_returns_one_coord_per_series(monkeypatch):
-    pydicom = pytest.importorskip("pydicom")
+def _dicom(study: str, series: str, sop: str) -> bytes:
+    import pydicom
+
+    ds = pydicom.dataset.Dataset()
+    ds.SOPInstanceUID = sop
+    ds.StudyInstanceUID = study
+    ds.SeriesInstanceUID = series
+    file_meta = pydicom.dataset.FileMetaDataset()
+    file_meta.MediaStorageSOPClassUID = pydicom.uid.SecondaryCaptureImageStorage
+    file_meta.MediaStorageSOPInstanceUID = sop
+    file_meta.TransferSyntaxUID = pydicom.uid.ExplicitVRLittleEndian
+    fds = pydicom.dataset.FileDataset("x.dcm", ds, file_meta=file_meta, preamble=b"\x00" * 128)
+    buf = io.BytesIO()
+    fds.save_as(buf, write_like_original=False)
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("outcome, expected", [(403, 403), (503, 502), ("unreachable", 502)])
+def test_pacs_store_maps_stow_failure_to_storage_error(monkeypatch, outcome, expected):
+    pytest.importorskip("pydicom")
     pytest.importorskip("requests")
     import requests
     from app.models import PacsUploadTarget
     from app.services.backends import pacs
+    from app.services.backends.base import StorageError
 
-    def _dicom(study: str, series: str, sop: str) -> bytes:
-        ds = pydicom.dataset.Dataset()
-        ds.SOPInstanceUID = sop
-        ds.StudyInstanceUID = study
-        ds.SeriesInstanceUID = series
-        file_meta = pydicom.dataset.FileMetaDataset()
-        file_meta.MediaStorageSOPClassUID = pydicom.uid.SecondaryCaptureImageStorage
-        file_meta.MediaStorageSOPInstanceUID = sop
-        file_meta.TransferSyntaxUID = pydicom.uid.ExplicitVRLittleEndian
-        fds = pydicom.dataset.FileDataset("x.dcm", ds, file_meta=file_meta, preamble=b"\x00" * 128)
-        buf = io.BytesIO()
-        fds.save_as(buf, write_like_original=False)
-        return buf.getvalue()
+    def _post(*args, **kwargs):
+        if outcome == "unreachable":
+            raise requests.ConnectionError("Connection refused")
+        response = requests.Response()
+        response.status_code = outcome
+        response.url = "http://pacs/studies"
+        return response
+
+    monkeypatch.setattr(requests, "post", _post)
+
+    with pytest.raises(StorageError) as excinfo:
+        pacs.PacsBackend().store(
+            PacsUploadTarget(pacs_id="http://pacs"),
+            [("a.dcm", _dicom("1.2.3", "1.2.3.4", "1.2.3.4.5"))],
+            "tok",
+        )
+    assert excinfo.value.status_code == expected
+
+
+def test_pacs_store_stows_multipart_and_returns_one_coord_per_series(monkeypatch):
+    pytest.importorskip("pydicom")
+    pytest.importorskip("requests")
+    import requests
+    from app.models import PacsUploadTarget
+    from app.services.backends import pacs
 
     captured: dict = {}
 

@@ -20,20 +20,21 @@ _CHUNK_SIZE = 1 << 20  # 1 MiB — bound the bytes resident while streaming a me
 
 @contextmanager
 def _translate_s3_errors() -> Iterator[None]:
-    """Map a MinIO ``S3Error`` that carries a 4xx (e.g. ``AccessDenied`` -> 403)
-    to a neutral :class:`StorageError`, so the API returns that status instead
-    of a 500. Anything else (5xx, no status) propagates unchanged — a genuine
-    upstream failure should still surface as a 500.
+    """Map a MinIO failure to a :class:`StorageError`: an ``S3Error`` that carries
+    a 4xx (e.g. ``AccessDenied`` -> 403) keeps that status; anything else is the
+    store's fault and becomes a 502. That includes urllib3's ``MaxRetryError``,
+    which minio raises once its pool has retried a 5xx or a dropped connection.
     """
-    from minio.error import S3Error
+    from minio.error import MinioException, S3Error
+    from urllib3.exceptions import HTTPError
 
     try:
         yield
-    except S3Error as exc:
-        status = getattr(exc.response, "status", None)
+    except (MinioException, HTTPError) as exc:
+        status = getattr(exc.response, "status", None) if isinstance(exc, S3Error) else None
         if isinstance(status, int) and 400 <= status < 500:
             raise StorageError(status, exc.message or exc.code or "Object store request rejected") from exc
-        raise
+        raise StorageError(502, "Object store request failed") from exc
 
 
 def _safe_relpath(filename: str) -> str:
@@ -51,26 +52,36 @@ def _safe_relpath(filename: str) -> str:
 def _minio_client(access_token: str, endpoint: str):
     """Exchange the caller's access token for temporary MinIO credentials.
 
-    Mirrors ``kaapanapy.helper.HelperMinioSessionManager`` (AssumeRoleWith-
-    WebIdentity) so storage-api needs no static MinIO secret and inherits the
-    caller's project scope.
+    Uses AssumeRoleWithWebIdentity so storage-api needs no static MinIO secret
+    and inherits the caller's project scope.
     """
     import requests
     from minio import Minio
 
-    response = requests.post(
-        f"http://{endpoint}?Action=AssumeRoleWithWebIdentity&WebIdentityToken={access_token}&Version=2011-06-15",
-        timeout=_TIMEOUT,
-    )
-    response.raise_for_status()
-    creds = ET.fromstring(response.text).find(".//ns:Credentials", _STS_NS)
+    try:
+        # Token in the form body, never the URL: request errors quote the URL, so it would reach the log.
+        response = requests.post(
+            f"http://{endpoint}",
+            data={"Action": "AssumeRoleWithWebIdentity", "WebIdentityToken": access_token, "Version": "2011-06-15"},
+            timeout=_TIMEOUT,
+        )
+    except requests.RequestException as exc:
+        raise StorageError(502, "Object store STS unreachable") from exc
+    if not response.ok:
+        if response.status_code < 500:
+            raise StorageError(401, f"Object store rejected the access token (STS HTTP {response.status_code})")
+        raise StorageError(502, f"Object store STS failed (HTTP {response.status_code})")
+    try:
+        creds = ET.fromstring(response.text).find(".//ns:Credentials", _STS_NS)
+    except ET.ParseError as exc:
+        raise StorageError(502, "MinIO STS response did not contain credentials") from exc
     if creds is None:
-        raise ValueError("MinIO STS response did not contain credentials")
+        raise StorageError(502, "MinIO STS response did not contain credentials")
 
     def _field(tag: str) -> str:
         element = creds.find(f"ns:{tag}", _STS_NS)
         if element is None or element.text is None:
-            raise ValueError(f"MinIO STS response missing credential field '{tag}'")
+            raise StorageError(502, f"MinIO STS response missing credential field '{tag}'")
         return element.text
 
     return Minio(
@@ -111,7 +122,7 @@ class S3Backend(StorageBackend):
         self, coordinate: S3Coordinate, access_token: Optional[str]
     ) -> Iterator[Tuple[str, int, Iterator[bytes]]]:
         if not access_token:
-            raise ValueError("S3 download requires an access token for web-identity auth")
+            raise StorageError(401, "Missing access token")
 
         endpoint = get_settings().minio_url
         client = _minio_client(access_token, endpoint)
@@ -144,7 +155,7 @@ class S3Backend(StorageBackend):
         access_token: Optional[str],
     ) -> List[S3Coordinate]:
         if not access_token:
-            raise ValueError("S3 upload requires an access token for web-identity auth")
+            raise StorageError(401, "Missing access token")
 
         endpoint = get_settings().minio_url
         client = _minio_client(access_token, endpoint)

@@ -2,18 +2,35 @@ from __future__ import annotations
 
 import logging
 import uuid
+from contextlib import contextmanager
 from io import BytesIO
 from typing import Iterable, Iterator, List, Optional, Tuple
 
 from app.config import get_settings
 from app.models import PacsCoordinate
 
-from .base import StorageBackend
+from .base import StorageBackend, StorageError
 
 logger = logging.getLogger(__name__)
 
 _TIMEOUT = 300
 _QIDO_PAGE = 5000  # instances requested per QIDO page
+
+
+@contextmanager
+def _translate_http_errors() -> Iterator[None]:
+    """Map a failed DICOMweb request to a :class:`StorageError`: a 4xx keeps its
+    status, a 5xx or an unreachable endpoint becomes a 502.
+    """
+    import requests
+
+    try:
+        yield
+    except requests.HTTPError as exc:
+        status = exc.response.status_code
+        raise StorageError(status if status < 500 else 502, f"DICOMweb request failed with HTTP {status}") from exc
+    except requests.RequestException as exc:
+        raise StorageError(502, "DICOMweb endpoint unreachable") from exc
 
 
 def _list_instance_uids(session, series_url: str, headers: dict) -> List[str]:
@@ -94,11 +111,11 @@ class PacsBackend(StorageBackend):
         if not coordinate.series_uid:
             raise ValueError("PACS download requires a series_uid")
 
+        if not access_token:
+            raise StorageError(401, "Missing access token")
+
         base = (coordinate.pacs_id or get_settings().dicom_wadors_endpoint).rstrip("/")
-        headers = {}
-        if access_token:
-            headers["Authorization"] = f"Bearer {access_token}"
-            headers["x-forwarded-access-token"] = access_token
+        headers = {"Authorization": f"Bearer {access_token}", "x-forwarded-access-token": access_token}
 
         series_url = f"{base}/studies/{coordinate.study_uid}/series/{coordinate.series_uid}"
 
@@ -127,6 +144,10 @@ class PacsBackend(StorageBackend):
         """
         import pydicom
         import requests
+        from pydicom.errors import InvalidDicomError
+
+        if not access_token:
+            raise StorageError(401, "Missing access token")
 
         base = (target.pacs_id or get_settings().dicom_stowrs_endpoint).rstrip("/")
 
@@ -135,8 +156,15 @@ class PacsBackend(StorageBackend):
 
         series: "dict[Tuple[str, str], None]" = {}
         for filename, content in files:
-            ds = pydicom.dcmread(BytesIO(content), stop_before_pixels=True)
-            series.setdefault((str(ds.StudyInstanceUID), str(ds.SeriesInstanceUID)))
+            try:
+                ds = pydicom.dcmread(BytesIO(content), stop_before_pixels=True)
+            except InvalidDicomError:
+                ds = None
+            study_uid = getattr(ds, "StudyInstanceUID", None)
+            series_uid = getattr(ds, "SeriesInstanceUID", None)
+            if not (study_uid and series_uid):
+                raise ValueError(f"{filename}: not a DICOM instance with Study/Series Instance UID")
+            series.setdefault((str(study_uid), str(series_uid)))
             body_parts.append(
                 (f"--{boundary}\r\nContent-Type: application/dicom\r\nContent-Length: {len(content)}\r\n\r\n").encode()
                 + content
@@ -149,13 +177,13 @@ class PacsBackend(StorageBackend):
         headers = {
             "Content-Type": (f'multipart/related; type="application/dicom"; boundary={boundary}'),
             "Accept": "application/dicom+json",
+            "Authorization": f"Bearer {access_token}",
+            "x-forwarded-access-token": access_token,
         }
-        if access_token:
-            headers["Authorization"] = f"Bearer {access_token}"
-            headers["x-forwarded-access-token"] = access_token
 
-        response = requests.post(f"{base}/studies", data=body, headers=headers, timeout=_TIMEOUT)
-        response.raise_for_status()
+        with _translate_http_errors():
+            response = requests.post(f"{base}/studies", data=body, headers=headers, timeout=_TIMEOUT)
+            response.raise_for_status()
 
         return [
             PacsCoordinate(

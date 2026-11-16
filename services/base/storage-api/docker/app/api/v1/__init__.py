@@ -113,6 +113,8 @@ def upload(
     except StorageError as exc:
         # Store-level failure with a known status (e.g. MinIO AccessDenied -> 403);
         # surface it instead of letting it fall through as a 500.
+        if exc.status_code >= 500:
+            logger.warning("Store request failed: %s", exc.detail, exc_info=exc)
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
     return UploadResponse(coordinates=coordinates)

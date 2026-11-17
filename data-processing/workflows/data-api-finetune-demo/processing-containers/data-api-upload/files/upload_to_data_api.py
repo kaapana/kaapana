@@ -6,11 +6,18 @@ Reads the files produced by an upstream task on its input channel plus an
 1. uploads the files to the target store via the storage-api (``StorageClient``)
    — model files / arbitrary bytes go to S3; DICOM would STOW-RS to PACS — and
    gets back concrete storage coordinates;
-2. mints a NEW Data API entity carrying those coordinates;
-3. attaches the manifest's domain metadata (e.g. ``model``);
-4. stamps a ``provenance`` entry from the trusted run-context env injected by the
-   KaapanaTaskOperator (which workflow / run / task / image), plus the manifest's
-   upstream entity IDs (lineage).
+2. creates a NEW Data API entity carrying those coordinates, the manifest's domain
+   metadata (e.g. ``model``), the project's ``permissions`` and a ``provenance``
+   entry from the trusted run-context env injected by the KaapanaTaskOperator
+   (which workflow / run / task / image), plus the manifest's upstream entity IDs
+   (lineage).
+
+The entity carries the alternative identifier
+``workflow-task:<dag id>/<run id>/<task id>`` and the bytes go under a key prefix
+derived from it: a retry of the task stops if an earlier attempt already wrote the
+entity, and otherwise writes the same object keys again. Files an earlier attempt
+uploaded under the same names are overwritten; files under other names stay under
+the prefix.
 
 Provenance is operator-owned: it is built from env the platform injects, never
 read from the manifest, so a producing task cannot forge "who made this". (This
@@ -24,6 +31,7 @@ import json
 import logging
 import os
 import uuid
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Tuple
@@ -36,6 +44,9 @@ logger = logging.getLogger("data-api-upload")
 
 UPLOAD_MANIFEST_NAME = "upload_manifest.json"
 PROVENANCE_KEY = "provenance"
+PERMISSIONS_KEY = "permissions"
+# The Data API's limit for one alternative identifier.
+MAX_IDENTIFIER_LENGTH = 512
 
 # The project bucket ("project-{short_id}") is shared with all other project data
 # (incoming DICOM, workflow results, app I/O). Namespace every data-api write under
@@ -43,12 +54,12 @@ PROVENANCE_KEY = "provenance"
 DATA_API_PREFIX = "data-api"
 
 
-def _collect_files(channel: Path) -> List[Tuple[str, bytes]]:
-    """Read every file under ``channel`` except the manifest control file."""
-    files: List[Tuple[str, bytes]] = []
+def _collect_files(channel: Path) -> List[Tuple[str, Path]]:
+    """List every file under ``channel`` except the manifest control file."""
+    files: List[Tuple[str, Path]] = []
     for path in sorted(channel.rglob("*")):
         if path.is_file() and path.name != UPLOAD_MANIFEST_NAME:
-            files.append((path.relative_to(channel).as_posix(), path.read_bytes()))
+            files.append((path.relative_to(channel).as_posix(), path))
     return files
 
 
@@ -59,15 +70,17 @@ def _require_run_context() -> None:
     (the next run's model picker is scoped by it). If the KaapanaTaskOperator's
     env injection didn't reach the pod, an upload would otherwise succeed with
     empty provenance and the model would be SILENTLY unselectable next run — the
-    worst failure to debug. These vars are always present in a real Task-API pod,
-    so this guard only fires when something is genuinely broken.
+    worst failure to debug. The task id completes the entity's retry identity, the
+    project its ``permissions``. These vars are always present in a real Task-API
+    pod, so this guard only fires when something is genuinely broken.
     """
-    missing = [key for key in ("KAAPANA_DAG_ID", "KAAPANA_WORKFLOW_RUN_ID") if not os.environ.get(key)]
+    required = ("KAAPANA_DAG_ID", "KAAPANA_WORKFLOW_RUN_ID", "KAAPANA_TASK_ID", "KAAPANA_PROJECT_IDENTIFIER")
+    missing = [key for key in required if not os.environ.get(key)]
     if missing:
         raise RuntimeError(
             f"Missing run-context env {missing}; the KaapanaTaskOperator must inject "
-            "it. Refusing to write a model with empty provenance (it would be "
-            "unselectable on the next run)."
+            "it. Refusing to write a model without its provenance, retry identity "
+            "and project."
         )
 
 
@@ -109,7 +122,7 @@ def _project_bucket() -> str:
     return bucket
 
 
-def _s3_target(entity_id: str) -> dict:
+def _s3_target(upload_id: str) -> dict:
     """Bucket + per-run key prefix for the model bytes.
 
     Bucket: explicit ``UPLOAD_S3_BUCKET`` override, else the project bucket inferred
@@ -123,7 +136,7 @@ def _s3_target(entity_id: str) -> dict:
         raise RuntimeError("No S3 bucket: set UPLOAD_S3_BUCKET or KAAPANA_PROJECT_IDENTIFIER")
     return {
         "bucket": bucket,
-        "key_prefix": f"{DATA_API_PREFIX}/{entity_id}/",
+        "key_prefix": f"{DATA_API_PREFIX}/{upload_id}/",
     }
 
 
@@ -147,7 +160,16 @@ async def _amain() -> None:
         raise RuntimeError(f"No files to upload on the input channel {args.input}")
     logger.info("Collected %d file(s) from input channel %s", len(files), args.input)
 
-    entity_id = str(uuid.uuid4())
+    task_identifier = (
+        f"workflow-task:{os.environ['KAAPANA_DAG_ID']}/{os.environ['KAAPANA_WORKFLOW_RUN_ID']}"
+        f"/{os.environ['KAAPANA_TASK_ID']}"
+    )
+    if len(task_identifier) > MAX_IDENTIFIER_LENGTH:
+        raise RuntimeError(
+            f"Task identifier {task_identifier!r} has {len(task_identifier)} characters; the Data API "
+            f"stores at most {MAX_IDENTIFIER_LENGTH}. Refusing to upload bytes no entity could reference."
+        )
+    upload_id = str(uuid.uuid5(uuid.NAMESPACE_URL, task_identifier))
     store = manifest.get("store", "s3")
     # "folder" (default): the artifact is the whole channel, stored under one prefix
     # and addressed by a single folder coordinate. "file": exactly one file, addressed
@@ -160,41 +182,60 @@ async def _amain() -> None:
             f"Manifest declares unit 'file' but {len(files)} files are on the input "
             f"channel {args.input}; use 'folder' for multi-file artifacts"
         )
-    target = _s3_target(entity_id) if store == "s3" else manifest.get("target", {})
+    target = _s3_target(upload_id) if store == "s3" else manifest.get("target", {})
     if store == "s3":
         target = {**target, "unit": unit}
 
+    written_by_this_task = {
+        "type": "filter",
+        "field": "alternative_identifiers",
+        "op": "contains",
+        "value": task_identifier,
+    }
+    # Trusted entries last: the manifest cannot supply its own provenance or project.
+    metadata = {
+        **manifest.get("metadata", {}),
+        PROVENANCE_KEY: _build_provenance(manifest.get("upstream_entity_ids", [])),
+        PERMISSIONS_KEY: {"project": os.environ["KAAPANA_PROJECT_IDENTIFIER"], "owner": None},
+    }
+
     access_token = get_project_user_access_token()
     async with DataClient(access_token=access_token) as data, StorageClient(access_token=access_token) as storage:
-        # Bytes first: a later failure orphans a GC-able object, not a dangling
-        # coordinate. The returned coordinates are already in the Data API's
-        # flat coordinate shape (type + store fields).
+        earlier = (await data.query(where=written_by_this_task, limit=1))["results"]
+        if earlier:
+            logger.info("An earlier attempt of %s already wrote entity %s", task_identifier, earlier[0]["id"])
+            return
+
+        # Bytes first: a later failure leaves objects a retry writes again under the
+        # same keys, not a dangling coordinate. The returned coordinates are already in the Data
+        # API's flat coordinate shape (type + store fields).
         logger.info(
-            "Uploading bytes to store=%s (unit=%s) for entity %s",
+            "Uploading bytes to store=%s (unit=%s) for %s",
             store,
             unit,
-            entity_id,
+            task_identifier,
         )
-        coordinates = await storage.upload(files, store=store, target=target)
+        with ExitStack() as stack:
+            handles = [(name, stack.enter_context(path.open("rb"))) for name, path in files]
+            coordinates = await storage.upload(handles, store=store, target=target)
 
-        logger.info("Creating Data API entity %s", entity_id)
-        await data.create_entity({"id": entity_id, "storage_coordinates": coordinates, "metadata": []})
-        for key, value in manifest.get("metadata", {}).items():
-            logger.info("Attaching metadata '%s' to entity %s", key, entity_id)
-            await data.attach_metadata(entity_id, key, value)
-        await data.attach_metadata(
-            entity_id,
-            PROVENANCE_KEY,
-            _build_provenance(manifest.get("upstream_entity_ids", [])),
+        result = await data.ensure_entity(
+            where=written_by_this_task,
+            entity={
+                "alternative_identifiers": [task_identifier],
+                "storage_coordinates": coordinates,
+                "metadata": [{"key": key, "data": value, "artifacts": []} for key, value in metadata.items()],
+            },
         )
 
     logger.info(
-        "Wrote back entity %s (%d file(s), store=%s, unit=%s) with metadata %s + provenance",
-        entity_id,
+        "Wrote back entity %s (created=%s, %d file(s), store=%s, unit=%s) with metadata %s",
+        result["entity"]["id"],
+        result["created"],
         len(files),
         store,
         unit,
-        list(manifest.get("metadata", {})),
+        list(metadata),
     )
 
 

@@ -61,7 +61,8 @@ run trains from scratch and produces the first model; later runs select it.
 6. `upload_model` (`data-api-upload`) reads the produced files + manifest, uploads
    the bytes via the storage-api (model files → S3; DICOM would STOW-RS to PACS),
    mints a new Data API entity with the returned coordinates, and attaches
-   `model` + `finetune-note` (from the manifest) + `provenance` (stamped from
+   `model` + `finetune-note` (from the manifest) + `permissions` (the run's
+   project) + `provenance` (stamped from
    the run-context env the KaapanaTaskOperator injects — `KAAPANA_WORKFLOW_RUN_ID` /
    `DAG_ID` / `TASK_ID` / `IMAGE` — so the producing task can't forge it).
 

@@ -4,8 +4,10 @@ Revision ID: 0003_provenance_schema
 Revises: 0002_entity_links
 Create Date: 2026-05-31 00:00:00.000000
 
-Registers the platform-shipped ``provenance`` metadata schema so it is present
-on every install.
+Registers the platform-shipped ``provenance`` metadata schema unless the key is
+already registered (an existing registration is kept). Downgrade removes the key only
+while its schema equals the shipped one and no entry uses it; content cannot tell this
+migration's row from an identical earlier one, so that one is removed too.
 """
 
 from __future__ import annotations
@@ -68,4 +70,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.execute(sa.text("DELETE FROM metadata_schemas WHERE key = :key").bindparams(key=_PROVENANCE_KEY))
+    op.execute(
+        sa.text(
+            "DELETE FROM metadata_schemas WHERE key = :key AND schema = CAST(:schema AS jsonb) "
+            "AND NOT EXISTS (SELECT 1 FROM metadata_entries WHERE key = :key)"
+        ).bindparams(key=_PROVENANCE_KEY, schema=json.dumps(_PROVENANCE_SCHEMA))
+    )

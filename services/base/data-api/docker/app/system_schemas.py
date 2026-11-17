@@ -1,7 +1,10 @@
 """Platform-shipped ("system") metadata schemas.
 
-These are the schemas the Data API guarantees are present on every install,
-registered via an alembic data-migration rather than by a runtime producer.
+These are the schemas the Data API registers on every install through alembic
+data-migrations (an existing registration of the key is kept), so they exist before
+any producer runs; a producer may still register one itself (ingest registers
+``permissions`` when it is missing). Each migration keeps a frozen copy; a test fails
+when this module drifts from the migration that last shipped the key.
 
 ``provenance`` records the execution context that produced an entity — which
 workflow / run / task / image, when, in which project, and the upstream entity
@@ -17,6 +20,8 @@ key the platform does not ship registers it itself at run time via a DAG
 operator (see the demo's ``ensure-data-schema`` task), not here.
 ``dataset`` marks an entity as a named dataset whose members are attached via
 contains links.
+``permissions`` records the project an entity belongs to; producers stamp it at
+creation. Nothing enforces it yet.
 """
 
 from __future__ import annotations
@@ -91,8 +96,29 @@ DATASET_SCHEMA = {
     "additionalProperties": True,
 }
 
+PERMISSIONS_SCHEMA_KEY = "permissions"
+
+PERMISSIONS_SCHEMA = {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "title": "Permissions",
+    "description": "Permissions and project associations for the entity",
+    "properties": {
+        "project": {
+            "type": "string",
+            "description": "Project ID that owns this entity",
+        },
+        "owner": {
+            "type": ["string", "null"],
+            "description": "Owner of the entity, null by default",
+        },
+    },
+    "additionalProperties": True,
+}
+
 SYSTEM_SCHEMAS = {
     PROVENANCE_SCHEMA_KEY: PROVENANCE_SCHEMA,
     MODEL_SCHEMA_KEY: MODEL_SCHEMA,
     DATASET_SCHEMA_KEY: DATASET_SCHEMA,
+    PERMISSIONS_SCHEMA_KEY: PERMISSIONS_SCHEMA,
 }

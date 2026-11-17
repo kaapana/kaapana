@@ -10,6 +10,7 @@ Each test migrates a scratch database of its own, created on the server that
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import subprocess
 import sys
@@ -19,9 +20,18 @@ from uuid import uuid4
 
 import asyncpg
 import pytest
+from app.system_schemas import SYSTEM_SCHEMAS
 
 DB_URL = os.environ.get("DATA_API_TEST_DATABASE_URL")
 SERVICE_DIR = Path(__file__).resolve().parents[1]
+
+# (key, the migration that ships it, its down_revision)
+SCHEMA_MIGRATIONS = [
+    ("provenance", "0003_provenance_schema", "0002_entity_links"),
+    ("model", "0004_model_schema", "0003_provenance_schema"),
+    ("dataset", "0005_dataset_schema", "0004_model_schema"),
+    ("permissions", "0009_permissions_schema", "0008_entity_link_peer_indexes"),
+]
 
 pytestmark = pytest.mark.skipif(not DB_URL, reason="set DATA_API_TEST_DATABASE_URL to run the migration tests")
 
@@ -60,6 +70,20 @@ def _migrate(url: str, command: str, revision: str) -> None:
     assert result.returncode == 0, result.stderr
 
 
+def _version(url: str) -> list[tuple]:
+    return _sql(url, "SELECT version_num FROM alembic_version")
+
+
+def _schemas(url: str) -> dict[str, dict]:
+    return {key: json.loads(schema) for key, schema in _sql(url, "SELECT key, schema::text FROM metadata_schemas")}
+
+
+def _entities(url: str, count: int) -> list[str]:
+    ids = [str(uuid4()) for _ in range(count)]
+    _sql(url, "INSERT INTO data_entities (id) SELECT unnest($1::uuid[])", ids)
+    return ids
+
+
 def _link_indexes(url: str) -> dict[str, str]:
     rows = _sql(url, "SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'entity_links'")
     return {name: definition[definition.index("(") :] for name, definition in rows}
@@ -80,3 +104,93 @@ def test_link_indexes_serve_type_then_other_end_order(db) -> None:
         "ix_entity_links_source": "(source_id, link_type)",
         "ix_entity_links_target": "(target_id, link_type)",
     }
+
+
+def test_roundtrip_ships_and_removes_the_system_schemas(db) -> None:
+    _migrate(db, "upgrade", "head")
+    head = _version(db)
+    assert _schemas(db) == SYSTEM_SCHEMAS
+    _migrate(db, "downgrade", "0002_entity_links")
+    assert _schemas(db) == {}
+    _migrate(db, "downgrade", "base")
+    _migrate(db, "upgrade", "head")
+    assert _version(db) == head
+    assert _schemas(db) == SYSTEM_SCHEMAS
+
+
+@pytest.mark.parametrize("link_type, properties", [("related", "{}"), ("contains", '{"weight": 1}')])
+def test_links_downgrade_refuses_links_parent_id_cannot_hold(db, link_type: str, properties: str) -> None:
+    _migrate(db, "upgrade", "head")
+    head = _version(db)
+    source, target = _entities(db, 2)
+    _sql(
+        db,
+        "INSERT INTO entity_links (source_id, target_id, link_type, properties) VALUES ($1, $2, $3, $4::jsonb)",
+        source,
+        target,
+        link_type,
+        properties,
+    )
+
+    result = _alembic(db, "downgrade", "0001_initial")
+
+    assert result.returncode != 0
+    assert "Cannot downgrade: some links are not 'contains' or carry properties" in result.stderr
+    assert _version(db) == head
+    assert _sql(db, "SELECT link_type, properties::text FROM entity_links") == [(link_type, properties)]
+
+
+def test_links_downgrade_keeps_a_single_parent_in_parent_id(db) -> None:
+    _migrate(db, "upgrade", "head")
+    parent, child = _entities(db, 2)
+    _sql(db, "INSERT INTO entity_links (source_id, target_id, link_type) VALUES ($1, $2, 'contains')", parent, child)
+
+    _migrate(db, "downgrade", "0001_initial")
+    assert _sql(db, "SELECT parent_id::text FROM data_entities WHERE id = $1", child) == [(parent,)]
+    _migrate(db, "upgrade", "head")
+    assert _sql(db, "SELECT source_id::text, link_type FROM entity_links WHERE target_id = $1", child) == [
+        (parent, "contains")
+    ]
+
+
+@pytest.mark.parametrize("key, revision, previous", SCHEMA_MIGRATIONS)
+def test_schema_downgrade_keeps_a_key_still_in_use(db, key: str, revision: str, previous: str) -> None:
+    _migrate(db, "upgrade", "head")
+    (entity,) = _entities(db, 1)
+    _sql(db, "INSERT INTO metadata_entries (entity_id, key, data) VALUES ($1, $2, '{}')", entity, key)
+
+    _migrate(db, "downgrade", previous)
+
+    assert _schemas(db)[key] == SYSTEM_SCHEMAS[key]
+
+
+@pytest.mark.parametrize("key, revision, previous", SCHEMA_MIGRATIONS)
+def test_schema_migration_keeps_a_registration_it_did_not_make(db, key: str, revision: str, previous: str) -> None:
+    _migrate(db, "upgrade", previous)
+    _sql(db, """INSERT INTO metadata_schemas (key, schema) VALUES ($1, '{"type": "object"}')""", key)
+
+    _migrate(db, "upgrade", revision)
+    assert _schemas(db)[key] == {"type": "object"}
+    _migrate(db, "downgrade", previous)
+    assert _schemas(db)[key] == {"type": "object"}
+
+
+def test_unique_key_migration_keeps_the_oldest_entry_per_entity_and_key(db) -> None:
+    _migrate(db, "upgrade", "0005_dataset_schema")
+    first, second = _entities(db, 2)
+    rows = [(first, "a"), (first, "a"), (first, "b"), (second, "a"), (first, "a"), (second, "a")]
+    ids = [
+        _sql(db, "INSERT INTO metadata_entries (entity_id, key, data) VALUES ($1, $2, '{}') RETURNING id", *row)[0][0]
+        for row in rows
+    ]
+    _sql(db, "INSERT INTO artifacts (metadata_entry_id, artifact_id) SELECT unnest($1::int[]), 'x'", ids)
+
+    _migrate(db, "upgrade", "0006_metadata_entry_unique_key")
+    kept = [ids[0], ids[2], ids[3]]
+    assert _sql(db, "SELECT id FROM metadata_entries ORDER BY id") == [(i,) for i in kept]
+    assert _sql(db, "SELECT metadata_entry_id FROM artifacts ORDER BY 1") == [(i,) for i in kept]
+    unique_key = "SELECT count(*) FROM pg_constraint WHERE conname = 'uq_metadata_entries_entity_key'"
+    assert _sql(db, unique_key) == [(1,)]
+
+    _migrate(db, "downgrade", "0005_dataset_schema")
+    assert _sql(db, unique_key) == [(0,)]

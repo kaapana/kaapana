@@ -88,9 +88,23 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # Best-effort restoration: only the single-parent slice of the graph fits
-    # back into the old column. Refuse to drop link data we can't represent.
+    # Only single-parent `contains` links without properties fit into the old column,
+    # so refuse when others exist. Link ids and created_at are still lost: upgrading
+    # again regenerates them.
     bind = op.get_bind()
+    unrepresentable = bind.execute(
+        sa.text("""
+            SELECT 1 FROM entity_links
+            WHERE link_type <> 'contains' OR properties <> '{}'::jsonb
+            LIMIT 1
+            """)
+    ).first()
+    if unrepresentable is not None:
+        raise RuntimeError(
+            "Cannot downgrade: some links are not 'contains' or carry properties, "
+            "which parent_id cannot represent. Remove them before downgrading; list them with "
+            "SELECT * FROM entity_links WHERE link_type <> 'contains' OR properties <> '{}'::jsonb;"
+        )
     multi_parent = bind.execute(
         sa.text("""
             SELECT 1 FROM (

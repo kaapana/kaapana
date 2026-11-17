@@ -33,7 +33,7 @@ def _resolve_token(x_forwarded_access_token: Optional[str], authorization: Optio
 
 @contextmanager
 def _storage_errors() -> Iterator[None]:
-    """Map a backend's ValueError to 400 and a StorageError to its own status instead of a 500."""
+    """Map a ValueError to 400 and a StorageError to its own status instead of a 500."""
     try:
         yield
     except ValueError as exc:
@@ -49,12 +49,32 @@ def health() -> dict:
     return {"status": "ok"}
 
 
+def _check_member_name(name: str) -> str:
+    """Raise ValueError unless ``name`` is a relative path without a NUL or empty, ``.`` or ``..`` segments.
+
+    Member names come from the caller's item id, stored object keys and PACS UIDs; whoever can write a
+    coordinate chooses them, and the receiving side extracts the archive onto disk. Tar and zip cut a name
+    at its first NUL, which would hide a ``..`` segment from the split below. Windows extractors also split
+    at backslashes and read a leading backslash or drive (``\\x``, ``C:x``) as absolute, so those are refused
+    and ``..`` counts between backslashes; other backslashes and colons are legal in object keys and stay.
+    """
+    if (
+        "\x00" in name
+        or name.startswith("\\")
+        or (name[1:2] == ":" and name[:1].isascii() and name[:1].isalpha())
+        or any(part in ("", ".") for part in name.split("/"))
+        or ".." in name.replace("\\", "/").split("/")
+    ):
+        raise ValueError(f"Unsafe archive member name {name!r}")
+    return name
+
+
 def _iter_files(items: list[DownloadItem], access_token: Optional[str]) -> Iterator[Tuple[str, int, Iterator[bytes]]]:
     for item in items:
         for coordinate in item.coordinates:
             backend = get_backend(coordinate.type)
             for relpath, size, chunks in backend.fetch(coordinate, access_token):
-                yield f"{item.id}/{relpath}", size, chunks
+                yield _check_member_name(f"{item.id}/{relpath}"), size, chunks
 
 
 @router.post("/download")
@@ -64,8 +84,10 @@ def download(
     authorization: Optional[str] = Header(default=None),
 ) -> StreamingResponse:
     # StreamingResponse sends 200 before pulling the body, so only failures raised here can set the status:
-    # validate every coordinate type up front and pull the first member before answering.
+    # validate every item id and coordinate type up front and pull the first member before answering.
     for item in request.items:
+        with _storage_errors():
+            _check_member_name(item.id)
         for coordinate in item.coordinates:
             if get_backend(coordinate.type) is None:
                 raise HTTPException(

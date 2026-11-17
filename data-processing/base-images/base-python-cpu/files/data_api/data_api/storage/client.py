@@ -21,13 +21,25 @@ from data_api._http import _RETRY_STATUS, auth_headers, default_storage_api_url
 logger = logging.getLogger(__name__)
 
 
-def _extract_tar(archive_path: Path, output: Path) -> None:
-    """Extract a tar archive into ``output`` (py3.12+ safe ``filter='data'``)."""
+def _extract_tar(archive_path: Path, output: Path, entity_ids: List[str]) -> None:
+    """Extract a tar archive into ``output`` only if every member is a file or directory under ``<entity_id>/``.
+
+    Member names derive from object keys and PACS UIDs that whoever writes a coordinate chooses, and
+    ``filter="data"`` keeps members inside ``output`` only, not inside their entity folder (``e1/../e2/x``,
+    links). Every header is checked before the first write, so a refused archive leaves nothing behind.
+    """
     with tarfile.open(name=str(archive_path), mode="r") as tar:
-        try:
-            tar.extractall(path=output, filter="data")
-        except TypeError:  # filter kwarg unavailable < py3.12
-            tar.extractall(path=output)
+        for member in tar.getmembers():
+            parts = member.name.split("/")
+            if (
+                not (member.isreg() or member.isdir())
+                or len(parts) < 2
+                or parts[0] not in entity_ids
+                or any(part in ("", ".", "..") for part in parts)
+                or "\x00" in member.name
+            ):
+                raise tarfile.TarError(f"Unsafe member {member.name!r} in the storage-api archive for {entity_ids}")
+        tar.extractall(path=output, filter="data")
 
 
 def _verify_complete(entity_ids: List[str], output: Path) -> None:
@@ -116,7 +128,7 @@ class StorageClient:
                 with open(tmp_path, "wb") as fh:
                     async for chunk in response.aiter_bytes():
                         fh.write(chunk)
-            await asyncio.to_thread(_extract_tar, tmp_path, output)
+            await asyncio.to_thread(_extract_tar, tmp_path, output, [item["id"] for item in items])
         finally:
             tmp_path.unlink(missing_ok=True)
         return output
@@ -176,10 +188,11 @@ class StorageClient:
         failures — transport errors (incl. a storage-api dropping the connection
         mid-stream when it restarts) and retryable 5xx/429. The ``/v1/download``
         request body is small replayable JSON, so re-issuing it is safe (unlike a
-        streamed upload). Non-retryable errors (4xx, a corrupt archive) fail fast.
-        A 4xx raises ``httpx.HTTPStatusError`` naming the entity; exhausted transport retries raise ``RuntimeError``.
-        A failed attempt never touches ``<entity_id>/``: :meth:`download` stages
-        the archive in a temp file and unpacks it only once fully received.
+        streamed upload). Non-retryable errors (4xx, a corrupt or unsafe archive) fail fast.
+        A 4xx raises ``httpx.HTTPStatusError`` naming the entity; exhausted transport retries raise ``RuntimeError``;
+        any member other than a file or directory under ``<entity_id>/`` raises ``tarfile.TarError`` before a write.
+        A failed download or a refused archive leaves nothing behind: :meth:`download` stages
+        the archive in a temp file and unpacks it only once fully received and checked.
         """
         output = Path(output_dir)
         output.mkdir(parents=True, exist_ok=True)

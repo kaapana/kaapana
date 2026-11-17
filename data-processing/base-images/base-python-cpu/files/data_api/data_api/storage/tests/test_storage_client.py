@@ -393,3 +393,143 @@ async def test_upload_posts_multipart_and_returns_coordinates():
     assert b'"store": "s3"' in captured["body"]
     assert b'"bucket": "proj"' in captured["body"]
     assert b"weights" in captured["body"]
+
+
+def _make_raw_tar(members) -> bytes:
+    """Tar from ``(name, content_or_None, extra TarInfo attrs)``; links and special files carry no content."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        for name, content, attrs in members:
+            info = tarfile.TarInfo(name)
+            for key, value in attrs.items():
+                setattr(info, key, value)
+            info.size = len(content or b"")
+            tar.addfile(info, io.BytesIO(content) if content is not None else None)
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize(
+    "hostile",
+    [
+        ("e2/victim.dcm", b"planted", {}),
+        ("e10/x.dcm", b"planted", {}),
+        ("e1/../e2/victim.dcm", b"planted", {}),
+        ("../escaped.dcm", b"planted", {}),
+        ("/abs/escaped.dcm", b"planted", {}),
+        ("e1//x.dcm", b"x", {}),
+        ("e1/./x.dcm", b"x", {}),
+        ("e1/" + "n" * 100 + "\x00.dcm", b"x", {}),
+        ("e1", b"not a folder", {}),
+        ("e1/to-e2", None, {"type": tarfile.SYMTYPE, "linkname": "../e2"}),
+        ("e1/inside", None, {"type": tarfile.SYMTYPE, "linkname": "ok.dcm"}),
+        ("e1/hard", None, {"type": tarfile.LNKTYPE, "linkname": "e2/victim.dcm"}),
+        ("e1/fifo", None, {"type": tarfile.FIFOTYPE}),
+        ("e1/dev", None, {"type": tarfile.CHRTYPE, "devmajor": 1, "devminor": 3}),
+    ],
+    ids=[
+        "other-entity",
+        "sibling-prefix",
+        "dotdot-inside",
+        "dotdot-escape",
+        "absolute",
+        "empty-segment",
+        "dot-segment",
+        "nul-in-long-name",
+        "entity-as-file",
+        "symlink-out",
+        "symlink-in",
+        "hardlink",
+        "fifo",
+        "device",
+    ],
+)
+async def test_download_refuses_unsafe_member_before_writing_anything(tmp_path, hostile):
+    # The archive is untrusted: one bad member refuses it whole, without a retry or a byte on disk.
+    calls = {"n": 0}
+    archive = _make_raw_tar([("e1/ok.dcm", b"ok", {}), hostile, ("e1/hard", b"overwrite", {})])
+
+    def handler(request):
+        calls["n"] += 1
+        return httpx.Response(200, content=archive)
+
+    out = tmp_path / "out"
+    (out / "e2").mkdir(parents=True)
+    (out / "e2" / "victim.dcm").write_bytes(b"original")
+    data = _FakeData({"e1": [{"type": "s3", "bucket": "b", "key": "k"}]})
+    with pytest.raises(tarfile.TarError) as exc_info:
+        async with StorageClient(base_url="http://s", transport=httpx.MockTransport(handler)) as storage:
+            await storage.download_entities(["e1"], out, data_client=data, retry_backoff=0.0)
+
+    assert calls["n"] == 1
+    assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*")) == [
+        "out",
+        "out/e2",
+        "out/e2/victim.dcm",
+    ]
+    assert (out / "e2" / "victim.dcm").read_bytes() == b"original"
+    assert "Unsafe member" in str(exc_info.value)
+
+
+async def test_download_confines_each_archive_to_its_own_entity(tmp_path):
+    # e2 is requested in the same call, but e1's archive must still not reach e2/. One at a time, e2
+    # first, so e2's own download has finished when e1's archive is refused.
+    archives = {
+        "e1": _make_tar({"e1/ok.dcm": b"ok", "e2/own.dcm": b"planted"}),
+        "e2": _make_tar({"e2/own.dcm": b"own"}),
+    }
+
+    def handler(request):
+        ids = [item["id"] for item in json.loads(request.content)["items"]]
+        return httpx.Response(200, content=archives["e1" if "e1" in ids else "e2"])
+
+    data = _FakeData({eid: [{"type": "s3", "bucket": "b", "key": eid}] for eid in archives})
+    with pytest.raises(tarfile.TarError):
+        async with StorageClient(base_url="http://s", transport=httpx.MockTransport(handler)) as storage:
+            await storage.download_entities(["e2", "e1"], tmp_path, data_client=data, max_concurrency=1)
+
+    assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*")) == ["e2", "e2/own.dcm"]
+    assert (tmp_path / "e2" / "own.dcm").read_bytes() == b"own"
+
+
+async def test_download_keeps_nested_paths_and_directories(tmp_path):
+    entity_id = "3f1c2a9e-7b4d-4e8a-9c61-0d2b5f8e7a13"
+    archive = _make_raw_tar(
+        [
+            (f"{entity_id}/sub", None, {"type": tarfile.DIRTYPE}),
+            (f"{entity_id}/sub/deep/model.pt", b"w", {}),
+            (f"{entity_id}/1.2.3..dcm", b"d", {}),
+            (f"{entity_id}/with space\\back.dcm", b"s", {}),
+        ]
+    )
+    data = _FakeData({entity_id: [{"type": "s3", "bucket": "b", "key": "k"}]})
+    async with StorageClient(
+        base_url="http://s", transport=httpx.MockTransport(lambda r: httpx.Response(200, content=archive))
+    ) as storage:
+        await storage.download_entities([entity_id], tmp_path, data_client=data)
+
+    assert (tmp_path / entity_id / "sub" / "deep" / "model.pt").read_bytes() == b"w"
+    assert (tmp_path / entity_id / "1.2.3..dcm").read_bytes() == b"d"
+    assert (tmp_path / entity_id / "with space\\back.dcm").read_bytes() == b"s"
+
+
+async def test_download_never_extracts_unfiltered(tmp_path, monkeypatch):
+    # An interpreter without extraction filters must fail loudly, not fall back to trusting the archive.
+    unfiltered = []
+    extractall = tarfile.TarFile.extractall
+
+    def extractall_without_filters(self, path=".", members=None, *, numeric_owner=False, **kwargs):
+        if "filter" in kwargs:
+            raise TypeError("extractall() got an unexpected keyword argument 'filter'")
+        unfiltered.append(path)
+        extractall(self, path, members, numeric_owner=numeric_owner, filter="fully_trusted")
+
+    monkeypatch.setattr(tarfile.TarFile, "extractall", extractall_without_filters)
+    archive = _make_tar({"e1/a.dcm": b"x"})
+    data = _FakeData({"e1": [{"type": "s3", "bucket": "b", "key": "k"}]})
+    with pytest.raises(TypeError):
+        async with StorageClient(
+            base_url="http://s", transport=httpx.MockTransport(lambda r: httpx.Response(200, content=archive))
+        ) as storage:
+            await storage.download_entities(["e1"], tmp_path, data_client=data, retry_backoff=0.0)
+
+    assert unfiltered == []

@@ -216,3 +216,120 @@ def test_download_mid_stream_failure_aborts_body(monkeypatch) -> None:
             assert resp.status_code == 200
             with pytest.raises(httpx.RemoteProtocolError):
                 resp.read()
+
+
+def _names_backend(names: list):
+    class _NamesBackend(StorageBackend):
+        store_type = "s3"
+
+        def fetch(self, coordinate, access_token):
+            for name in names:
+                yield name, 1, iter([b"x"])
+
+    return _NamesBackend()
+
+
+@pytest.mark.parametrize("format", ["tar", "zip"])
+@pytest.mark.parametrize(
+    "relpath",
+    [
+        "../evil.dcm",
+        "a/../../evil.dcm",
+        "..",
+        "./c",
+        "a//b",
+        "a/",
+        "",
+        "a\x00b",
+        "..\x00x",
+        "..\\evil.dcm",
+        "a\\..\\..\\x",
+    ],
+)
+def test_download_rejects_unsafe_first_member_name(monkeypatch, relpath, format) -> None:
+    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: _names_backend([relpath]))
+    resp = TestClient(app, raise_server_exceptions=False).post("/v1/download", json={**_S3_BODY, "format": format})
+
+    assert resp.status_code == 400
+    assert resp.json()["detail"] == f"Unsafe archive member name {'e/' + relpath!r}"
+
+
+@pytest.mark.parametrize(
+    "item_id",
+    ["..", "../x", "/abs", "", "e/", "a//b", "./e", "a\x00b", "..\x00x", "..\\x", "\\x", "C:\\x", "C:x", "C:", "z:"],
+)
+def test_download_rejects_unsafe_item_id_before_any_store_call(monkeypatch, item_id) -> None:
+    fetched: list = []
+
+    class _RecordingBackend(StorageBackend):
+        store_type = "s3"
+
+        def fetch(self, coordinate, access_token):
+            fetched.append(coordinate)
+            yield "f", 1, iter([b"x"])
+
+    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: _RecordingBackend())
+    body = {
+        "items": [
+            {"id": "ok", "coordinates": [{"type": "s3", "bucket": "b", "key": "k"}]},
+            {"id": item_id, "coordinates": [{"type": "s3", "bucket": "b", "key": "k"}]},
+        ]
+    }
+    resp = TestClient(app, raise_server_exceptions=False).post("/v1/download", json=body)
+
+    assert resp.status_code == 400
+    assert resp.json()["detail"] == f"Unsafe archive member name {item_id!r}"
+    assert fetched == []
+
+
+@pytest.mark.parametrize("item_id", ["report:final", "ab:c", "a\\b"])
+def test_download_keeps_item_ids_with_inner_colons_and_backslashes(monkeypatch, item_id) -> None:
+    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: _names_backend(["f.bin"]))
+    body = {"items": [{"id": item_id, "coordinates": [{"type": "s3", "bucket": "b", "key": "k"}]}]}
+    resp = TestClient(app).post("/v1/download", json=body)
+
+    assert resp.status_code == 200
+    with tarfile.open(fileobj=io.BytesIO(resp.content), mode="r") as tar:
+        assert tar.getnames() == [f"{item_id}/f.bin"]
+
+
+@pytest.mark.parametrize("format", ["tar", "zip"])
+def test_download_keeps_legitimate_member_names(monkeypatch, format) -> None:
+    item_id = "3f1c2a9e-7b4d-4e8a-9c61-0d2b5f8e7a13"
+    names = [
+        "1.2.840.113619.2.55.3.604688119.dcm",
+        "a/b/c.bin",
+        "a..b/..c",
+        "back\\slash",
+        "a\\..b\\.\\c",
+        "with space.dcm",
+        "with space\\back.dcm",
+        "report:final.txt",
+    ]
+    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: _names_backend(names))
+    body = {"items": [{"id": item_id, "coordinates": [{"type": "s3", "bucket": "b", "key": "k"}]}], "format": format}
+    resp = TestClient(app).post("/v1/download", json=body)
+
+    assert resp.status_code == 200
+    expected = [f"{item_id}/{name}" for name in names]
+    if format == "tar":
+        with tarfile.open(fileobj=io.BytesIO(resp.content), mode="r") as tar:
+            assert tar.getnames() == expected
+    else:
+        assert zipfile.ZipFile(io.BytesIO(resp.content)).namelist() == expected
+
+
+@pytest.mark.parametrize("bad", ["../evil.dcm", "evil\x00b", "..\x00evil"])
+def test_download_unsafe_later_member_aborts_body(monkeypatch, bad) -> None:
+    # After the 200 the only signal left is a cut body; the unsafe name must never reach the wire.
+    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: _names_backend(["good.bin", bad]))
+    received = bytearray()
+    with _serve(app) as base_url, httpx.Client(trust_env=False) as client:
+        with client.stream("POST", f"{base_url}/v1/download", json=_S3_BODY) as resp:
+            assert resp.status_code == 200
+            with pytest.raises(httpx.RemoteProtocolError):
+                for chunk in resp.iter_raw():
+                    received += chunk
+
+    assert b"good.bin" in received
+    assert b"evil" not in received

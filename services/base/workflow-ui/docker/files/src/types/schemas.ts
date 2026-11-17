@@ -102,8 +102,6 @@ export interface QueryUIForm extends BaseUIForm {
   cardinality?: 'single' | 'multiple'
   // Ordered dotted field paths (e.g. "metadata.model.name") shown in the preview.
   display_fields?: string[]
-  selected_query?: QueryNode | null
-  selected_dataset_id?: string | null
 }
 
 export interface TermsUIForm extends BaseUIForm {

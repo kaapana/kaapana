@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page, type Route } from '@playwright/test'
-import { card, openRunForm, openWorkflows } from './fixtures/helpers'
+import { card, dialog, openRunForm, openWorkflows } from './fixtures/helpers'
 import { defaultMockData, task, workflow, type MockRecorder } from './fixtures/mock-backend'
 import { entity, installDataApi, type DataApiWorld } from './fixtures/data-api'
 import type { QueryNode } from '../../src/types/dataApi'
@@ -352,5 +352,17 @@ test.describe('query channel', () => {
     await form.getByRole('button', { name: 'Show', exact: true }).click()
     await expect(form.getByText('a2', { exact: true })).toBeVisible()
     await expect(form).not.toContainText('series.modality eq')
+  })
+
+  test('a dataset stored in the form is neither preselected nor a change', async ({ page }) => {
+    // Forms stored before selected_dataset_id was dropped still carry it.
+    const { form } = await openQueryForm(page, {
+      dataset: true,
+      constraint_query: SEG_ONLY,
+      selected_dataset_id: 'ds-a',
+    } as Partial<QueryUIForm>)
+    await expect(form).toContainText('Select a dataset to continue.')
+    await form.getByRole('button', { name: 'Cancel' }).click()
+    await expect(dialog(page)).toHaveCount(0)
   })
 })

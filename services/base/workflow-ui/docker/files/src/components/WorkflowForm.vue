@@ -317,7 +317,7 @@ function defaultValue(param: WorkflowParameter): unknown {
       return form.multiselectable ? [] : null
     // Query channels carry a selection object, not a scalar.
     case 'query':
-      return { selected_dataset_id: form.selected_dataset_id ?? null } as QuerySelection
+      return { selected_dataset_id: null } as QuerySelection
     default:
       return ''
   }

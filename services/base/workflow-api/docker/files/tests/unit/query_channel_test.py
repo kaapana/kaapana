@@ -8,7 +8,7 @@ import uuid
 from datetime import datetime, timezone
 
 import pytest
-from app import schemas
+from app import models, schemas
 from app.adapters.adapters.airflow_adapter import AirflowPluginAdapter
 
 
@@ -105,6 +105,61 @@ def test_query_ui_form_accepts_display_fields():
     fields = ["metadata.model.name", "metadata.provenance.created_at"]
     form = schemas.QueryUIForm(**_query_ui_form(display_fields=fields))
     assert form.display_fields == fields
+
+
+# A query parameter as stored before selected_query/selected_dataset_id were dropped.
+LEGACY_QUERY_PARAM = {
+    "task_title": "train",
+    "env_variable_name": "INPUT_ENTITY_IDS",
+    "ui_form": _query_ui_form(
+        help=None,
+        default=None,
+        constraint_query={"type": "filter", "field": "metadata.series.modality", "op": "eq", "value": "SEG"},
+        dataset=True,
+        cardinality="multiple",
+        display_fields=[],
+        selected_query=None,
+        selected_dataset_id="ds-1",
+    ),
+}
+
+
+@pytest.mark.asyncio
+async def test_rows_stored_with_dropped_query_fields_still_load(session, client):
+    workflow = models.Workflow(
+        title="legacy",
+        workflow_engine="dummy",
+        revisions=[models.WorkflowRevision(increment=1, definition="d", workflow_parameters=[LEGACY_QUERY_PARAM])],
+    )
+    session.add(workflow)
+    await session.flush()
+    session.add(
+        models.WorkflowRun(workflow_revision_id=workflow.revisions[0].id, workflow_parameters=[LEGACY_QUERY_PARAM])
+    )
+    await session.commit()
+
+    for path in [
+        "/v1/workflows",
+        f"/v1/workflows/{workflow.id}",
+        f"/v1/workflows/{workflow.id}/revisions",
+        "/v1/workflow-runs",
+    ]:
+        response = await client.get(path)
+        assert response.status_code == 200, (path, response.text)
+        assert '"constraint_query"' in response.text and "selected_" not in response.text, path
+
+
+@pytest.mark.asyncio
+async def test_workflow_json_with_dropped_query_fields_still_installs(client):
+    payload = {
+        "title": "legacy",
+        "definition": "d",
+        "workflow_engine": "dummy",
+        "workflow_parameters": [LEGACY_QUERY_PARAM],
+    }
+    response = await client.post("/v1/workflows", json=payload)
+    assert response.status_code == 201, response.text
+    assert "selected_" not in response.text
 
 
 def test_workflow_run_service_has_no_data_api_coupling():

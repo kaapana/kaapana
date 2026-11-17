@@ -20,6 +20,7 @@ from .helpers import (
     broadcast_metadata_key_event,
     cleanup_metadata_artifacts,
     commit_and_return_entity,
+    commit_metadata_write,
     get_metadata_schema,
     get_metadata_schema_optional,
     require_entity,
@@ -225,9 +226,11 @@ async def attach_metadata(
     replaced_existing = existing_entry is not None
     if replaced_existing:
         entity.metadata_entries.remove(existing_entry)
+        # A flush inserts before it deletes; the new row would collide on (entity_id, key).
+        await db.flush()
 
     entity.metadata_entries.append(metadata_entry_to_orm(entry))
-    updated = await commit_and_return_entity(db, entity_id)
+    updated = await commit_metadata_write(db, entity_id, entry.key)
     if replaced_existing:
         cleanup_metadata_artifacts(entity_id, entry.key)
     await broadcast_entity_event(EventAction.UPDATED, updated)

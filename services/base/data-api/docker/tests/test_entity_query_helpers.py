@@ -1,11 +1,13 @@
 from uuid import UUID
 
 import pytest
-from app.models.query import FilterNode, QueryOp
+from app.db.models import DataEntityORM
+from app.models.query import FilterNode, GroupNode, QueryOp
 from app.services.entity_query import (
     QueryTranslationError,
     _build_filter_predicate,
     _build_metadata_predicate,
+    _build_query_predicate,
     _coerce_bool,
     _coerce_link_type,
     _coerce_link_value,
@@ -14,6 +16,7 @@ from app.services.entity_query import (
     _parse_metadata_field,
     _sequence_from_value,
 )
+from sqlalchemy import select
 from sqlalchemy.dialects import postgresql
 
 
@@ -137,3 +140,24 @@ def test_eq_on_nested_metadata_path_builds_json_value_comparison() -> None:
     assert "exists" in sql
     assert ".data ->" in sql  # JSON traversal into the .name path segment
     assert "::jsonb" in sql  # value compared as a JSONB literal, not presence-only
+
+
+def test_two_traversal_filters_compile_in_one_statement() -> None:
+    a, b = "12345678-1234-5678-1234-567812345678", "87654321-4321-8765-4321-876543218765"
+    where = GroupNode(
+        op="and",
+        children=[
+            FilterNode(field="links", op=QueryOp.DESCENDANT_OF, value={"entity_id": a, "link_type": "contains"}),
+            FilterNode(field="links", op=QueryOp.ANCESTOR_OF, value={"entity_id": b, "link_type": "contains"}),
+        ],
+    )
+    stmt = select(DataEntityORM.id).where(_build_query_predicate(where))
+    sql = str(stmt.compile(dialect=postgresql.dialect())).lower()
+    assert sql.startswith("with recursive")
+    assert sql.count("in (select") == 2
+
+
+@pytest.mark.parametrize("op, value", [(QueryOp.CONTAINS, "a"), (QueryOp.STARTS_WITH, "a"), (QueryOp.GT, 1)])
+def test_value_op_on_bare_metadata_key_is_rejected(op: QueryOp, value: object) -> None:
+    with pytest.raises(QueryTranslationError, match="needs a path below the metadata key 'model'"):
+        _build_metadata_predicate(_parse_metadata_field("metadata.model"), op, value)

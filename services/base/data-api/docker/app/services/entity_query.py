@@ -21,6 +21,7 @@ from app.services import entity_repository
 from sqlalchemy import (
     Select,
     and_,
+    case,
     cast,
     exists,
     false,
@@ -35,7 +36,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql.elements import ColumnElement
-from sqlalchemy.types import Boolean, Numeric, Text
+from sqlalchemy.types import Boolean, Integer, Numeric, Text
 
 
 @dataclass(frozen=True)
@@ -162,9 +163,9 @@ async def _apply_sorted_page(
 async def _resolve_sort_expression(session: AsyncSession, sort: "SortSpec"):
     """Build the orderable SQL expression for a sort field.
 
-    ``created_at`` / ``id`` are entity columns. A ``metadata.<key>[.path]`` field
+    ``created_at`` / ``id`` are entity columns. A ``metadata.<key>.<path>`` field
     becomes a correlated scalar subquery extracting the value (≤1 row, since
-    (entity_id, key) is unique in app code), cast to the schema-declared type
+    (entity_id, key) is a unique constraint), cast to the schema-declared type
     (numeric/integer → Numeric so 10 sorts after 9; else text)."""
     field = (sort.field or "").strip()
     if field in ("", "created_at"):
@@ -173,6 +174,8 @@ async def _resolve_sort_expression(session: AsyncSession, sort: "SortSpec"):
         return DataEntityORM.id
     if field.startswith("metadata."):
         parsed = _parse_metadata_field(field)
+        if not parsed.path:
+            raise QueryTranslationError(f"Sort field '{field}' needs a path below the metadata key")
         numeric = await _metadata_sort_is_numeric(session, parsed.key, parsed.path)
         return _metadata_sort_subquery(parsed, numeric)
     raise QueryTranslationError(f"Unsupported sort field '{field}'")
@@ -180,13 +183,17 @@ async def _resolve_sort_expression(session: AsyncSession, sort: "SortSpec"):
 
 def _metadata_sort_subquery(field: ParsedMetadataField, numeric: bool):
     """Correlated scalar subquery yielding the entity's value at this metadata
-    path (≤1 row, since (entity_id, key) is unique in app code). Numeric paths
-    are cast so 10 sorts after 9; everything else sorts as text."""
+    path (≤1 row, since (entity_id, key) is a unique constraint). Numeric paths
+    are cast so 10 sorts after 9, and a non-number there sorts last as NULL;
+    everything else sorts as text."""
     json_expr = MetadataEntryORM.data
     for segment in field.path:
         json_expr = json_expr[segment]
     text_expr = json_expr.astext
-    value_expr = cast(text_expr, Numeric) if numeric else text_expr
+    if numeric:
+        value_expr = case((func.jsonb_typeof(json_expr) == literal("number"), cast(text_expr, Numeric)))
+    else:
+        value_expr = text_expr
     return (
         select(value_expr)
         .where(
@@ -212,6 +219,9 @@ def _schema_path_is_numeric(schema: Any, path: tuple[str, ...]) -> bool:
             return False
         node = node.get("properties", {}).get(segment)
     declared = node.get("type") if isinstance(node, dict) else None
+    if isinstance(declared, list):
+        # Same rule as the field hints in metadata.py: the first non-null type.
+        declared = next((t for t in declared if t != "null"), None)
     return declared in _SORT_NUMERIC_TYPES
 
 
@@ -345,7 +355,8 @@ def _build_traversal_cte(anchor_id: UUID, link_type: str, *, forward: bool):
             join_col == anchor_id,
             EntityLinkORM.link_type == link_type,
         )
-        .cte("graph_reach", recursive=True)
+        # Anonymous: two traversal filters in one query would collide on a fixed name.
+        .cte(recursive=True)
     )
     recursive_part = (
         select(
@@ -537,6 +548,9 @@ def _build_metadata_predicate(field: ParsedMetadataField, op: QueryOp, value: An
                 metadata_alias.key == field.key,
             )
         )
+    # Only eq/in/not_in compare the whole entry; the rest need a JSON value at a path.
+    if not field.path and op not in {QueryOp.EQ, QueryOp.IN, QueryOp.NOT_IN}:
+        raise QueryTranslationError(f"Operator '{op.value}' needs a path below the metadata key '{field.key}'")
     stmt = select(1).where(
         metadata_alias.entity_id == DataEntityORM.id,
         metadata_alias.key == field.key,
@@ -602,7 +616,7 @@ def _metadata_not_in_expr(json_expr, value: Any) -> ColumnElement[bool]:
 def _metadata_comparison_expr(json_expr, op: QueryOp, value: Any) -> ColumnElement[bool]:
     if isinstance(value, bool):
         guard = func.jsonb_typeof(json_expr) == literal("boolean")
-        numeric_expr = cast(cast(json_expr.astext, Boolean), Numeric)
+        numeric_expr = cast(cast(cast(json_expr.astext, Boolean), Integer), Numeric)
         target = 1.0 if value else 0.0
         return and_(guard, _numeric_compare(numeric_expr, target, op))
 

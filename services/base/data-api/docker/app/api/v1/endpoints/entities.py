@@ -61,8 +61,18 @@ class EntityRecordPage(BaseModel):
     )
 
 
+def _reject_duplicate_metadata_keys(entity: DataEntity) -> None:
+    counts: dict[str, int] = {}
+    for entry in entity.metadata:
+        counts[entry.key] = counts.get(entry.key, 0) + 1
+    duplicates = sorted(key for key, count in counts.items() if count > 1)
+    if duplicates:
+        raise HTTPException(status_code=400, detail=f"Duplicate metadata keys: {', '.join(duplicates)}")
+
+
 @router.post("", response_model=DataEntity, summary="Create or replace a data entity")
 async def create_entity(entity: DataEntity, db: AsyncSession = Depends(get_async_db)) -> DataEntity:
+    _reject_duplicate_metadata_keys(entity)
     existing = await fetch_entity_orm(db, entity.id)
     if existing is not None:
         await db.delete(existing)
@@ -104,6 +114,7 @@ async def ensure_entity(request: EnsureEntityRequest) -> EnsureEntityResponse:
     NOTE: this serializes concurrent ``/entities/ensure`` callers only. A plain
     ``POST /entities`` that races in and creates a matching row is not covered.
     """
+    _reject_duplicate_metadata_keys(request.entity)
     last_exc: DBAPIError | None = None
     for _ in range(_ENSURE_MAX_ATTEMPTS):
         async with AsyncSessionLocal() as db:

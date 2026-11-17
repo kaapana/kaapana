@@ -114,3 +114,26 @@ def test_resolve_sort_expression_rejects_unknown_field() -> None:
 
     with pytest.raises(QueryTranslationError):
         asyncio.run(_resolve_sort_expression(None, SortSpec(field="storage.type")))
+
+
+def test_schema_path_numeric_reads_type_lists() -> None:
+    # JSON Schema allows "type": [..]; the first non-null type decides.
+    assert _schema_path_is_numeric({"properties": {"s": {"type": ["number", "null"]}}}, ("s",)) is True
+    assert _schema_path_is_numeric({"properties": {"s": {"type": ["null", "integer"]}}}, ("s",)) is True
+    assert _schema_path_is_numeric({"properties": {"s": {"type": ["string", "number"]}}}, ("s",)) is False
+    assert _schema_path_is_numeric({"properties": {"s": {"type": ["null"]}}}, ("s",)) is False
+
+
+def test_metadata_sort_numeric_cast_is_guarded() -> None:
+    sql = _sql(_metadata_sort_subquery(_parse_metadata_field("metadata.model-card.score"), numeric=True))
+    assert "case when" in sql
+    assert "jsonb_typeof" in sql
+
+
+def test_resolve_sort_expression_rejects_bare_metadata_key() -> None:
+    import asyncio
+
+    from app.services.entity_query import _resolve_sort_expression
+
+    with pytest.raises(QueryTranslationError, match="'metadata.model-card' needs a path"):
+        asyncio.run(_resolve_sort_expression(None, SortSpec(field="metadata.model-card")))

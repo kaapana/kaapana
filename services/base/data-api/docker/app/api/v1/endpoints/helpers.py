@@ -13,6 +13,7 @@ from app.services.entity_repository import entity_from_orm, fetch_entity_orm
 from app.services.event_bus import get_event_bus
 from fastapi import HTTPException
 from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
@@ -35,6 +36,16 @@ async def require_entity_response(db: AsyncSession, entity_id: UUID) -> DataEnti
 async def commit_and_return_entity(db: AsyncSession, entity_id: UUID) -> DataEntity:
     await db.commit()
     return await require_entity_response(db, entity_id)
+
+
+async def commit_metadata_write(db: AsyncSession, entity_id: UUID, key: str) -> DataEntity:
+    """Commit a write that may insert the entity's ``key`` entry; a concurrent
+    writer of the same key trips the (entity_id, key) unique constraint."""
+    try:
+        return await commit_and_return_entity(db, entity_id)
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail=f"Metadata key '{key}' was written concurrently; retry") from exc
 
 
 async def get_metadata_schema_optional(db: AsyncSession, key: str) -> MetadataSchemaORM | None:

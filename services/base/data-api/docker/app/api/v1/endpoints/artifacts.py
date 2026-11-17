@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .helpers import (
     broadcast_entity_event,
-    commit_and_return_entity,
+    commit_metadata_write,
     get_metadata_schema,
     require_entity,
 )
@@ -57,7 +57,7 @@ async def upload_artifact(
     )
     metadata_entry.artifacts.append(artifact_to_orm(artifact))
 
-    updated = await commit_and_return_entity(db, entity_id)
+    updated = await commit_metadata_write(db, entity_id, key)
     await broadcast_entity_event(EventAction.UPDATED, updated)
     return updated
 

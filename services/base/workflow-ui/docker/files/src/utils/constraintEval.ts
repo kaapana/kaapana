@@ -4,80 +4,91 @@
 
 import type { FilterNode, QueryNode } from '@/types/dataApi'
 import type { DataEntity } from '@/types/dataApi'
-import { parseFieldPath, resolveEntityValue } from '@/utils/entityFields'
+import { parseFieldPath } from '@/utils/entityFields'
 
-function hasMetadataKey(entity: DataEntity, field: string): boolean {
-  const parsed = parseFieldPath(field)
-  if (parsed.root !== 'metadata' || !parsed.key) return false
-  return entity.metadata.some((m) => m.key === parsed.key)
-}
+const isScalar = (v: unknown) => v != null && typeof v !== 'object'
+// The server matches strings with LIKE, unescaped.
+const likeSafe = (t: unknown): t is string => typeof t === 'string' && !/[%_\\]/.test(t)
+// Integers beyond 2^53 lost precision in JSON.parse; the server compares them
+// exactly. Decimals rounded by JSON.parse cannot be detected and are trusted.
+const exact = (v: unknown) => !Number.isInteger(v) || Number.isSafeInteger(v)
 
-// true = passes, false = fails, null = cannot evaluate client-side.
+// true = passes, false = fails, null = cannot tell client-side. Mirrors data-api
+// entity_query.py for metadata fields only; null where it would have to guess.
 function evaluateFilter(entity: DataEntity, node: FilterNode): boolean | null {
   const { op, value } = node
-  if (op === 'has_key') return hasMetadataKey(entity, node.field)
-  // Graph/link operators can't be checked client-side.
-  if (
-    op === 'has_outgoing_link' ||
-    op === 'has_incoming_link' ||
-    op === 'descendant_of' ||
-    op === 'ancestor_of' ||
-    op === 'no_incoming_link'
-  ) {
-    return null
+  const { root, key, path } = parseFieldPath(node.field)
+  if (root !== 'metadata' || !key) return null
+  if (op === 'has_key') return path.length ? null : entity.metadata.some((m) => m.key === key)
+  let actual: unknown = entity.metadata.find((m) => m.key === key)?.data
+  for (const segment of path) {
+    // The server's text-key -> yields NULL on a jsonb array; JS would index it.
+    if (Array.isArray(actual)) return null
+    actual =
+      actual !== null && typeof actual === 'object'
+        ? (actual as Record<string, unknown>)[segment]
+        : undefined
   }
-  const actual = resolveEntityValue(entity, node.field)
-  if (actual === undefined) return false // path absent → fails value comparisons
+  const items = Array.isArray(value) ? value : value == null ? [] : [value]
+  if (!exact(actual) || !items.every(exact)) return null
   switch (op) {
     case 'eq':
-      return actual === value
+      return isScalar(value) ? actual === value : null
     case 'in':
-      return Array.isArray(value) && value.includes(actual as never)
     case 'not_in':
-      return Array.isArray(value) && !value.includes(actual as never)
+      if (!items.length || !items.every(isScalar)) return null
+      return actual !== undefined && items.includes(actual) === (op === 'in')
     case 'contains':
-      return typeof actual === 'string' && actual.includes(String(value))
-    case 'not_contains':
-      return typeof actual === 'string' && !actual.includes(String(value))
+    case 'not_contains': {
+      if (!items.length || !items.every(likeSafe)) return null
+      if (typeof actual !== 'string' && !Array.isArray(actual)) return false
+      const has = (t: string) => actual.includes(t)
+      return op === 'contains' ? items.some(has) : !items.some(has)
+    }
     case 'starts_with':
-      return typeof actual === 'string' && actual.startsWith(String(value))
     case 'ends_with':
-      return typeof actual === 'string' && actual.endsWith(String(value))
+      if (!likeSafe(value)) return null
+      if (typeof actual !== 'string') return false
+      return op === 'starts_with' ? actual.startsWith(value) : actual.endsWith(value)
     case 'lt':
-      return Number(actual) < Number(value)
     case 'lte':
-      return Number(actual) <= Number(value)
     case 'gt':
-      return Number(actual) > Number(value)
-    case 'gte':
-      return Number(actual) >= Number(value)
+    case 'gte': {
+      // Strings compare in the database collation.
+      if (typeof value !== 'number' && typeof value !== 'boolean') return null
+      if (typeof actual !== typeof value) return false
+      const [a, b] = [Number(actual), Number(value)]
+      return op === 'lt' ? a < b : op === 'lte' ? a <= b : op === 'gt' ? a > b : a >= b
+    }
     default:
       return null
   }
 }
 
-// Leaf filters this entity provably fails. Walks AND/OR groups; returns [] when
-// it cannot determine a failure (so the caller shows nothing rather than guess).
+// data-api drops groups without clauses, so they never settle a parent group.
+const isEmptyGroup = (node: QueryNode): boolean =>
+  node.type !== 'filter' && (node.children ?? []).every(isEmptyGroup)
+
+function evaluate(entity: DataEntity, node: QueryNode): boolean | null {
+  if (node.type === 'filter') return evaluateFilter(entity, node)
+  const results = (node.children ?? [])
+    .filter((c) => !isEmptyGroup(c))
+    .map((c) => evaluate(entity, c))
+  // An empty group matches everything; one decisive child settles the group.
+  if (!results.length) return true
+  const decisive = node.op === 'or'
+  if (results.includes(decisive)) return decisive
+  return results.includes(null) ? null : !decisive
+}
+
+// Leaf filters this entity provably fails; [] when no failure can be proven.
 export function failingConstraintClauses(
   entity: DataEntity,
   node: QueryNode | null | undefined,
 ): FilterNode[] {
-  if (!node) return []
-  if (node.type === 'filter') {
-    return evaluateFilter(entity, node) === false ? [node] : []
-  }
-  // group
-  if (node.op === 'and') {
-    return node.children.flatMap((c) => failingConstraintClauses(entity, c))
-  }
-  // or: a failure only if NO child passes and at least one is evaluable
-  const results = node.children.map((c) => {
-    if (c.type === 'filter') return evaluateFilter(entity, c)
-    return failingConstraintClauses(entity, c).length === 0 ? true : false
-  })
-  if (results.some((r) => r === true)) return []
-  if (results.every((r) => r === null)) return []
-  return node.children.filter((c): c is FilterNode => c.type === 'filter')
+  if (!node || evaluate(entity, node) !== false) return []
+  if (node.type === 'filter') return [node]
+  return node.children.flatMap((c) => failingConstraintClauses(entity, c))
 }
 
 export function describeFailure(node: FilterNode): string {

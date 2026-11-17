@@ -35,8 +35,10 @@ export interface QuerySelection {
   selected_dataset_id: string | null
   // Combined AND(constraint, dataset); the parent resolves this to IDs at submit.
   effective_where?: QueryNode | null
-  // Purity gate (multiple + dataset): set when the picked dataset is impure.
-  non_match_count?: number
+  // Left out of effective_where at submit: dataset entries inside a picked dataset.
+  exclude_where?: QueryNode | null
+  // Purity gate (multiple + dataset): null until the dataset has been checked.
+  non_match_count?: number | null
   acknowledged_impurity?: boolean
 }
 
@@ -129,23 +131,29 @@ const previewWhere = computed<QueryNode | null>(() => {
 // What the parent resolves to the frozen ID list at submit.
 const effectiveWhere = computed<QueryNode | null>(() => {
   if (!isSingle.value) return previewWhere.value
-  if (!selectedEntityId.value) {
-    return { type: 'filter', field: 'id', op: 'in', value: [] } as QueryNode
-  }
+  if (!selectedEntityId.value) return NOTHING
   const idClause = {
     type: 'filter',
     field: 'id',
     op: 'eq',
     value: selectedEntityId.value,
   } as QueryNode
-  return constraint.value
-    ? { type: 'group', op: 'and', children: [constraint.value, idClause] }
-    : idClause
+  return andClauses(previewWhere.value ? [previewWhere.value, idClause] : [idClause])
 })
 
 // All members of the picked dataset (impurity numerator).
 const membersWhere = computed<QueryNode | null>(() =>
   datasetClause.value ? datasetClause.value : null,
+)
+
+// Sub-datasets are members too but hold no data. data-api has no not_has_key,
+// so they are counted and listed separately and subtracted.
+const IS_DATASET: QueryNode = { type: 'filter', field: 'metadata.dataset', op: 'has_key' }
+const isDatasetEntry = (e: DataEntity) => e.metadata.some((m) => m.key === 'dataset')
+
+// The traversal returns sub-dataset entries next to the data; they are no input.
+const datasetEntriesWhere = computed<QueryNode | null>(() =>
+  datasetClause.value && previewWhere.value ? andClauses([previewWhere.value, IS_DATASET]) : null,
 )
 
 // ---- matches preview (paged) --------------------------------------------
@@ -155,8 +163,9 @@ const matchCursor = ref<string | null>(null)
 const matchLoading = ref(false)
 const previewError = ref<string | null>(null)
 let matchToken = 0
+let matchEntries = 0
 
-async function loadMatches(reset: boolean) {
+async function loadMatches(reset: boolean, fills = 0) {
   if (reset) {
     matchToken += 1
     matchCursor.value = null
@@ -165,18 +174,26 @@ async function loadMatches(reset: boolean) {
     return
   }
   const token = matchToken
+  const entriesWhere = datasetEntriesWhere.value
   matchLoading.value = true
   previewError.value = null
+  let short = false
   try {
-    const resp = await executeQuery(previewWhere.value, PAGE_SIZE, {
-      cursor: reset ? null : matchCursor.value,
-      sort: sort.value,
-    })
+    const [resp, entries] = await Promise.all([
+      executeQuery(previewWhere.value, PAGE_SIZE, {
+        cursor: reset ? null : matchCursor.value,
+        sort: sort.value,
+      }),
+      reset && entriesWhere ? executeQuery(entriesWhere, 1) : null,
+    ])
     if (token !== matchToken) return
-    matchItems.value = reset ? resp.results : [...matchItems.value, ...resp.results]
-    matchTotal.value = resp.total_count
+    if (reset) matchEntries = entries?.total_count ?? 0
+    const rows = entriesWhere ? resp.results.filter((e) => !isDatasetEntry(e)) : resp.results
+    matchItems.value = reset ? rows : [...matchItems.value, ...rows]
+    matchTotal.value = resp.total_count - matchEntries
     matchCursor.value = resp.next_cursor
     sortError.value = null
+    short = !!resp.next_cursor && rows.length < PAGE_SIZE / 2
   } catch (err) {
     if (token !== matchToken) return
     const status = (err as { response?: { status?: number } })?.response?.status
@@ -193,6 +210,9 @@ async function loadMatches(reset: boolean) {
   } finally {
     if (token === matchToken) matchLoading.value = false
   }
+  // Skipped dataset entries can leave too few rows to scroll to the next page;
+  // fetch up to 5 more pages in a row, never after an error or a newer load.
+  if (short && fills < 5) await loadMatches(false, fills + 1)
 }
 
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
@@ -207,34 +227,55 @@ watch(
 
 // ---- purity (multiple + dataset) ----------------------------------------
 const membersTotal = ref(0)
-const nonMatchCount = computed(() => Math.max(0, membersTotal.value - matchTotal.value))
+// null while the counts load or after they failed; the parent blocks submit then.
+const nonMatchCount = ref<number | null>(0)
+const purityError = ref(false)
 const impure = computed(
-  () => !isSingle.value && !!selectedDatasetId.value && nonMatchCount.value > 0,
+  () => !isSingle.value && !!selectedDatasetId.value && (nonMatchCount.value ?? 0) > 0,
 )
+let purityToken = 0
 
-watch(
-  membersWhere,
-  async (where) => {
-    if (!where) {
-      membersTotal.value = 0
-      return
-    }
-    try {
-      const resp = await executeQuery(where, 1)
-      membersTotal.value = resp.total_count
-    } catch {
-      membersTotal.value = 0
-    }
-  },
-  { immediate: true, deep: true },
-)
+async function checkPurity() {
+  const token = ++purityToken
+  const members = membersWhere.value
+  const matches = previewWhere.value
+  purityError.value = false
+  // Without a constraint every member matches.
+  if (isSingle.value || !members || !matches || !constraint.value) {
+    nonMatchCount.value = 0
+    return
+  }
+  nonMatchCount.value = null
+  try {
+    const [all, allDatasets, hits, hitDatasets] = await Promise.all(
+      [members, andClauses([members, IS_DATASET]), matches, andClauses([matches, IS_DATASET])].map(
+        async (where) => (await executeQuery(where, 1)).total_count,
+      ),
+    )
+    if (token !== purityToken) return
+    membersTotal.value = all - allDatasets
+    // The four counts are separate queries; data may change between them.
+    nonMatchCount.value = Math.max(0, membersTotal.value - (hits - hitDatasets))
+  } catch {
+    if (token === purityToken) purityError.value = true
+  }
+}
+watch([membersWhere, previewWhere], checkPurity, { immediate: true, deep: true })
 
-// Reset the acknowledgement whenever the dataset selection changes.
+// A new dataset starts unacknowledged, with no pick, preview or list from the old one.
 watch(selectedDatasetId, () => {
   acknowledgedImpurity.value = false
+  selectedEntityId.value = null
+  matchToken += 1
+  matchItems.value = []
+  matchLoading.value = true
   showNonMatches.value = false
   nonMatchIds.value = []
   nonMatchItems.value = []
+  nonMatchResolved = false
+  nonMatchLoading.value = false
+  nonMatchError.value = false
+  nonMatchToken += 1
 })
 
 // ---- non-match list (lazy) ----------------------------------------------
@@ -242,25 +283,34 @@ const showNonMatches = ref(false)
 const nonMatchIds = ref<string[]>([])
 const nonMatchItems = ref<DataEntity[]>([])
 const nonMatchLoading = ref(false)
+const nonMatchError = ref(false)
 let nonMatchResolved = false
+let nonMatchToken = 0
 
-async function resolveNonMatchIds() {
-  if (!membersWhere.value) return
-  const [members, matches] = await Promise.all([
+async function resolveNonMatchIds(): Promise<string[]> {
+  if (!membersWhere.value) return []
+  const [members, matches, datasets] = await Promise.all([
     resolveQueryIndex(membersWhere.value),
     resolveQueryIndex(previewWhere.value),
+    resolveQueryIndex(andClauses([membersWhere.value, IS_DATASET])),
   ])
-  const matchSet = new Set(matches)
-  nonMatchIds.value = members.filter((id) => !matchSet.has(id))
-  nonMatchResolved = true
+  const skip = new Set([...matches, ...datasets])
+  return members.filter((id) => !skip.has(id))
 }
 
 async function loadNonMatches() {
   if (nonMatchLoading.value) return
   if (nonMatchResolved && nonMatchItems.value.length >= nonMatchIds.value.length) return
+  const token = nonMatchToken
   nonMatchLoading.value = true
+  nonMatchError.value = false
   try {
-    if (!nonMatchResolved) await resolveNonMatchIds()
+    if (!nonMatchResolved) {
+      const ids = await resolveNonMatchIds()
+      if (token !== nonMatchToken) return
+      nonMatchIds.value = ids
+      nonMatchResolved = true
+    }
     const slice = nonMatchIds.value.slice(
       nonMatchItems.value.length,
       nonMatchItems.value.length + PAGE_SIZE,
@@ -270,12 +320,14 @@ async function loadNonMatches() {
         { type: 'filter', field: 'id', op: 'in', value: slice } as QueryNode,
         PAGE_SIZE,
       )
+      if (token !== nonMatchToken) return
       nonMatchItems.value = [...nonMatchItems.value, ...resp.results]
     }
   } catch (err) {
     console.error('Failed to load non-matching entities:', err)
+    if (token === nonMatchToken) nonMatchError.value = true
   } finally {
-    nonMatchLoading.value = false
+    if (token === nonMatchToken) nonMatchLoading.value = false
   }
 }
 
@@ -325,14 +377,16 @@ function pushSelection() {
   emit('update:modelValue', {
     selected_dataset_id: selectedDatasetId.value,
     effective_where: effectiveWhere.value,
-    non_match_count: impure.value ? nonMatchCount.value : 0,
+    exclude_where: datasetEntriesWhere.value,
+    non_match_count: nonMatchCount.value,
     acknowledged_impurity: acknowledgedImpurity.value,
   })
 }
-watch([effectiveWhere, nonMatchCount, acknowledgedImpurity], () => pushSelection(), {
-  immediate: true,
-  deep: true,
-})
+watch(
+  [effectiveWhere, datasetEntriesWhere, nonMatchCount, acknowledgedImpurity],
+  () => pushSelection(),
+  { immediate: true, deep: true },
+)
 
 const constraintJson = computed(() =>
   constraint.value
@@ -394,6 +448,13 @@ const constraintJson = computed(() =>
       />
     </template>
 
+    <v-alert v-if="purityError" type="error" density="compact" variant="tonal" class="mb-2">
+      Could not check this dataset against the constraint.
+      <template #append>
+        <v-btn size="x-small" variant="text" @click="checkPurity">Try again</v-btn>
+      </template>
+    </v-alert>
+
     <!-- Impurity gate -->
     <template v-if="impure">
       <v-alert type="warning" density="compact" variant="tonal" class="mb-2">
@@ -417,7 +478,14 @@ const constraintJson = computed(() =>
 
       <template v-if="showNonMatches">
         <div class="text-caption text-medium-emphasis mb-1">Will be filtered out</div>
+        <v-alert v-if="nonMatchError" type="error" density="compact" variant="tonal" class="mb-3">
+          Could not load the entities that will be filtered out.
+          <template #append>
+            <v-btn size="x-small" variant="text" @click="loadNonMatches">Try again</v-btn>
+          </template>
+        </v-alert>
         <EntityPreviewList
+          v-else
           :entities="nonMatchItems"
           :total="nonMatchIds.length"
           :loading="nonMatchLoading"

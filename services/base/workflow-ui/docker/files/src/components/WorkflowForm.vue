@@ -340,6 +340,8 @@ function setQuerySelection(param: WorkflowParameter, value: QuerySelection) {
   const key = fieldKey(param)
   const isDefault = !reportedQueryFields.has(key) && !dirty.value
   reportedQueryFields.add(key)
+  // The alert explains the last refused Start; a new selection outdates it.
+  resolveError.value = null
   formData.value[key] = value
   if (isDefault) initialState = snapshot()
 }
@@ -351,6 +353,7 @@ function resetForm() {
   generalPanel.value = ['general']
   expandedPanels.value = [...taskNames.value]
   initialState = snapshot()
+  resolveError.value = null
 }
 
 watch(() => props.workflow, resetForm, { immediate: true })
@@ -484,9 +487,23 @@ async function resolveQueryChannel(form: QueryUIForm, value: unknown): Promise<s
     resolveError.value = `"${form.title}" requires selecting a dataset.`
     return null
   }
+  // Not reported yet: null would resolve to every entity.
+  if (selection.effective_where === undefined) {
+    resolveError.value = `"${form.title}" has no selection yet. Close the form and start again.`
+    return null
+  }
+  if (selection.non_match_count === null) {
+    resolveError.value = `"${form.title}": the dataset has not been checked against the constraint yet.`
+    return null
+  }
   let ids: string[]
   try {
-    ids = await resolveQueryIndex(selection.effective_where ?? null)
+    const [all, excluded] = await Promise.all([
+      resolveQueryIndex(selection.effective_where),
+      selection.exclude_where ? resolveQueryIndex(selection.exclude_where) : [],
+    ])
+    const skip = new Set(excluded)
+    ids = all.filter((id) => !skip.has(id))
   } catch (err) {
     console.error('Failed to resolve query channel to entity IDs:', err)
     resolveError.value = `Could not resolve input for "${form.title}" from the Data API.`

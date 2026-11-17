@@ -7,6 +7,7 @@ in-memory tar, exercising the download orchestration + completeness check.
 import asyncio
 import io
 import json
+import random
 import tarfile
 from pathlib import Path
 
@@ -84,16 +85,12 @@ async def test_download_entities_bounds_concurrency(tmp_path, monkeypatch):
     peak = 0
     lock = asyncio.Lock()
 
-    async def fake_download(items, output, format="tar"):
+    async def fake_download(items, output):
         nonlocal inflight, peak
         async with lock:
             inflight += 1
             peak = max(peak, inflight)
         await asyncio.sleep(0.01)
-        for item in items:  # materialise so the completeness check passes
-            folder = Path(output) / item["id"]
-            folder.mkdir(parents=True, exist_ok=True)
-            (folder / "f").write_bytes(b"x")
         async with lock:
             inflight -= 1
         return Path(output)
@@ -533,3 +530,123 @@ async def test_download_never_extracts_unfiltered(tmp_path, monkeypatch):
             await storage.download_entities(["e1"], tmp_path, data_client=data, retry_backoff=0.0)
 
     assert unfiltered == []
+
+
+async def test_download_entities_cancels_and_cleans_up_siblings_when_one_fails(tmp_path):
+    e2_started = asyncio.Event()
+    e2_cancelled = asyncio.Event()
+
+    async def handler(request):
+        if json.loads(request.content)["items"][0]["id"] == "e2":
+            e2_started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                e2_cancelled.set()
+                raise
+        await e2_started.wait()
+        return httpx.Response(404)
+
+    data = _FakeData({eid: [{"type": "s3", "bucket": "b", "key": eid}] for eid in ("e1", "e2")})
+    async with StorageClient(base_url="http://s", transport=httpx.MockTransport(handler)) as storage:
+        with pytest.raises(httpx.HTTPStatusError):
+            await asyncio.wait_for(storage.download_entities(["e1", "e2"], tmp_path, data_client=data), 5)
+        assert e2_cancelled.is_set()
+        assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "pick, expected",
+    [(min, [1.0, 2.0, 4.0, 8.0, 15.0, 15.0]), (max, [2.0, 4.0, 8.0, 16.0, 30.0, 30.0])],
+    ids=["low", "high"],
+)
+async def test_download_entities_default_budget_is_jittered_and_capped(tmp_path, monkeypatch, pick, expected):
+    sleeps = []
+
+    async def _sleep(delay):
+        sleeps.append(delay)
+
+    monkeypatch.setattr("data_api.storage.client.asyncio.sleep", _sleep)
+    monkeypatch.setattr(random, "uniform", lambda low, high: pick(low, high))
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(502)
+
+    data = _FakeData({"e1": [{"type": "s3", "bucket": "b", "key": "k"}]})
+    async with StorageClient(base_url="http://s", transport=httpx.MockTransport(handler)) as storage:
+        with pytest.raises(httpx.HTTPStatusError):
+            await storage.download_entities(["e1"], tmp_path, data_client=data)
+
+    assert len(calls) == 7
+    assert sleeps == expected
+
+
+async def test_download_stages_the_archive_hidden_in_the_output_dir(tmp_path):
+    staged = []
+    good = _make_tar({"e1/a.dcm": b"x"})
+
+    class _Recording(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield good[:512]
+            staged.extend(p.name for p in tmp_path.iterdir() if p.is_file())
+            yield good[512:]
+
+    data = _FakeData({"e1": [{"type": "s3", "bucket": "b", "key": "k"}]})
+    async with StorageClient(
+        base_url="http://s", transport=httpx.MockTransport(lambda r: httpx.Response(200, stream=_Recording()))
+    ) as storage:
+        await storage.download_entities(["e1"], tmp_path, data_client=data)
+
+    assert len(staged) == 1 and staged[0].startswith(".") and staged[0].endswith(".tar")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["e1"]
+
+
+async def test_download_does_not_send_a_format(tmp_path):
+    bodies = []
+
+    def handler(request):
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, content=_make_tar({"e1/a.dcm": b"x"}))
+
+    data = _FakeData({"e1": [{"type": "s3", "bucket": "b", "key": "k"}]})
+    async with StorageClient(base_url="http://s", transport=httpx.MockTransport(handler)) as storage:
+        await storage.download_entities(["e1"], tmp_path, data_client=data)
+
+    assert bodies == [{"items": [{"id": "e1", "coordinates": [{"type": "s3", "bucket": "b", "key": "k"}]}]}]
+
+
+async def test_download_counts_files_in_this_archive_not_files_already_on_disk(tmp_path):
+    (tmp_path / "e1").mkdir()
+    (tmp_path / "e1" / "from-an-earlier-run.dcm").write_bytes(b"old")
+    data = _FakeData({"e1": [{"type": "s3", "bucket": "b", "key": "k"}]})
+    with pytest.raises(RuntimeError, match="Incomplete download"):
+        async with StorageClient(
+            base_url="http://s", transport=httpx.MockTransport(lambda r: httpx.Response(200, content=_make_tar({})))
+        ) as storage:
+            await storage.download_entities(["e1"], tmp_path, data_client=data, retry_backoff=0.0)
+
+
+async def test_download_names_each_item_whose_archive_part_holds_no_file(tmp_path):
+    archive = _make_raw_tar([("e1/a.dcm", b"x", {}), ("e2/sub", None, {"type": tarfile.DIRTYPE})])
+    items = [{"id": eid, "coordinates": [{"type": "s3", "bucket": "b", "key": eid}]} for eid in ("e1", "e2")]
+    async with StorageClient(
+        base_url="http://s", transport=httpx.MockTransport(lambda r: httpx.Response(200, content=archive))
+    ) as storage:
+        with pytest.raises(RuntimeError, match=r"Incomplete download.*\['e2'\]"):
+            await storage.download(items, tmp_path)
+
+
+async def test_upload_waits_for_the_store_write_beyond_the_read_timeout():
+    timeouts = []
+
+    def handler(request):
+        timeouts.append(request.extensions["timeout"])
+        return httpx.Response(200, json={"coordinates": []})
+
+    async with StorageClient(base_url="http://s", transport=httpx.MockTransport(handler)) as storage:
+        await storage.upload(files=[("model.bin", b"w")], store="s3", target={"bucket": "b", "key_prefix": "p/"})
+
+    assert timeouts[0]["read"] == 3600
+    assert timeouts[0]["connect"] == 10.0

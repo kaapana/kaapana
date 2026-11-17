@@ -8,6 +8,7 @@ is requests-only and has no httpx equivalent).
 import asyncio
 import logging
 import os
+import random
 from typing import Optional
 
 import httpx
@@ -16,6 +17,20 @@ logger = logging.getLogger(__name__)
 
 # Status codes worth retrying (rate limiting + transient server errors).
 _RETRY_STATUS = frozenset({429, 500, 502, 503, 504})
+
+# 45-90 s of waiting in total: rides out a Recreate restart of data-api or storage-api.
+RETRIES = 6
+BACKOFF_FACTOR = 2.0
+_MAX_DELAY = 30.0
+
+# httpcore raises these only while connecting or waiting for a pooled connection, before a byte is sent.
+_NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+
+
+def backoff_delay(attempt: int, factor: float) -> float:
+    """Capped exponential delay, randomised so clients that failed together do not retry in lockstep."""
+    delay = min(_MAX_DELAY, factor * 2**attempt)
+    return random.uniform(delay / 2, delay)
 
 
 def services_namespace() -> str:
@@ -54,30 +69,47 @@ async def request_with_retries(
     method: str,
     url: str,
     *,
-    retries: int = 3,
-    backoff_factor: float = 1.0,
+    retries: int = RETRIES,
+    backoff_factor: float = BACKOFF_FACTOR,
+    idempotent: bool = True,
     **kwargs,
 ) -> httpx.Response:
-    """Issue a request, retrying on 429/5xx with exponential backoff.
+    """Issue a request, retrying transport errors and 429/5xx with jittered exponential backoff.
 
     Only safe for idempotent/replayable payloads (JSON bodies) — do NOT use for
     streamed file uploads, whose body would be consumed on the first attempt.
+    With ``idempotent=False`` a transport error is retried only if the request
+    never left the client. A read timeout, a bad URL scheme or an illegal header
+    is never retried. The last transport error is re-raised unchanged.
     """
+    retryable = httpx.TransportError if idempotent else _NOT_SENT
     response: Optional[httpx.Response] = None
     for attempt in range(retries + 1):
-        response = await client.request(method, url, **kwargs)
-        if response.status_code in _RETRY_STATUS and attempt < retries:
-            delay = backoff_factor * (2**attempt)
-            logger.warning(
-                "Data API %s %s -> %s; retry %d/%d in %.1fs",
-                method,
-                url,
-                response.status_code,
-                attempt + 1,
-                retries,
-                delay,
-            )
-            await asyncio.sleep(delay)
-            continue
-        return response
+        try:
+            response = await client.request(method, url, **kwargs)
+        except httpx.ReadTimeout:
+            # Usually a slow handler, not a dead peer; it keeps running server-side, so a resend piles on.
+            raise
+        except (httpx.UnsupportedProtocol, httpx.LocalProtocolError):
+            # A bad URL or header is refused before sending, the same way on every attempt.
+            raise
+        except retryable as exc:
+            if attempt == retries:
+                raise
+            reason = type(exc).__name__
+        else:
+            if response.status_code not in _RETRY_STATUS or attempt == retries:
+                return response
+            reason = response.status_code
+        delay = backoff_delay(attempt, backoff_factor)
+        logger.warning(
+            "Data API %s %s -> %s; retry %d/%d in %.1fs",
+            method,
+            url,
+            reason,
+            attempt + 1,
+            retries,
+            delay,
+        )
+        await asyncio.sleep(delay)
     return response  # pragma: no cover - loop always returns

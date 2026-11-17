@@ -90,7 +90,7 @@ async def _amain() -> None:
     parser.add_argument(
         "--download-retries",
         type=int,
-        default=int(os.environ.get("INPUT_DOWNLOAD_RETRIES", "3") or "3"),
+        default=int(os.environ.get("INPUT_DOWNLOAD_RETRIES", "6") or "6"),
         help="Per-entity download retries on transient storage-api failures (e.g. a restart mid-stream)",
     )
     args = parser.parse_args()

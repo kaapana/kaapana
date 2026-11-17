@@ -27,7 +27,7 @@
                 },
                 {
                     "name": "INPUT_DOWNLOAD_RETRIES",
-                    "value": "3",
+                    "value": "6",
                     "choices": [],
                     "description": "Per-entity download retries on transient storage-api failures (e.g. a restart mid-stream)"
                 },

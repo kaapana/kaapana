@@ -1,8 +1,10 @@
 """Unit tests for DataClient — async, no network (httpx.MockTransport)."""
 
 import json
+import random
 
 import httpx
+import pytest
 from data_api import DataClient
 
 
@@ -189,3 +191,123 @@ async def test_auth_token_forwarded_as_headers():
 
     assert captured["auth"] == "Bearer tok"
     assert captured["fwd"] == "tok"
+
+
+@pytest.fixture
+def sleeps(monkeypatch):
+    recorded = []
+
+    async def _sleep(delay):
+        recorded.append(delay)
+
+    monkeypatch.setattr("data_api._http.asyncio.sleep", _sleep)
+    return recorded
+
+
+async def test_request_retries_transport_errors(sleeps):
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        if len(calls) == 1:
+            raise httpx.ConnectError("connection refused", request=request)
+        if len(calls) == 2:
+            raise httpx.RemoteProtocolError("server disconnected", request=request)
+        return httpx.Response(200, json={"items": ["a"], "next_cursor": None})
+
+    async with _client(handler) as client:
+        assert await client.query_index(None) == ["a"]
+
+    assert len(calls) == 3
+    assert len(sleeps) == 2
+
+
+async def test_request_reraises_the_last_transport_error_after_the_budget(sleeps):
+    raised = []
+
+    def handler(request):
+        raised.append(httpx.RemoteProtocolError("server disconnected", request=request))
+        raise raised[-1]
+
+    async with _client(handler) as client:
+        with pytest.raises(httpx.RemoteProtocolError) as exc_info:
+            await client.get_entity("e1")
+
+    assert len(raised) == 7
+    assert exc_info.value is raised[-1]
+
+
+@pytest.mark.parametrize(
+    "pick, expected",
+    [(min, [1.0, 2.0, 4.0, 8.0, 15.0, 15.0]), (max, [2.0, 4.0, 8.0, 16.0, 30.0, 30.0])],
+    ids=["low", "high"],
+)
+async def test_backoff_is_jittered_between_half_and_full_delay_and_capped(sleeps, monkeypatch, pick, expected):
+    monkeypatch.setattr(random, "uniform", lambda low, high: pick(low, high))
+
+    async with _client(lambda request: httpx.Response(503)) as client:
+        with pytest.raises(httpx.HTTPStatusError):
+            await client.get_entity("e1")
+
+    assert sleeps == expected
+
+
+async def test_request_does_not_resend_after_a_read_timeout(sleeps):
+    # A slow query keeps running server-side after the client gives up; a resend would pile on.
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        raise httpx.ReadTimeout("no answer", request=request)
+
+    async with _client(handler) as client:
+        with pytest.raises(httpx.ReadTimeout):
+            await client.query_index(None)
+
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("error", [httpx.UnsupportedProtocol, httpx.LocalProtocolError])
+async def test_request_does_not_retry_a_request_the_client_cannot_send(sleeps, error):
+    raised = []
+
+    def handler(request):
+        raised.append(error("refused before sending", request=request))
+        raise raised[-1]
+
+    async with _client(handler) as client:
+        with pytest.raises(error) as exc_info:
+            await client.get_entity("e1")
+
+    assert len(raised) == 1
+    assert exc_info.value is raised[0]
+
+
+@pytest.mark.parametrize(
+    "error, attempts",
+    [
+        (httpx.ConnectError, 2),
+        (httpx.ConnectTimeout, 2),
+        (httpx.PoolTimeout, 2),
+        (httpx.RemoteProtocolError, 1),
+        (httpx.ReadError, 1),
+    ],
+)
+async def test_create_entity_is_resent_only_when_it_never_reached_the_server(sleeps, error, attempts):
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        if len(calls) == 1:
+            raise error("failed", request=request)
+        return httpx.Response(200, json={"id": "e1"})
+
+    entity = {"id": "e1", "storage_coordinates": [], "metadata": []}
+    async with _client(handler) as client:
+        if attempts == 1:
+            with pytest.raises(error):
+                await client.create_entity(entity)
+        else:
+            assert await client.create_entity(entity) == {"id": "e1"}
+
+    assert len(calls) == attempts

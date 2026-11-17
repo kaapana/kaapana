@@ -5,8 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vue-tsc -b && vite build",
-    "preview": "vite preview"
+    "build": "npm run type-check && vite build",
+    "preview": "vite preview",
+    "type-check": "vue-tsc -b && vue-tsc --noEmit -p tsconfig.e2e.json",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "@mdi/font": "^7.4.47",
@@ -17,6 +19,7 @@
     "vuetify": "^3.7.4"
   },
   "devDependencies": {
+    "@playwright/test": "1.61.1",
     "@types/node": "^20.16.10",
     "@vitejs/plugin-vue": "^5.1.4",
     "@vue/tsconfig": "^0.8.1",

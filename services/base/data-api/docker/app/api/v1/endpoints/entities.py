@@ -12,7 +12,6 @@ from app.services.entity_query import QueryTranslationError, find_one_matching
 from app.services.entity_repository import (
     entities_from_orms,
     entity_to_orm,
-    fetch_entity_orm,
     fetch_entity_page,
     resolve_entity_cursor,
     storage_to_orm,
@@ -30,6 +29,7 @@ from .helpers import (
     commit_and_return_entity,
     require_entity,
     require_entity_response,
+    validate_metadata_entries,
 )
 
 # Retry budget for the SERIALIZABLE get-or-create loop. Under SSI two concurrent
@@ -70,18 +70,19 @@ def _reject_duplicate_metadata_keys(entity: DataEntity) -> None:
         raise HTTPException(status_code=400, detail=f"Duplicate metadata keys: {', '.join(duplicates)}")
 
 
-@router.post("", response_model=DataEntity, summary="Create or replace a data entity")
+@router.post("", response_model=DataEntity, summary="Create a data entity")
 async def create_entity(entity: DataEntity, db: AsyncSession = Depends(get_async_db)) -> DataEntity:
     _reject_duplicate_metadata_keys(entity)
-    existing = await fetch_entity_orm(db, entity.id)
-    if existing is not None:
-        await db.delete(existing)
-        await db.flush()
-
+    await validate_metadata_entries(db, entity.metadata)
     db.add(entity_to_orm(entity))
-    result = await commit_and_return_entity(db, entity.id)
-    action = EventAction.UPDATED if existing else EventAction.CREATED
-    await broadcast_entity_event(action, result)
+    try:
+        result = await commit_and_return_entity(db, entity.id)
+    except IntegrityError as exc:
+        # Duplicate keys are rejected above, so only the primary key can collide; it
+        # decides atomically, also between two concurrent creates of one id.
+        await db.rollback()
+        raise HTTPException(status_code=409, detail=f"Entity {entity.id} already exists") from exc
+    await broadcast_entity_event(EventAction.CREATED, result)
     return result
 
 
@@ -115,6 +116,9 @@ async def ensure_entity(request: EnsureEntityRequest) -> EnsureEntityResponse:
     ``POST /entities`` that races in and creates a matching row is not covered.
     """
     _reject_duplicate_metadata_keys(request.entity)
+    # Outside the SERIALIZABLE transaction: the schema reads take no predicate locks.
+    async with AsyncSessionLocal() as db:
+        await validate_metadata_entries(db, request.entity.metadata)
     last_exc: DBAPIError | None = None
     for _ in range(_ENSURE_MAX_ATTEMPTS):
         async with AsyncSessionLocal() as db:

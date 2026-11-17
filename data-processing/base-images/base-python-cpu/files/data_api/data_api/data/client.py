@@ -149,7 +149,7 @@ class DataClient:
         return response.json()
 
     async def create_entity(self, entity: dict) -> dict:
-        """Create or replace an entity (id, storage_coordinates, metadata)."""
+        """Create an entity; the server mints ``id`` when omitted and answers 409 if it already exists."""
         response = await request_with_retries(
             self._client, "POST", f"{self.base_url}/entities", json=entity, idempotent=False
         )

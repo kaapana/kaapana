@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
-from typing import Any, Dict, List, Optional
-from uuid import UUID
+from typing import Annotated, Any, Dict, List, Optional
+from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field, HttpUrl
 
@@ -116,7 +116,16 @@ class EntityLinkCreate(BaseModel):
 class DataEntity(BaseModel):
     """Top-level logical data entity identified by a UUID."""
 
-    id: UUID = Field(..., description="Stable UUID that identifies this data entity")
+    id: UUID = Field(
+        default_factory=uuid4,
+        description="Stable UUID that identifies this data entity; minted by the server when omitted on create",
+    )
+    # 512 characters keep a worst-case UTF-8 identifier under the GIN entry size limit (~2.7 kB);
+    # Postgres text cannot hold NUL.
+    alternative_identifiers: List[Annotated[str, Field(min_length=1, max_length=512, pattern=r"^[^\x00]*$")]] = Field(
+        default_factory=list,
+        description="External identifiers to find this entity by (e.g. 'dicom-series:<uid>'); not unique",
+    )
     created_at: Optional[datetime] = Field(
         None,
         description="Timestamp when the entity was first created (UTC)",

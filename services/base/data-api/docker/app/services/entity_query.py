@@ -21,6 +21,7 @@ from app.services import entity_repository
 from sqlalchemy import (
     Select,
     and_,
+    any_,
     case,
     cast,
     exists,
@@ -293,6 +294,8 @@ def _build_filter_predicate(node: FilterNode) -> ColumnElement[bool]:
     field = (node.field or "").strip()
     if field == "id":
         return _build_id_predicate(node.op, node.value)
+    if field == "alternative_identifiers":
+        return _build_identifier_predicate(node.op, node.value)
     if field == "storage.any":
         return _build_storage_any_predicate(node.op, node.value)
     if field == "storage.type":
@@ -429,6 +432,23 @@ def _build_id_predicate(op: QueryOp, value: Any) -> ColumnElement[bool]:
     if op is QueryOp.ENDS_WITH:
         return text_column.endswith(token)
     raise QueryTranslationError(f"Operator '{op}' is not supported for field 'id'")
+
+
+def _build_identifier_predicate(op: QueryOp, value: Any) -> ColumnElement[bool]:
+    if op is not QueryOp.CONTAINS:
+        raise QueryTranslationError(f"Operator '{op.value}' is not supported for field 'alternative_identifiers'")
+    tokens = [value] if isinstance(value, str) else value
+    # No coercion: a null value matching nothing would make ensure create on every call.
+    if not isinstance(tokens, list) or not all(isinstance(token, str) and "\x00" not in token for token in tokens):
+        raise QueryTranslationError("Field 'alternative_identifiers' takes a string or a list of strings without NUL")
+    if not tokens:
+        return false()
+    # Unique identifiers leave `&&` without element statistics, so the planner guesses
+    # 0.5% of rows match and prefers walking the created_at index past every row. As an
+    # InitPlan the lookup always runs on the GIN.
+    carriers = aliased(DataEntityORM)
+    matching = select(carriers.id).where(carriers.alternative_identifiers.overlap(tokens))
+    return DataEntityORM.id == any_(func.array(matching.scalar_subquery()))
 
 
 def _build_storage_any_predicate(op: QueryOp, value: Any) -> ColumnElement[bool]:

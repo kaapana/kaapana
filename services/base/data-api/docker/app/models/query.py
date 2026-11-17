@@ -125,7 +125,7 @@ class EnsureEntityRequest(BaseModel):
     )
     entity: "DataEntity" = Field(
         ...,
-        description="Entity to create verbatim if nothing matches. Its id should be a fresh UUID (discarded when an existing match wins).",
+        description="Entity to create verbatim if nothing matches. Omit `id` to have one minted.",
     )
 
 

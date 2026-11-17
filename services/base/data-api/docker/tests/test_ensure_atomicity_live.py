@@ -25,12 +25,27 @@ from uuid import uuid4
 
 import httpx
 import pytest
+import pytest_asyncio
 
 LIVE_URL = os.environ.get("DATA_API_LIVE_URL")
 
 pytestmark = pytest.mark.skipif(not LIVE_URL, reason="set DATA_API_LIVE_URL to run the live atomicity test")
 
 _CONCURRENCY = 24
+
+_PERMISSIONS_SCHEMA = {
+    "type": "object",
+    "properties": {"project": {"type": "string"}, "owner": {"type": ["string", "null"]}},
+    "additionalProperties": True,
+}
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _permissions_registered():
+    # ensure validates every metadata entry.
+    async with httpx.AsyncClient(base_url=LIVE_URL, timeout=30.0) as client:
+        if (await client.get("/metadata/keys/permissions")).status_code != 200:
+            (await client.post("/metadata/keys/permissions", json=_PERMISSIONS_SCHEMA)).raise_for_status()
 
 
 def _ensure_payload(dataset_name: str, project_id: str) -> dict:

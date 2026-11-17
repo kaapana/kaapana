@@ -153,6 +153,7 @@ def link_from_orm(orm: EntityLinkORM) -> EntityLink:
 def entity_from_orm(orm: DataEntityORM) -> DataEntity:
     return DataEntity(
         id=orm.id,
+        alternative_identifiers=orm.alternative_identifiers,
         created_at=orm.created_at,
         storage_coordinates=[storage_from_orm(coord) for coord in orm.storage_coordinates],
         metadata=[metadata_entry_from_orm(m) for m in orm.metadata_entries],
@@ -176,6 +177,7 @@ def entity_from_orm(orm: DataEntityORM) -> DataEntity:
 def entity_to_orm(entity: DataEntity) -> DataEntityORM:
     orm = DataEntityORM(
         id=entity.id,
+        alternative_identifiers=entity.alternative_identifiers,
         storage_coordinates=[storage_to_orm(coord) for coord in entity.storage_coordinates],
         metadata_entries=[metadata_entry_to_orm(entry) for entry in entity.metadata],
     )

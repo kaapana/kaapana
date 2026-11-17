@@ -10,7 +10,7 @@ from app.models.domain import DataEntity, MetadataEntry
 from app.models.events import EventAction
 from app.services.entity_repository import metadata_entry_to_orm
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from jsonschema import Draft7Validator, SchemaError, ValidationError
+from jsonschema import Draft7Validator, SchemaError
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,6 +24,7 @@ from .helpers import (
     get_metadata_schema,
     get_metadata_schema_optional,
     require_entity,
+    validate_metadata_entries,
 )
 
 router = APIRouter(tags=["metadata"])
@@ -215,12 +216,7 @@ async def attach_metadata(
     entry: MetadataEntry,
     db: AsyncSession = Depends(get_async_db),
 ) -> DataEntity:
-    schema_record = await get_metadata_schema(db, entry.key)
-    validator = Draft7Validator(schema_record.schema)
-    try:
-        validator.validate(entry.data)
-    except ValidationError as exc:
-        raise HTTPException(status_code=400, detail=f"Metadata entry violates schema: {exc.message}") from exc
+    await validate_metadata_entries(db, [entry])
     entity = await require_entity(db, entity_id)
     existing_entry = next((m for m in entity.metadata_entries if m.key == entry.key), None)
     replaced_existing = existing_entry is not None

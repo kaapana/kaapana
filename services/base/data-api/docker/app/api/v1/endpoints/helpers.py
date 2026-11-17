@@ -6,12 +6,13 @@ from typing import Any
 from uuid import UUID
 
 from app.db.models import DataEntityORM, MetadataSchemaORM
-from app.models.domain import DataEntity, EntityLink
+from app.models.domain import DataEntity, EntityLink, MetadataEntry
 from app.models.events import EventAction, EventMessage, EventResource
 from app.services.artifact_store import get_artifact_store
 from app.services.entity_repository import entity_from_orm, fetch_entity_orm
 from app.services.event_bus import get_event_bus
 from fastapi import HTTPException
+from jsonschema import Draft7Validator, ValidationError
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -59,6 +60,19 @@ async def get_metadata_schema(db: AsyncSession, key: str) -> MetadataSchemaORM:
     if schema is None:
         raise HTTPException(status_code=400, detail="Metadata schema not registered for key")
     return schema
+
+
+async def validate_metadata_entries(db: AsyncSession, entries: list[MetadataEntry]) -> None:
+    for entry in entries:
+        schema = await get_metadata_schema_optional(db, entry.key)
+        if schema is None:
+            raise HTTPException(status_code=400, detail=f"Metadata schema not registered for key '{entry.key}'")
+        try:
+            Draft7Validator(schema.schema).validate(entry.data)
+        except ValidationError as exc:
+            raise HTTPException(
+                status_code=400, detail=f"Metadata entry '{entry.key}' violates schema: {exc.message}"
+            ) from exc
 
 
 def _broadcast_event(resource: EventResource, action: EventAction, **data: Any) -> None:

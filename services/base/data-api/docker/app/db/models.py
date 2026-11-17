@@ -11,11 +11,12 @@ from sqlalchemy import (
     Index,
     Integer,
     String,
+    Text,
     UniqueConstraint,
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -26,6 +27,17 @@ class Base(DeclarativeBase):
 
 class DataEntityORM(Base):
     __tablename__ = "data_entities"
+    __table_args__ = (
+        # fastupdate off: inserts go to the GIN entry tree and conflict (SSI) only on
+        # their leaf page; pending-list inserts would conflict with the metapage
+        # predicate lock that every index scan takes.
+        Index(
+            "ix_data_entities_alternative_identifiers",
+            "alternative_identifiers",
+            postgresql_using="gin",
+            postgresql_with={"fastupdate": "off"},
+        ),
+    )
 
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4, index=True)
     created_at: Mapped[datetime] = mapped_column(
@@ -33,6 +45,9 @@ class DataEntityORM(Base):
         nullable=False,
         server_default=func.now(),
         index=True,
+    )
+    alternative_identifiers: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), nullable=False, server_default=text("'{}'::text[]")
     )
     storage_coordinates: Mapped[list[StorageCoordinateORM]] = relationship(
         back_populates="entity",

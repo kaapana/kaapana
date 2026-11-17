@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import random
 from collections.abc import AsyncIterator
 from uuid import UUID
 
@@ -27,16 +29,17 @@ from .helpers import (
     broadcast_entity_event,
     cleanup_entity_artifacts,
     commit_and_return_entity,
+    pg_sqlstate,
     require_entity,
     require_entity_response,
     validate_metadata_entries,
 )
 
-# Retry budget for the SERIALIZABLE get-or-create loop. Under SSI two concurrent
-# first-time creators of the same identity collide on commit; the loser aborts
-# with a serialization failure, retries, and finds the winner. Converges in 1–2
-# attempts in practice — the budget is a backstop against pathological churn.
-_ENSURE_MAX_ATTEMPTS = 5
+# SSI predicate locks are page-grained, so ensure callers with unrelated identities abort
+# each other too. Up to 10 attempts; before retry n a random pause of 0 to 10 ms * 2**n
+# (the first at most 20 ms, all nine together at most about 10 s).
+_ENSURE_MAX_ATTEMPTS = 10
+_ENSURE_BACKOFF_BASE_S = 0.01
 
 # Postgres SQLSTATEs that mean "the transaction was aborted, retry it":
 # 40001 serialization_failure (SSI), 40P01 deadlock_detected.
@@ -86,14 +89,6 @@ async def create_entity(entity: DataEntity, db: AsyncSession = Depends(get_async
     return result
 
 
-def _is_serialization_failure(exc: DBAPIError) -> bool:
-    """True if ``exc`` is a Postgres serialization/deadlock abort worth retrying."""
-    sqlstate = getattr(getattr(exc, "orig", None), "sqlstate", None) or getattr(
-        getattr(exc, "orig", None), "pgcode", None
-    )
-    return sqlstate in _SERIALIZATION_SQLSTATES
-
-
 @router.post(
     "/ensure",
     response_model=EnsureEntityResponse,
@@ -120,24 +115,27 @@ async def ensure_entity(request: EnsureEntityRequest) -> EnsureEntityResponse:
     async with AsyncSessionLocal() as db:
         await validate_metadata_entries(db, request.entity.metadata)
     last_exc: DBAPIError | None = None
-    for _ in range(_ENSURE_MAX_ATTEMPTS):
+    for attempt in range(_ENSURE_MAX_ATTEMPTS):
+        if attempt:
+            await asyncio.sleep(random.uniform(0, _ENSURE_BACKOFF_BASE_S * 2**attempt))
         async with AsyncSessionLocal() as db:
             # Per-transaction isolation; the rest of the app stays READ COMMITTED.
             await db.connection(execution_options={"isolation_level": "SERIALIZABLE"})
             try:
-                match = await find_one_matching(db, request.where)
-            except (QueryTranslationError, ValueError) as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
+                try:
+                    match = await find_one_matching(db, request.where)
+                except (QueryTranslationError, ValueError) as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-            if match is not None:
-                return EnsureEntityResponse(created=False, entity=match)
+                if match is not None:
+                    return EnsureEntityResponse(created=False, entity=match)
 
-            db.add(entity_to_orm(request.entity))
-            try:
+                db.add(entity_to_orm(request.entity))
                 await db.commit()
             except DBAPIError as exc:
                 await db.rollback()
-                if _is_serialization_failure(exc):
+                # SSI aborts the lookup as well as the commit.
+                if pg_sqlstate(exc) in _SERIALIZATION_SQLSTATES:
                     last_exc = exc
                     continue  # retry: the winning row is now visible
                 if isinstance(exc, IntegrityError):

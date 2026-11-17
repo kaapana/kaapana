@@ -12,7 +12,13 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .helpers import broadcast_link_event, require_entity, validate_no_cycle
+from .helpers import (
+    FOREIGN_KEY_VIOLATION,
+    UNIQUE_VIOLATION,
+    broadcast_link_event,
+    pg_sqlstate,
+    validate_no_cycle,
+)
 
 router = APIRouter(prefix="/entities", tags=["links"])
 
@@ -35,10 +41,6 @@ async def create_link(
     db: AsyncSession = Depends(get_async_db),
 ) -> EntityLink:
     link_type = _normalize_link_type(body.link_type)
-
-    await require_entity(db, source_id)
-    await require_entity(db, body.target_id)
-
     if source_id == body.target_id:
         raise HTTPException(status_code=400, detail="Entity cannot link to itself")
 
@@ -57,10 +59,16 @@ async def create_link(
         await db.commit()
     except IntegrityError as exc:
         await db.rollback()
-        raise HTTPException(
-            status_code=409,
-            detail="A link with this source, target, and type already exists",
-        ) from exc
+        # The foreign keys, not a lookup beforehand, decide existence: an entity
+        # could still be deleted between such a lookup and this commit.
+        if pg_sqlstate(exc) == FOREIGN_KEY_VIOLATION:
+            raise HTTPException(status_code=404, detail="Entity not found") from exc
+        if pg_sqlstate(exc) == UNIQUE_VIOLATION:
+            raise HTTPException(
+                status_code=409,
+                detail="A link with this source, target, and type already exists",
+            ) from exc
+        raise
 
     await db.refresh(orm)
     link = link_from_orm(orm)

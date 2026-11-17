@@ -122,8 +122,8 @@ async def _interleave(isolation: str) -> tuple[bool, str | None, int]:
 async def test_serializable_aborts_the_second_creator() -> None:
     """SSI must abort the loser with 40001, leaving exactly one row.
 
-    This is the exact condition ``entities._is_serialization_failure`` detects and
-    the ensure retry loop relies on to converge to a single entity.
+    This is the abort the ensure retry loop (``entities._SERIALIZATION_SQLSTATES``)
+    relies on to converge to a single entity.
     """
     committed, sqlstate, rows = await _interleave("SERIALIZABLE")
     assert committed is False, "SERIALIZABLE let both creators commit — not atomic"

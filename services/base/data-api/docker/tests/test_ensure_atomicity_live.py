@@ -114,3 +114,16 @@ async def test_concurrent_ensure_creates_exactly_one() -> None:
         again = await call()
         assert again["created"] is False
         assert again["entity"]["id"] == next(iter(ids))
+
+
+@pytest.mark.asyncio
+async def test_concurrent_ensures_of_distinct_identities_all_succeed() -> None:
+    # Unrelated identities abort each other too (SSI locks are page-grained).
+    project_id = str(uuid4())
+    names = [f"distinct-{i}-{uuid4()}" for i in range(_CONCURRENCY)]
+    async with httpx.AsyncClient(base_url=LIVE_URL, timeout=60.0) as client:
+        responses = await asyncio.gather(
+            *(client.post("/entities/ensure", json=_ensure_payload(name, project_id)) for name in names)
+        )
+    assert [r.status_code for r in responses] == [200] * len(names)
+    assert all(r.json()["created"] for r in responses)

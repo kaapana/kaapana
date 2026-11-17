@@ -14,10 +14,17 @@ from app.services.event_bus import get_event_bus
 from fastapi import HTTPException
 from jsonschema import Draft7Validator, ValidationError
 from sqlalchemy import select, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
+
+UNIQUE_VIOLATION = "23505"
+FOREIGN_KEY_VIOLATION = "23503"
+
+
+def pg_sqlstate(exc: DBAPIError) -> str | None:
+    return getattr(exc.orig, "sqlstate", None)
 
 
 async def require_entity(db: AsyncSession, entity_id: UUID) -> DataEntityORM:
@@ -40,13 +47,25 @@ async def commit_and_return_entity(db: AsyncSession, entity_id: UUID) -> DataEnt
 
 
 async def commit_metadata_write(db: AsyncSession, entity_id: UUID, key: str) -> DataEntity:
-    """Commit a write that may insert the entity's ``key`` entry; a concurrent
-    writer of the same key trips the (entity_id, key) unique constraint."""
+    """Commit a write that may insert the entity's ``key`` entry or an artifact of it;
+    a concurrent writer of the key or a concurrent delete makes it fail."""
     try:
         return await commit_and_return_entity(db, entity_id)
     except IntegrityError as exc:
         await db.rollback()
-        raise HTTPException(status_code=409, detail=f"Metadata key '{key}' was written concurrently; retry") from exc
+        if pg_sqlstate(exc) == UNIQUE_VIOLATION:
+            raise HTTPException(
+                status_code=409, detail=f"Metadata key '{key}' was written concurrently; retry"
+            ) from exc
+        if pg_sqlstate(exc) == FOREIGN_KEY_VIOLATION:
+            # An entity delete also removes the entry, so the failing key cannot tell it from
+            # an entry delete or replace; the committed delete is visible after the rollback.
+            if await db.scalar(select(DataEntityORM.id).where(DataEntityORM.id == entity_id)) is None:
+                raise HTTPException(status_code=404, detail="Entity not found") from exc
+            raise HTTPException(
+                status_code=409, detail=f"Metadata key '{key}' was deleted or replaced concurrently; retry"
+            ) from exc
+        raise
 
 
 async def get_metadata_schema_optional(db: AsyncSession, key: str) -> MetadataSchemaORM | None:

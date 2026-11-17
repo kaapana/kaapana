@@ -124,6 +124,17 @@ async def test_ensure_validates_metadata_even_when_a_match_exists(client) -> Non
 
 
 @pytest.mark.asyncio
+async def test_ensure_without_match_on_a_taken_id_is_409(client) -> None:
+    taken = str(uuid4())
+    (await client.post("/entities", json={"id": taken})).raise_for_status()
+    nothing = {"type": "filter", "field": "alternative_identifiers", "op": "contains", "value": f"test:{uuid4()}"}
+
+    resp = await client.post("/entities/ensure", json={"where": nothing, "entity": {"id": taken}})
+
+    assert resp.status_code == 409
+
+
+@pytest.mark.asyncio
 async def test_lookup_by_identifier_scoped_by_project(client) -> None:
     identifier = f"dicom-series:1.2.826.0.1.{uuid4().int}"
     project_a, project_b = str(uuid4()), str(uuid4())

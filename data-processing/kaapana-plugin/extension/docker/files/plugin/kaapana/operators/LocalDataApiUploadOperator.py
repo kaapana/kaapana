@@ -2,6 +2,7 @@ import asyncio
 import glob
 import json
 import os
+import traceback
 from pathlib import Path
 from uuid import uuid4
 
@@ -9,7 +10,7 @@ import httpx
 import requests
 from data_api import DataClient
 from kaapanapy.helper.HelperOpensearch import DicomTags
-from kaapanapy.settings import KaapanaSettings
+from kaapanapy.settings import KaapanaSettings, ServicesSettings
 
 from kaapana.blueprints.kaapana_global_variables import (
     AIRFLOW_WORKFLOW_DIR,
@@ -21,32 +22,28 @@ DATASET_NAME_TAG = "00120010 ClinicalTrialSponsorName_keyword"
 
 UPLOADS_DATASET_NAME = "DICOM-Uploads"
 
+AII_TIMEOUT_SECONDS = 30
+
 
 class LocalDataApiUploadOperator(KaapanaPythonBaseOperator):
     """
     Creates entities in the data-api for each series and uploads metadata and thumbnails.
 
     For each series this operator creates a data entity (with PACS storage
-    coordinates) and attaches the extracted DICOM metadata, plus — when present —
-    a thumbnail artifact, permissions metadata, and validation results.
+    coordinates, the extracted DICOM metadata and the project's permissions),
+    plus — when present — a thumbnail artifact and validation results. A series
+    that already has an entity in its project is skipped.
     """
 
     def start(self, ds, **kwargs):
-        skip = False  # Set to false to enable uploading to data-api
-        if skip:
-            print(
-                "This is a demo operator showcasing the new and experimental Data API.\n"
-                "Currently nothing happens since the operator is in skip mode.\n"
-                "If you want to try the new feature, open "
-                "LocalDataApiUploadOperator.py in code server for airflow and set "
-                "skip to False."
-            )
-            return
+        asyncio.run(self._upload(_projects_by_short_id(), **kwargs))
 
-        asyncio.run(self._upload(**kwargs))
-
-    async def _upload(self, **kwargs):
+    async def _upload(self, projects: dict, **kwargs):
         kaapana_settings = KaapanaSettings()
+        dag_run = kwargs["dag_run"]
+        # Every entity this task creates carries it, so a retry of the task can tell
+        # its own earlier entities (to complete) from another run's (to skip).
+        run_identifier = f"workflow-task:{dag_run.dag_id}/{dag_run.run_id}/{self.task_id}"
 
         # Register the DICOM metadata schema if not already registered
         dicom_schema = {
@@ -195,74 +192,116 @@ class LocalDataApiUploadOperator(KaapanaPythonBaseOperator):
 
         # Dataset schema is a system schema shipped with data api
         async with DataClient() as data_api:
+            # Registering replaces a schema, so only missing keys are registered: an
+            # edit made in the Schema Manager survives the next incoming series.
+            registered = set(await data_api.list_metadata_keys())
             for schema_key, schema, label in (
                 ("dicom-series", dicom_schema, "DICOM"),
                 ("permissions", permissions_schema, "Permissions"),
                 ("dicom-series-validation", validation_schema, "Validation"),
             ):
-                try:
+                if schema_key not in registered:
                     await data_api.register_metadata_schema(schema_key, schema)
                     print(f"Successfully registered {label} metadata schema")
-                except httpx.HTTPError as e:
-                    # Schema might already exist, continue anyway
-                    print(f"Note: Could not register {label} schema (may already exist): {e}")
 
-            batch_dir = Path(AIRFLOW_WORKFLOW_DIR) / kwargs["dag_run"].run_id / BATCH_NAME
+            batch_dir = Path(AIRFLOW_WORKFLOW_DIR) / dag_run.run_id / BATCH_NAME
             batch_folder = [f for f in glob.glob(os.path.join(batch_dir, "*"))]
 
             dataset_cache: dict = {}
+            failed = []
 
-            for batch_element_dir in batch_folder:
-                json_dir = Path(batch_element_dir) / self.metadata_dir
-                thumbnail_dir = Path(batch_element_dir) / self.thumbnail_dir
-
-                json_files = [f for f in json_dir.glob("*.json")]
-                assert len(json_files) == 1
-                metadata_file = json_files[0]
-
-                with open(metadata_file, "r") as f:
-                    metadata = json.load(f)
-
-                series_uid = metadata.get(DicomTags.series_uid_tag)
-                study_uid = metadata.get(DicomTags.study_uid_tag)
-                instance_uid = metadata.get(DicomTags.SOPInstanceUID_tag)
-
-                if not series_uid or not study_uid:
-                    print(f"Warning: Missing series UID or study UID in metadata file {metadata_file}")
-                    continue
-
-                # Generate UUID for entity ID
-                entity_id = str(uuid4())
-
-                # Create or update entity with metadata and PACS storage coordinates
-                entity_data = {
-                    "id": entity_id,
-                    "storage_coordinates": [
-                        {
-                            "type": "pacs",
-                            "pacs_id": f"http://dicom-web-filter-service.{kaapana_settings.services_namespace}.svc:8080",
-                            "study_uid": study_uid,
-                            "series_uid": series_uid,
-                            "instance_uid": instance_uid,
-                        }
-                    ],
-                    "metadata": [{"key": "dicom-series", "data": metadata, "artifacts": []}],
-                }
-
+            for index, batch_element_dir in enumerate(batch_folder):
                 try:
-                    await data_api.create_entity(entity_data)
-                    print(f"Successfully created/updated entity {entity_id} for series {series_uid}")
-                except httpx.HTTPError as e:
-                    print(f"Error creating entity for series {series_uid}: {e}")
-                    continue
+                    json_dir = Path(batch_element_dir) / self.metadata_dir
+                    thumbnail_dir = Path(batch_element_dir) / self.thumbnail_dir
 
-                # Upload thumbnail as artifact if it exists
-                thumbnails = [f for f in thumbnail_dir.glob("*.png")]
-                if thumbnails:
-                    assert len(thumbnails) == 1
-                    thumbnail_path = thumbnails[0]
+                    json_files = [f for f in json_dir.glob("*.json")]
+                    assert len(json_files) == 1, f"{len(json_files)} metadata files, expected one"
+                    metadata_file = json_files[0]
 
-                    try:
+                    with open(metadata_file, "r") as f:
+                        metadata = json.load(f)
+
+                    series_uid = metadata.get(DicomTags.series_uid_tag)
+                    study_uid = metadata.get(DicomTags.study_uid_tag)
+                    instance_uid = metadata.get(DicomTags.SOPInstanceUID_tag)
+
+                    if not series_uid or not study_uid:
+                        print(f"Warning: Missing series UID or study UID in metadata file {metadata_file}")
+                        continue
+
+                    # Checked before the series is registered, so a bad input leaves no entity behind.
+                    thumbnails = [f for f in thumbnail_dir.glob("*.png")]
+                    assert len(thumbnails) <= 1, f"{len(thumbnails)} thumbnails, expected at most one"
+
+                    # ClinicalTrialProtocolID carries the project SHORT_ID (e.g. "admin"), not the project UUID
+                    project_short_id = metadata.get(DicomTags.clinical_trial_protocol_id_tag)
+                    project = projects.get(project_short_id)
+                    series_identifier = f"dicom-series:{series_uid}"
+                    entity_metadata = [{"key": "dicom-series", "data": metadata, "artifacts": []}]
+                    if project:
+                        entity_metadata.append(
+                            {
+                                "key": "permissions",
+                                "data": {"project": project.get("id"), "owner": None},
+                                "artifacts": [],
+                            }
+                        )
+                        scope = {
+                            "type": "filter",
+                            "field": "metadata.permissions.project",
+                            "op": "eq",
+                            "value": project.get("id"),
+                        }
+                    else:
+                        print(f"Warning: Project with short_id '{project_short_id}' not found")
+                        # Without a project only this task's own earlier entity counts as a duplicate.
+                        scope = {
+                            "type": "filter",
+                            "field": "alternative_identifiers",
+                            "op": "contains",
+                            "value": run_identifier,
+                        }
+
+                    result = await data_api.ensure_entity(
+                        where={
+                            "type": "group",
+                            "op": "and",
+                            "children": [
+                                {
+                                    "type": "filter",
+                                    "field": "alternative_identifiers",
+                                    "op": "contains",
+                                    "value": series_identifier,
+                                },
+                                scope,
+                            ],
+                        },
+                        entity={
+                            "alternative_identifiers": [series_identifier, run_identifier],
+                            "storage_coordinates": [
+                                {
+                                    "type": "pacs",
+                                    "pacs_id": f"http://dicom-web-filter-service.{kaapana_settings.services_namespace}.svc:8080",
+                                    "study_uid": study_uid,
+                                    "series_uid": series_uid,
+                                    "instance_uid": instance_uid,
+                                }
+                            ],
+                            "metadata": entity_metadata,
+                        },
+                    )
+                    entity_id = result["entity"]["id"]
+                    if not result["created"] and run_identifier not in result["entity"]["alternative_identifiers"]:
+                        print(f"Series {series_uid} already has entity {entity_id} in its project; skipping it")
+                        continue
+                    action = "Created" if result["created"] else "Completing an earlier attempt's"
+                    print(f"{action} entity {entity_id} for series {series_uid}")
+
+                    # Upload thumbnail as artifact if it exists
+                    if thumbnails:
+                        thumbnail_path = thumbnails[0]
+
                         with open(thumbnail_path, "rb") as thumbnail_file:
                             await data_api.upload_artifact(
                                 entity_id,
@@ -273,117 +312,89 @@ class LocalDataApiUploadOperator(KaapanaPythonBaseOperator):
                                 content_type="image/png",
                             )
                         print(f"Successfully uploaded thumbnail for series {series_uid}")
-                    except httpx.HTTPError as e:
-                        print(f"Error uploading thumbnail for series {series_uid}: {e}")
 
-                # Add permissions metadata if project was found
-                # Extract project name and fetch project details (aii-service, NOT data-api).
-                # ClinicalTrialProtocolID carries the project SHORT_ID (e.g. "admin"),
-                # not the project UUID — match AII projects on short_id
-                project_short_id = metadata.get(DicomTags.clinical_trial_protocol_id_tag)
-                project = None
-                if project_short_id:
-                    try:
-                        response = requests.get(
-                            f"http://aii-service.{kaapana_settings.services_namespace}.svc:8080/projects"
-                        )
-                        response.raise_for_status()
-                        projects = response.json()
-                        matching_projects = [p for p in projects if p.get("short_id") == project_short_id]
-                        if matching_projects:
-                            project = matching_projects[0]
-                        else:
-                            print(f"Warning: Project with short_id '{project_short_id}' not found")
-                    except requests.exceptions.RequestException as e:
-                        print(f"Warning: Failed to fetch projects: {e}")
-
-                if project:
-                    try:
-                        await data_api.attach_metadata(
-                            entity_id,
-                            "permissions",
-                            {"project": project.get("id"), "owner": None},
-                        )
-                        print(f"Added permissions metadata to entity {entity_id} for project {project.get('id')}")
-                    except httpx.HTTPError as e:
-                        print(f"Error adding permissions metadata for entity {entity_id}: {e}")
-
-                # Add the series to datasets
-                if project:
-                    dataset_name = metadata.get(DATASET_NAME_TAG)
-                    if dataset_name:
-                        try:
+                    # Add the series to datasets
+                    if project:
+                        dataset_name = metadata.get(DATASET_NAME_TAG)
+                        if dataset_name:
                             dataset_id = await _ensure_dataset_entity(
                                 data_api,
                                 dataset_name,
                                 project.get("id"),
                                 dataset_cache,
                             )
-                            await data_api.create_link(dataset_id, entity_id)
-                            print(
-                                f"Added series {series_uid} to dataset '{dataset_name}' "
-                                f"({dataset_id}) in project {project.get('id')}"
-                            )
-                        except httpx.HTTPStatusError as e:
-                            if e.response.status_code == 409:
-                                # The contains link already exists (series re-processed).
+                            try:
+                                await data_api.create_link(dataset_id, entity_id)
+                                print(
+                                    f"Added series {series_uid} to dataset '{dataset_name}' "
+                                    f"({dataset_id}) in project {project.get('id')}"
+                                )
+                            except httpx.HTTPStatusError as e:
+                                if e.response.status_code != 409:
+                                    raise
+                                # Linked by an earlier attempt of this task.
                                 print(f"Series {series_uid} already linked to dataset '{dataset_name}'")
-                            else:
-                                print(f"Error adding series {series_uid} to dataset '{dataset_name}': {e}")
-                        except httpx.HTTPError as e:
-                            print(f"Error adding series {series_uid} to dataset '{dataset_name}': {e}")
-                    else:
-                        print(
-                            f"No dataset tag ({DATASET_NAME_TAG}) on series {series_uid}; skipping dataset assignment"
-                        )
+                        else:
+                            print(
+                                f"No dataset tag ({DATASET_NAME_TAG}) on series {series_uid}; skipping dataset assignment"
+                            )
 
-                # Add validation results
-                # Append validation metadata and upload HTML report artifacts.
-                validator_results_dir = Path(batch_element_dir) / self.validation_dir
-                validation_reports = [f for f in validator_results_dir.glob("*.html")]
-                validation_json_files = [f for f in validator_results_dir.glob("results-*.json")]
+                    # Add validation results
+                    # Append validation metadata and upload HTML report artifacts.
+                    validator_results_dir = Path(batch_element_dir) / self.validation_dir
+                    validation_reports = [f for f in validator_results_dir.glob("*.html")]
+                    validation_json_files = [f for f in validator_results_dir.glob("results-*.json")]
 
-                if validation_json_files or validation_reports:
-                    # Prefer the validator-produced JSON summary as the metadata payload.
-                    validation_payload = None
-                    if validation_json_files:
-                        try:
-                            with open(validation_json_files[0], "r") as vf:
-                                validation_payload = json.load(vf)
-                        except Exception as e:
-                            print(f"Warning: Failed to load validation JSON '{validation_json_files[0]}': {e}")
+                    if validation_json_files or validation_reports:
+                        # Prefer the validator-produced JSON summary as the metadata payload.
+                        validation_payload = None
+                        if validation_json_files:
+                            try:
+                                with open(validation_json_files[0], "r") as vf:
+                                    validation_payload = json.load(vf)
+                            except Exception as e:
+                                print(f"Warning: Failed to load validation JSON '{validation_json_files[0]}': {e}")
 
-                    # Fallback to a minimal payload with report names if JSON is unavailable
-                    if validation_payload is None:
-                        validation_payload = {
-                            "reports": [report.name for report in validation_reports],
-                            "source": "DcmValidatorOperator",
-                        }
+                        # Fallback to a minimal payload with report names if JSON is unavailable
+                        if validation_payload is None:
+                            validation_payload = {
+                                "reports": [report.name for report in validation_reports],
+                                "source": "DcmValidatorOperator",
+                            }
 
-                    try:
                         await data_api.attach_metadata(entity_id, "dicom-series-validation", validation_payload)
                         print(f"Added validation metadata to entity {entity_id}")
 
                         # Upload each HTML report as an artifact under the 'validation' metadata
                         for report_path in validation_reports:
                             artifact_id = f"report-{report_path.stem}"
-                            try:
-                                with open(report_path, "rb") as report_file:
-                                    await data_api.upload_artifact(
-                                        entity_id,
-                                        "dicom-series-validation",
-                                        artifact_id,
-                                        report_file,
-                                        filename=report_path.name,
-                                        content_type="text/html",
-                                    )
-                                print(f"Uploaded validation report artifact '{artifact_id}' for entity {entity_id}")
-                            except httpx.HTTPError as e:
-                                print(
-                                    f"Error uploading validation report '{report_path.name}' for entity {entity_id}: {e}"
+                            with open(report_path, "rb") as report_file:
+                                await data_api.upload_artifact(
+                                    entity_id,
+                                    "dicom-series-validation",
+                                    artifact_id,
+                                    report_file,
+                                    filename=report_path.name,
+                                    content_type="text/html",
                                 )
-                    except httpx.HTTPError as e:
-                        print(f"Error adding validation metadata for entity {entity_id}: {e}")
+                            print(f"Uploaded validation report artifact '{artifact_id}' for entity {entity_id}")
+
+                except httpx.TransportError as e:
+                    # data-api is unreachable even after the client's retries; each further
+                    # series would wait out the same retry budget.
+                    traceback.print_exc()
+                    failed.append(_failure(batch_element_dir, e))
+                    failed += [f"{Path(rest).name}: not processed" for rest in batch_folder[index + 1 :]]
+                    break
+                except Exception as e:
+                    # One failing series must not keep the rest of the batch out of data-api.
+                    traceback.print_exc()
+                    failed.append(_failure(batch_element_dir, e))
+
+            if failed:
+                raise RuntimeError(
+                    f"data-api upload failed for {len(failed)} of {len(batch_folder)} series: " + "; ".join(failed)
+                )
 
     def __init__(
         self,
@@ -472,22 +483,31 @@ async def _ensure_dataset_entity(
 
     # File this dataset under the per-project DICOM-Uploads collection
     if link_to_uploads and dataset_name != UPLOADS_DATASET_NAME:
+        uploads_id = await _ensure_dataset_entity(
+            data_api,
+            UPLOADS_DATASET_NAME,
+            project_id,
+            cache,
+            link_to_uploads=False,
+        )
         try:
-            uploads_id = await _ensure_dataset_entity(
-                data_api,
-                UPLOADS_DATASET_NAME,
-                project_id,
-                cache,
-                link_to_uploads=False,
-            )
             await data_api.create_link(uploads_id, dataset_id)
             print(f"Filed dataset '{dataset_name}' ({dataset_id}) under '{UPLOADS_DATASET_NAME}' ({uploads_id})")
         except httpx.HTTPStatusError as e:
+            # 409 = already filed (expected on re-runs)
             if e.response.status_code != 409:
-                # 409 = already filed (expected on re-runs); anything else is a
-                # warning, not fatal — series membership is the primary job.
-                print(f"Warning: could not file dataset '{dataset_name}' under '{UPLOADS_DATASET_NAME}': {e}")
-        except httpx.HTTPError as e:
-            print(f"Warning: could not file dataset '{dataset_name}' under '{UPLOADS_DATASET_NAME}': {e}")
+                raise
 
     return dataset_id
+
+
+def _failure(batch_element_dir: str, error: Exception) -> str:
+    # httpx adds a documentation link as a second line
+    reason = str(error).partition("\n")[0]
+    return f"{Path(batch_element_dir).name}: {type(error).__name__}: {reason}"
+
+
+def _projects_by_short_id() -> dict:
+    response = requests.get(f"{ServicesSettings().aii_url}/projects", timeout=AII_TIMEOUT_SECONDS)
+    response.raise_for_status()
+    return {project["short_id"]: project for project in response.json()}

@@ -93,6 +93,20 @@ async def test_register_metadata_schema_posts_to_key():
     assert out["key"] == "model"
 
 
+async def test_list_metadata_keys_gets_the_registered_keys():
+    captured = {}
+
+    def handler(request):
+        captured["method"] = request.method
+        captured["path"] = request.url.path
+        return httpx.Response(200, json=["dataset", "model"])
+
+    async with _client(handler) as client:
+        assert await client.list_metadata_keys() == ["dataset", "model"]
+
+    assert captured == {"method": "GET", "path": "/v1/metadata/keys"}
+
+
 async def test_create_entity_and_attach_metadata():
     seen = []
 

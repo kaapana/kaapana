@@ -249,6 +249,10 @@ upload_to_data_api = LocalDataApiUploadOperator(
     validation_dir=validate.operator_out_dir,
 )
 
+# Succeeds once the thumbnail task has finished either way: a series without a
+# thumbnail is still registered, a series that never reached the PACS is not.
+thumbnail_done = EmptyOperator(task_id="thumbnail-done", dag=dag, trigger_rule=TriggerRule.ALL_DONE)
+
 clean = LocalWorkflowCleanerOperator(
     dag=dag,
     clean_workflow_dir=True,
@@ -273,7 +277,8 @@ skip_no_thumbnail >> branch_by_has_ref_series >> (get_ref_ct_series, generate_th
 
 (get_ref_ct_series >> generate_thumbnail >> put_thumbnail_to_project_bucket)
 
-generate_thumbnail >> upload_to_data_api
+generate_thumbnail >> thumbnail_done
+[thumbnail_done, dcm_send] >> upload_to_data_api
 
 [
     add_to_dataset,

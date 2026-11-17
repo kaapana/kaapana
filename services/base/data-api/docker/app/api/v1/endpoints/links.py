@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import base64
+from typing import Literal
 from uuid import UUID
 
-from app.db.models import EntityLinkORM
+from app.db.models import DataEntityORM, EntityLinkORM
 from app.db.session import get_async_db
 from app.models.domain import EntityLink, EntityLinkCreate
 from app.models.events import EventAction
 from app.services.entity_repository import link_from_orm
-from fastapi import APIRouter, Depends, HTTPException, Response
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from pydantic import BaseModel, Field, TypeAdapter
+from sqlalchemy import func, literal, select, true, tuple_, union_all
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,10 +20,41 @@ from .helpers import (
     UNIQUE_VIOLATION,
     broadcast_link_event,
     pg_sqlstate,
+    require_entity_exists,
     validate_no_cycle,
 )
 
 router = APIRouter(prefix="/entities", tags=["links"])
+
+
+class EntityLinkPage(BaseModel):
+    items: list[EntityLink]
+    next_cursor: str | None = Field(None, description="Pass this cursor to fetch the next page of links")
+
+
+class EntityLinkCounts(BaseModel):
+    outgoing: dict[str, int] = Field(default_factory=dict, description="Outgoing link count per link type")
+    incoming: dict[str, int] = Field(default_factory=dict, description="Incoming link count per link type")
+
+
+# Opaque to clients: base64url of the JSON position (link_type, other end's id).
+_CURSOR = TypeAdapter(tuple[str, UUID])
+_INVALID_CURSOR = "Invalid cursor; pass the next_cursor of a previous page unchanged"
+
+
+def _encode_cursor(link_type: str, peer_id: UUID) -> str:
+    return base64.urlsafe_b64encode(_CURSOR.dump_json((link_type, peer_id))).decode().rstrip("=")
+
+
+def _decode_cursor(cursor: str) -> tuple[str, UUID]:
+    try:
+        position = _CURSOR.validate_json(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=_INVALID_CURSOR) from exc
+    # Postgres text cannot hold NUL; the comparison would fail in the database.
+    if "\x00" in position[0]:
+        raise HTTPException(status_code=400, detail=_INVALID_CURSOR)
+    return position
 
 
 def _normalize_link_type(value: str) -> str:
@@ -31,25 +65,25 @@ def _normalize_link_type(value: str) -> str:
 
 
 @router.post(
-    "/{source_id}/links",
+    "/{entity_id}/links",
     response_model=EntityLink,
     summary="Create a directed link from this entity to another",
 )
 async def create_link(
-    source_id: UUID,
+    entity_id: UUID,
     body: EntityLinkCreate,
     db: AsyncSession = Depends(get_async_db),
 ) -> EntityLink:
     link_type = _normalize_link_type(body.link_type)
-    if source_id == body.target_id:
+    if entity_id == body.target_id:
         raise HTTPException(status_code=400, detail="Entity cannot link to itself")
 
     CONTAINS_LINK_TYPE = "contains"
     if link_type == CONTAINS_LINK_TYPE:
-        await validate_no_cycle(db, source_id, body.target_id, link_type)
+        await validate_no_cycle(db, entity_id, body.target_id, link_type)
 
     orm = EntityLinkORM(
-        source_id=source_id,
+        source_id=entity_id,
         target_id=body.target_id,
         link_type=link_type,
         properties=dict(body.properties or {}),
@@ -97,3 +131,78 @@ async def delete_link(
     await db.commit()
     await broadcast_link_event(EventAction.DELETED, link)
     return Response(status_code=204)
+
+
+@router.get(
+    "/{entity_id}/links",
+    response_model=EntityLinkPage,
+    responses={400: {"description": "Invalid cursor or empty link_type"}},
+    summary="List an entity's links in one direction, ordered by (link_type, other end)",
+)
+async def list_links(
+    entity_id: UUID,
+    direction: Literal["outgoing", "incoming"],
+    link_type: str | None = None,
+    peer_id: UUID | None = Query(None, description="Only links whose other end is this entity"),
+    cursor: str | None = Query(None, description="next_cursor of the previous page"),
+    limit: int = Query(100, ge=1, le=1000),
+    db: AsyncSession = Depends(get_async_db),
+) -> EntityLinkPage:
+    """Page through the links whose source (outgoing) or target (incoming) is this entity.
+
+    The cursor is a position in (link_type, other end) order, not a link, so deleting links
+    never invalidates it: every link that exists for the whole walk is returned exactly once;
+    links created or deleted meanwhile may or may not be. Pages are no snapshot. With other
+    filters than the previous page, a cursor yields the matching links after that position.
+    """
+    after = _decode_cursor(cursor) if cursor is not None else None
+    await require_entity_exists(db, entity_id)
+    own, peer = (
+        (EntityLinkORM.source_id, EntityLinkORM.target_id)
+        if direction == "outgoing"
+        else (EntityLinkORM.target_id, EntityLinkORM.source_id)
+    )
+    stmt = select(EntityLinkORM).where(own == entity_id).order_by(EntityLinkORM.link_type, peer).limit(limit + 1)
+    if link_type is not None:
+        stmt = stmt.where(EntityLinkORM.link_type == _normalize_link_type(link_type))
+    if peer_id is not None:
+        stmt = stmt.where(peer == peer_id)
+    if after is not None:
+        stmt = stmt.where(tuple_(EntityLinkORM.link_type, peer) > tuple_(*after))
+        # Inside the cursor's own type the row comparison alone is filtered per index entry,
+        # so a page would cost as much as the walk is deep; this starts the scan at the position.
+        if link_type is not None and after[0] == _normalize_link_type(link_type):
+            stmt = stmt.where(peer > after[1])
+    rows = (await db.execute(stmt)).scalars().all()
+    page = rows[:limit]
+    last = page[-1] if len(rows) > limit else None
+    return EntityLinkPage(
+        items=[link_from_orm(orm) for orm in page],
+        next_cursor=_encode_cursor(last.link_type, getattr(last, peer.key)) if last else None,
+    )
+
+
+@router.get("/{entity_id}/links/counts", response_model=EntityLinkCounts, summary="Count an entity's links per type")
+async def count_links(entity_id: UUID, db: AsyncSession = Depends(get_async_db)) -> EntityLinkCounts:
+    # One statement, so both directions and the existence check share one snapshot.
+    outgoing = literal("outgoing").label("direction")
+    links = union_all(
+        select(outgoing, EntityLinkORM.link_type).where(EntityLinkORM.source_id == entity_id),
+        select(literal("incoming"), EntityLinkORM.link_type).where(EntityLinkORM.target_id == entity_id),
+    ).subquery()
+    rows = (
+        await db.execute(
+            select(links.c.direction, links.c.link_type, func.count(links.c.link_type))
+            .select_from(DataEntityORM)
+            .outerjoin(links, true())
+            .where(DataEntityORM.id == entity_id)
+            .group_by(links.c.direction, links.c.link_type)
+        )
+    ).all()
+    if not rows:
+        raise HTTPException(status_code=404, detail="Entity not found")
+    counts = EntityLinkCounts()
+    for direction, link_type, count in rows:
+        if direction is not None:
+            getattr(counts, direction)[link_type] = count
+    return counts

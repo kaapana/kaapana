@@ -96,8 +96,8 @@ class EntityLinkORM(Base):
     __table_args__ = (
         UniqueConstraint("source_id", "target_id", "link_type", name="uq_entity_links_triple"),
         CheckConstraint("source_id <> target_id", name="ck_entity_links_no_self_loop"),
-        Index("ix_entity_links_source", "source_id", "link_type"),
-        Index("ix_entity_links_target", "target_id", "link_type"),
+        Index("ix_entity_links_source_type_target", "source_id", "link_type", "target_id"),
+        Index("ix_entity_links_target_type_source", "target_id", "link_type", "source_id"),
     )
 
     id: Mapped[UUID] = mapped_column(

@@ -34,6 +34,11 @@ async def require_entity(db: AsyncSession, entity_id: UUID) -> DataEntityORM:
     return entity
 
 
+async def require_entity_exists(db: AsyncSession, entity_id: UUID) -> None:
+    if await db.scalar(select(DataEntityORM.id).where(DataEntityORM.id == entity_id)) is None:
+        raise HTTPException(status_code=404, detail="Entity not found")
+
+
 async def require_entity_response(db: AsyncSession, entity_id: UUID) -> DataEntity:
     entity = await fetch_entity_orm(db, entity_id)
     if entity is None:

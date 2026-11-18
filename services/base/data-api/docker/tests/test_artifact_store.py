@@ -149,7 +149,7 @@ def test_listing_follows_no_link(store, tmp_path) -> None:
     (tmp_path / "store" / str(uuid4())).symlink_to(tmp_path / "elsewhere")
     (tmp_path / "store" / ENTITY / "linked-key").symlink_to(tmp_path / "elsewhere" / "k")
     (tmp_path / "store" / ENTITY / "k" / "linked-file").symlink_to(tmp_path / "outside.txt")
-    assert sorted(name for _, _, name in store.iter_artifact_files()) == ["mine", "theirs"]
+    assert sorted(name for _, _, name, _ in store.iter_artifact_files()) == ["mine", "theirs"]
 
 
 @pytest.mark.parametrize("base", ["relative", "linked"])
@@ -167,6 +167,6 @@ def test_the_store_works_below_a_relative_or_linked_base(tmp_path, monkeypatch, 
     with store.open(ENTITY, "k", "a1") as f:
         assert f.read() == b"payload"
     assert (root / ENTITY / "k" / "a1").read_bytes() == b"payload"
-    assert list(store.iter_artifact_files()) == [(ENTITY, "k", "a1")]
+    assert [listed[:3] for listed in store.iter_artifact_files()] == [(ENTITY, "k", "a1")]
     store.delete_metadata_key(ENTITY, "k")
     assert list(root.iterdir()) == []

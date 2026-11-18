@@ -9,7 +9,9 @@ from __future__ import annotations
 import io
 import logging
 import os
+import time
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -17,7 +19,8 @@ import pytest_asyncio
 from app.api.v1.endpoints import artifacts, helpers, metadata
 from app.db.models import ArtifactORM, DataEntityORM, MetadataEntryORM, MetadataSchemaORM
 from app.models.domain import MetadataEntry
-from app.services.artifact_pruner import prune_orphan_artifacts
+from app.services import artifact_pruner
+from app.services.artifact_pruner import PRUNE_GRACE_SECONDS, prune_orphan_artifacts
 from app.services.artifact_store import ArtifactStore, UnsafeArtifactPath
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -125,6 +128,45 @@ async def test_attach_refuses_an_artifact_id_that_names_no_file(ctx, artifact_id
     assert await _keys(factory, entity_id) == ["..", key]
 
 
+def _age(root: Path, seconds: float = PRUNE_GRACE_SECONDS + 60) -> None:
+    """Backdates every file below ``root`` (links untouched) past the prune grace."""
+    then = time.time() - seconds
+    for folder, _, files in os.walk(os.fsencode(root)):
+        for name in files:
+            path = os.path.join(folder, name)
+            if not os.path.islink(path):
+                os.utime(path, (then, then))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("age", [0, PRUNE_GRACE_SECONDS - 60, PRUNE_GRACE_SECONDS + 60], ids=["fresh", "recent", "old"])
+async def test_prune_skips_an_orphan_written_within_the_grace(ctx, age: float) -> None:
+    # An upload writes its file before it commits; a prune between the two must not take the file.
+    factory, store, _, _, root = ctx
+    _age(root, age)
+    async with factory() as db:
+        stats = await prune_orphan_artifacts(db, store)
+    orphans_left = [p.name for p in (root / "store").rglob("theirs")]
+    old = age > PRUNE_GRACE_SECONDS
+    assert orphans_left == ([] if old else ["theirs"])
+    assert (stats.scanned_files, stats.deleted_files, stats.skipped_files) == ((2, 1, 1) if old else (2, 0, 2))
+
+
+@pytest.mark.asyncio
+async def test_prune_deletes_an_orphan_exactly_as_old_as_the_grace(ctx, monkeypatch) -> None:
+    factory, store, _, _, root = ctx
+    now = 1_800_000_000
+    monkeypatch.setattr(artifact_pruner, "time", SimpleNamespace(time=lambda: float(now)))
+    edge = (now - PRUNE_GRACE_SECONDS) * 10**9
+    for path in (root / "store").rglob("*"):
+        if path.is_file():
+            os.utime(path, ns=(edge, edge))
+    async with factory() as db:
+        stats = await prune_orphan_artifacts(db, store)
+    assert [p.name for p in (root / "store").rglob("theirs")] == []
+    assert (stats.scanned_files, stats.deleted_files) == (2, 1)
+
+
 @pytest.mark.asyncio
 async def test_prune_deletes_orphans_but_nothing_reached_through_a_link(ctx) -> None:
     factory, store, entity_id, key, root = ctx
@@ -132,6 +174,7 @@ async def test_prune_deletes_orphans_but_nothing_reached_through_a_link(ctx) -> 
     (elsewhere / "k").mkdir(parents=True)
     (elsewhere / "k" / "f").write_bytes(b"elsewhere")
     (root / "store" / str(uuid4())).symlink_to(elsewhere)
+    _age(root)
     async with factory() as db:
         stats = await prune_orphan_artifacts(db, store)
     assert (elsewhere / "k" / "f").read_bytes() == b"elsewhere"
@@ -164,6 +207,7 @@ async def test_prune_deletes_an_orphan_whose_name_is_not_utf8_and_goes_on(ctx) -
     for name in (b"\xff\xfe-orphan", b"zz-orphan"):
         with open(os.path.join(key_dir, name), "wb") as f:
             f.write(b"orphan")
+    _age(root)
     async with factory() as db:
         stats = await prune_orphan_artifacts(db, store)
     assert sorted(os.listdir(key_dir)) == [b"mine"]

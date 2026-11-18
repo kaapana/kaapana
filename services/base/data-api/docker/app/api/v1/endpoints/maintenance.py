@@ -13,7 +13,9 @@ router = APIRouter(prefix="/artifacts", tags=["maintenance"])
 class ArtifactPruneResponse(BaseModel):
     scanned_files: int = Field(..., description="Total artifact files discovered on disk")
     deleted_files: int = Field(..., description="Number of orphaned files removed")
-    skipped_files: int = Field(..., description="Files that still map to active entities")
+    skipped_files: int = Field(
+        ..., description="Files kept: still listed by a metadata entry, or written within the last hour"
+    )
 
 
 @router.post(
@@ -24,6 +26,7 @@ class ArtifactPruneResponse(BaseModel):
 async def prune_artifacts(
     db: AsyncSession = Depends(get_async_db),
 ) -> ArtifactPruneResponse:
+    """Skips files younger than one hour, which assumes the artifact store's clock agrees with the server's."""
     store = get_artifact_store()
     stats = await prune_orphan_artifacts(db, store)
     return ArtifactPruneResponse(

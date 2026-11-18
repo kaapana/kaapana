@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 from pathlib import Path
 from typing import BinaryIO, Iterator
 from uuid import UUID
@@ -91,7 +92,8 @@ class ArtifactStore:
     def delete_entity(self, entity_id: str | UUID) -> None:
         shutil.rmtree(self._path_for(entity_id), ignore_errors=True)
 
-    def iter_artifact_files(self) -> Iterator[tuple[str, str, str]]:
+    def iter_artifact_files(self) -> Iterator[tuple[str, str, str, float]]:
+        """(entity id, key, artifact file name, modification time) of every file in the store."""
         # Links are not followed: what they lead to is not the store's.
         if not self.base_dir.exists():
             return
@@ -102,9 +104,12 @@ class ArtifactStore:
                 if key_dir.is_symlink() or not key_dir.is_dir():
                     continue
                 for artifact_file in key_dir.iterdir():
-                    if artifact_file.is_symlink() or not artifact_file.is_file():
-                        continue
-                    yield entity_dir.name, key_dir.name, artifact_file.name
+                    try:
+                        status = artifact_file.lstat()
+                    except FileNotFoundError:
+                        continue  # deleted meanwhile
+                    if stat.S_ISREG(status.st_mode):
+                        yield entity_dir.name, key_dir.name, artifact_file.name, status.st_mtime
 
     def _cleanup_empty(self, path: Path) -> None:
         current = path

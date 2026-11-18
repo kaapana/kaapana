@@ -154,7 +154,8 @@ def entity_from_orm(orm: DataEntityORM) -> DataEntity:
         alternative_identifiers=orm.alternative_identifiers,
         created_at=orm.created_at,
         storage_coordinates=[storage_from_orm(coord) for coord in orm.storage_coordinates],
-        metadata=[metadata_entry_from_orm(m) for m in orm.metadata_entries],
+        # Sorted here, not in the load: a write's response reuses the collection in append order.
+        metadata=[metadata_entry_from_orm(m) for m in sorted(orm.metadata_entries, key=lambda m: m.key)],
     )
 
 

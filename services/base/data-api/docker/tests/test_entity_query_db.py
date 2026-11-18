@@ -76,6 +76,64 @@ async def test_boolean_comparison_runs() -> None:
     assert [e.id for e in rows] == [yes.id]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bound", [2**53 + 1, 10**400], ids=["past-float-precision", "past-float-range"])
+async def test_integer_comparison_is_exact(bound: int) -> None:
+    def seed(key):
+        return [_entity((key, {"score": bound})), _entity((key, {"score": bound + 1}))]
+
+    def request(key, _):
+        return QueryRequest(where={"type": "filter", "field": f"metadata.{key}.score", "op": "gt", "value": bound})
+
+    (_equal, above), (rows, _, _) = await _run(seed, request)
+    assert [e.id for e in rows] == [above.id]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "op, value, matches",
+    [
+        ("gte", 0.1, True),
+        ("lt", 0.1, False),
+        ("lte", 2.675, True),
+        ("gt", 2.675, False),
+        ("gte", 1e-7, True),
+        ("eq", 0.1, True),
+        ("in", [0.1, 2.675], True),
+        ("not_in", [0.1], False),
+    ],
+)
+async def test_a_float_compares_as_written(op: str, value, matches: bool) -> None:
+    def seed(key):
+        return [_entity((key, {"score": value[0] if isinstance(value, list) else value}))]
+
+    def request(key, _):
+        return QueryRequest(where={"type": "filter", "field": f"metadata.{key}.score", "op": op, "value": value})
+
+    (stored,), (rows, _, _) = await _run(seed, request)
+    assert [e.id for e in rows] == ([stored.id] if matches else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("op, value", [("gt", 0), ("gte", 0.5), ("lt", 10**400)], ids=["gt-0", "gte-half", "lt-huge"])
+async def test_storage_any_comparison_runs(op: str, value: float) -> None:
+    def seed(key):
+        stored = DataEntity.model_validate(
+            {
+                "storage_coordinates": [{"type": "filesystem", "volume": "v", "path": "p"}],
+                "metadata": [{"key": key, "data": {}}],
+            }
+        )
+        return [stored, _entity((key, {}))]
+
+    def request(key, _):
+        storage = {"type": "filter", "field": "storage.any", "op": op, "value": value}
+        return QueryRequest(where={"type": "group", "op": "and", "children": [_has_key(key), storage]})
+
+    (stored, bare), (rows, _, _) = await _run(seed, request)
+    assert {e.id for e in rows} == ({bare.id, stored.id} if op == "lt" else {stored.id})
+
+
 def _descendant_of(entity: DataEntity) -> dict:
     return {
         "type": "filter",

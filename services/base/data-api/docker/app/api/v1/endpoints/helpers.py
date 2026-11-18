@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
-from typing import Any
+import math
+import re
+from typing import Any, Callable
 from uuid import UUID
 
 from app.db.models import DataEntityORM, MetadataSchemaORM
@@ -11,7 +14,9 @@ from app.models.events import EventAction, EventMessage, EventResource
 from app.services.artifact_store import get_artifact_store
 from app.services.entity_repository import entity_from_orm, fetch_entity_orm
 from app.services.event_bus import get_event_bus
-from fastapi import HTTPException
+from fastapi import HTTPException, Request, Response
+from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 from jsonschema import Draft7Validator, ValidationError
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
@@ -22,9 +27,77 @@ logger = logging.getLogger(__name__)
 UNIQUE_VIOLATION = "23505"
 FOREIGN_KEY_VIOLATION = "23503"
 
+# Postgres text and jsonb cannot hold NUL: a text value carrying one fails with 22021, a jsonb
+# "\u0000" with 22P05. All text the service sends comes from the request or from the database,
+# which holds no NUL, so in a UTF-8 database these always mean a NUL in the request.
+_NUL_SQLSTATES = {"22021", "22P05"}
+
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
+
+# Answers wrap stored JSON in a few levels of their own, and pydantic stops serializing at about
+# 255: data nested deeper than that is stored, then turns every answer that includes it into a 500.
+_MAX_JSON_DEPTH = 100
+
 
 def pg_sqlstate(exc: DBAPIError) -> str | None:
     return getattr(exc.orig, "sqlstate", None)
+
+
+async def nul_in_request_handler(request: Request, exc: DBAPIError) -> JSONResponse:
+    if pg_sqlstate(exc) not in _NUL_SQLSTATES:
+        raise exc
+    return JSONResponse(status_code=400, content={"detail": "Text must not contain NUL (\\u0000) characters"})
+
+
+def _finite_float(text: str) -> float:
+    # Also parses the NaN and Infinity constants; a literal like 1e400 overflows to infinity.
+    number = float(text)
+    if not math.isfinite(number):
+        raise HTTPException(
+            status_code=400, detail="Numbers must be finite; NaN, Infinity and values beyond ±1.8e308 are refused"
+        )
+    return number
+
+
+def _refuse_unusable_json(value: Any, depth: int = 0) -> None:
+    """``depth`` counts the objects and arrays around ``value``."""
+    if isinstance(value, str):
+        if not value.isascii() and _LONE_SURROGATE.search(value) is not None:
+            raise HTTPException(
+                status_code=400, detail="JSON strings must not contain unpaired surrogates such as \\ud800"
+            )
+        return
+    if not isinstance(value, (dict, list)):
+        return
+    if depth == _MAX_JSON_DEPTH:
+        raise HTTPException(status_code=400, detail=f"JSON nested deeper than {_MAX_JSON_DEPTH} levels is refused")
+    for item in [*value, *value.values()] if isinstance(value, dict) else value:
+        _refuse_unusable_json(item, depth + 1)
+
+
+class _StrictJSONRequest(Request):
+    async def json(self) -> Any:
+        if not hasattr(self, "_json"):
+            value = json.loads(await self.body(), parse_float=_finite_float, parse_constant=_finite_float)
+            _refuse_unusable_json(value)
+            self._json = value
+        return self._json
+
+
+class StrictJSONRoute(APIRoute):
+    """Refuses request JSON that Python's parser accepts but nothing downstream can handle.
+
+    Non-finite numbers and unpaired surrogates fail in Postgres, and even in the 422 that echoes them;
+    data nested too deep is stored, then fails every answer that includes it.
+    """
+
+    def get_route_handler(self) -> Callable:
+        handler = super().get_route_handler()
+
+        async def strict_handler(request: Request) -> Response:
+            return await handler(_StrictJSONRequest(request.scope, request.receive))
+
+        return strict_handler
 
 
 async def require_entity(db: AsyncSession, entity_id: UUID) -> DataEntityORM:

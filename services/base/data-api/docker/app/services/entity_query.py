@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
@@ -467,7 +468,8 @@ def _build_storage_any_predicate(op: QueryOp, value: Any) -> ColumnElement[bool]
         return and_(*clauses)
     if op in {QueryOp.LT, QueryOp.LTE, QueryOp.GT, QueryOp.GTE}:
         numeric_value = _coerce_numeric(value)
-        numeric_expr = cast(storage_exists, Numeric)
+        # Postgres casts boolean to integer, not to numeric.
+        numeric_expr = cast(cast(storage_exists, Integer), Numeric)
         return _numeric_compare(numeric_expr, numeric_value, op)
     if op in {
         QueryOp.CONTAINS,
@@ -628,7 +630,8 @@ def _metadata_comparison_expr(json_expr, op: QueryOp, value: Any) -> ColumnEleme
     if isinstance(value, (int, float)):
         numeric_expr = cast(json_expr.astext, Numeric)
         guard = func.jsonb_typeof(json_expr) == literal("number")
-        return and_(guard, _numeric_compare(numeric_expr, float(value), op))
+        # No float(): it overflows past 1e308 and rounds integers past 2**53.
+        return and_(guard, _numeric_compare(numeric_expr, value, op))
 
     if isinstance(value, str):
         guard = func.jsonb_typeof(json_expr) == literal("string")
@@ -740,11 +743,14 @@ def _coerce_numeric(value: Any) -> float:
     if isinstance(value, bool):
         return 1.0 if value else 0.0
     if isinstance(value, (int, float)):
-        return float(value)
+        return value
     raise QueryTranslationError("Numeric comparison requires an int or float value")
 
 
 def _numeric_compare(expr: ColumnElement[Any], target: float, op: QueryOp) -> ColumnElement[bool]:
+    # Bound as numeric, as written: an int as bigint would fail past 2**63, and a float would bind its
+    # binary expansion (0.1000000000000000055...), missing a stored 0.1. repr() is the shortest exact form.
+    target = literal(Decimal(repr(target)) if isinstance(target, float) else target, Numeric)
     if op is QueryOp.LT:
         return expr < target
     if op is QueryOp.LTE:

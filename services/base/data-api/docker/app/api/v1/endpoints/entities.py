@@ -26,6 +26,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .helpers import (
+    StrictJSONRoute,
     broadcast_entity_event,
     cleanup_entity_artifacts,
     commit_and_return_entity,
@@ -45,7 +46,7 @@ _ENSURE_BACKOFF_BASE_S = 0.01
 # 40001 serialization_failure (SSI), 40P01 deadlock_detected.
 _SERIALIZATION_SQLSTATES = {"40001", "40P01"}
 
-router = APIRouter(prefix="/entities", tags=["entities"])
+router = APIRouter(prefix="/entities", tags=["entities"], route_class=StrictJSONRoute)
 
 
 class EntityListResponse(BaseModel):
@@ -278,7 +279,7 @@ async def remove_storage_coordinate(
     entity = await require_entity(db, entity_id)
     try:
         entity.storage_coordinates.pop(index)
-    except IndexError as exc:  # pragma: no cover - defensive
+    except (IndexError, OverflowError) as exc:  # OverflowError: beyond any list index
         raise HTTPException(status_code=400, detail="Invalid storage coordinate index") from exc
     updated = await commit_and_return_entity(db, entity_id)
     await broadcast_entity_event(EventAction.UPDATED, updated)

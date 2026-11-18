@@ -1,21 +1,23 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, Iterable, Literal, Sequence
+from typing import Annotated, Any, Dict, Iterable, Literal, Sequence
 from uuid import UUID
 
 from app.db.models import MetadataEntryORM, MetadataSchemaORM
 from app.db.session import get_async_db
-from app.models.domain import DataEntity, MetadataEntry
+from app.models.domain import METADATA_KEY_MAX_LENGTH, DataEntity, MetadataEntry
 from app.models.events import EventAction
 from app.services.entity_repository import metadata_entry_to_orm
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 from jsonschema import Draft7Validator, SchemaError
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, literal_column, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .helpers import (
+    StrictJSONRoute,
     broadcast_entity_event,
     broadcast_metadata_key_event,
     cleanup_metadata_artifacts,
@@ -27,7 +29,7 @@ from .helpers import (
     validate_metadata_entries,
 )
 
-router = APIRouter(tags=["metadata"])
+router = APIRouter(tags=["metadata"], route_class=StrictJSONRoute)
 
 
 class MetadataFieldInfo(BaseModel):
@@ -66,19 +68,17 @@ def _validate_schema_document(schema: dict) -> None:
 
 
 @router.post("/metadata/keys/{key}", summary="Register or replace a metadata schema by key")
-async def register_metadata_schema(key: str, schema: dict, db: AsyncSession = Depends(get_async_db)) -> dict:
+async def register_metadata_schema(
+    key: Annotated[str, Path(max_length=METADATA_KEY_MAX_LENGTH)],
+    schema: dict,
+    db: AsyncSession = Depends(get_async_db),
+) -> dict:
     _validate_schema_document(schema)
-    stmt = select(MetadataSchemaORM).where(MetadataSchemaORM.key == key)
-    result = await db.execute(stmt)
-    existing = result.scalar_one_or_none()
-
-    if existing is None:
-        db.add(MetadataSchemaORM(key=key, schema=schema))
-        is_new = True
-    else:
-        existing.schema = schema
-        is_new = False
-
+    # One statement, so concurrent first registrations of a key cannot collide on its unique index;
+    # xmax is 0 only on a row this statement inserted, not on one it updated.
+    stmt = insert(MetadataSchemaORM).values(key=key, schema=schema)
+    stmt = stmt.on_conflict_do_update(index_elements=[MetadataSchemaORM.key], set_={"schema": stmt.excluded["schema"]})
+    is_new = (await db.execute(stmt.returning(literal_column("xmax = 0")))).scalar_one()
     await db.commit()
     await broadcast_metadata_key_event(EventAction.CREATED if is_new else EventAction.UPDATED, key, schema)
     return {"key": key, "schema": schema}

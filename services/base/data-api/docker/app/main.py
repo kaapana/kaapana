@@ -1,12 +1,15 @@
 from fastapi import FastAPI
+from sqlalchemy.exc import DBAPIError
 
 from .api.v1 import router as api_v1_router
+from .api.v1.endpoints.helpers import nul_in_request_handler
 
 
 def create_app() -> FastAPI:
     app = FastAPI(title="Data API", version="1.0.0")
 
     app.include_router(api_v1_router, prefix="/v1")
+    app.add_exception_handler(DBAPIError, nul_in_request_handler)
     return app
 
 

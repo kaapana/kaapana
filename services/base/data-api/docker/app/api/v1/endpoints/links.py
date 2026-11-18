@@ -18,13 +18,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .helpers import (
     FOREIGN_KEY_VIOLATION,
     UNIQUE_VIOLATION,
+    StrictJSONRoute,
     broadcast_link_event,
     pg_sqlstate,
     require_entity_exists,
     validate_no_cycle,
 )
 
-router = APIRouter(prefix="/entities", tags=["links"])
+router = APIRouter(prefix="/entities", tags=["links"], route_class=StrictJSONRoute)
 
 
 class EntityLinkPage(BaseModel):

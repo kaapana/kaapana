@@ -14,7 +14,9 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-router = APIRouter(prefix="/entities", tags=["entity-queries"])
+from .helpers import StrictJSONRoute
+
+router = APIRouter(prefix="/entities", tags=["entity-queries"], route_class=StrictJSONRoute)
 
 
 @router.post("/query", response_model=QueryResponse, summary="Query data entities")
@@ -37,6 +39,11 @@ async def query_entities(request: QueryRequest, db: AsyncSession = Depends(get_a
     description="Returns the full ordered list of entity IDs that match the provided query filter, allowing clients to hydrate large result sets without issuing thousands of cursor requests.",
 )
 async def stream_query_index(request: QueryIndexRequest, db: AsyncSession = Depends(get_async_db)) -> StreamingResponse:
+    # Ignoring it would put the index out of step with /entities/query pages fetched with that sort.
+    if request.sort is not None:
+        raise HTTPException(
+            status_code=400, detail="sort is not supported here: the index is always in creation order (created_at, id)"
+        )
     try:
         total_count, stmt = await prepare_query_index_statement(db, request)
     except QueryTranslationError as exc:

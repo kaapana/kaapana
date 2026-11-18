@@ -7,6 +7,9 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field, HttpUrl
 
+# Length of the metadata key columns.
+METADATA_KEY_MAX_LENGTH = 255
+
 
 class StoreType(str, Enum):
     PACS = "pacs"
@@ -64,16 +67,24 @@ class Artifact(BaseModel):
     disk or object storage) and are addressed by the `id`.
     """
 
-    id: str = Field(..., description="Stable identifier of the artifact within a metadata entry")
-    filename: Optional[str] = Field(None, description="Original or suggested filename")
-    content_type: Optional[str] = Field(None, description="MIME type of the artifact content")
-    size_bytes: Optional[int] = Field(None, ge=0, description="Size of the artifact in bytes, if known")
+    # The limits are the columns' sizes, and text columns cannot hold NUL; such a value would fail the insert,
+    # which on upload comes after the bytes are saved.
+    id: str = Field(..., max_length=255, description="Stable identifier of the artifact within a metadata entry")
+    filename: Optional[str] = Field(
+        None, max_length=512, pattern=r"^[^\x00]*$", description="Original or suggested filename"
+    )
+    content_type: Optional[str] = Field(
+        None, max_length=255, pattern=r"^[^\x00]*$", description="MIME type of the artifact content"
+    )
+    size_bytes: Optional[int] = Field(None, ge=0, le=2**31 - 1, description="Size of the artifact in bytes, if known")
 
 
 class MetadataEntry(BaseModel):
     """Schema-validated metadata attached to a data entity under a specific key."""
 
-    key: str = Field(..., description="Metadata key (must have a registered JSON Schema)")
+    key: str = Field(
+        ..., max_length=METADATA_KEY_MAX_LENGTH, description="Metadata key (must have a registered JSON Schema)"
+    )
     data: Dict[str, Any] = Field(..., description="Metadata payload validated against the key's JSON Schema")
     artifacts: List[Artifact] = Field(
         default_factory=list,

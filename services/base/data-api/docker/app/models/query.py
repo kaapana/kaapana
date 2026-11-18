@@ -117,6 +117,10 @@ class QueryIndexRequest(BaseModel):
         None,
         description="Skip all entities up to and including this ID when streaming the ordered index.",
     )
+    sort: Optional[SortSpec] = Field(
+        None,
+        description="Refused with 400: the index streams in creation order; sort a paged /entities/query instead.",
+    )
 
 
 class EnsureEntityRequest(BaseModel):

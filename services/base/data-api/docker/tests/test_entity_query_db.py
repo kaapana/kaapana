@@ -7,14 +7,15 @@ the migrations applied (see ``test_ensure_atomicity_db``).
 from __future__ import annotations
 
 import os
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from app.db.models import EntityLinkORM, MetadataSchemaORM
 from app.models.domain import DataEntity
 from app.models.query import QueryRequest
-from app.services.entity_query import execute_entity_query
+from app.services.entity_query import execute_entity_query, find_one_matching
 from app.services.entity_repository import entity_to_orm
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 DB_URL = os.environ.get("DATA_API_TEST_DATABASE_URL")
@@ -165,3 +166,67 @@ async def test_two_traversal_filters_in_one_query() -> None:
         await engine.dispose()
     assert total == 1
     assert [e.id for e in rows] == [leaf.id]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scoped", [False, True], ids=["identifier", "identifier-and-project"])
+async def test_ensure_lookup_returns_the_oldest_match(scoped: bool) -> None:
+    identifier, project = f"test:{uuid4()}", str(uuid4())
+
+    def carrier(id_prefix: int, created_at: str | None) -> DataEntity:
+        entity_id = UUID(int=(uuid4().int & ~(0xFF << 120)) | (id_prefix << 120))
+        permissions = {"key": "permissions", "data": {"project": project, "owner": None}}
+        return DataEntity.model_validate(
+            {
+                "id": entity_id,
+                "created_at": created_at,
+                "alternative_identifiers": [identifier],
+                "metadata": [permissions],
+            }
+        )
+
+    # The newer one sorts first by id and is stored first, so neither order can stand in for age.
+    newer, older = carrier(0x00, None), carrier(0xFF, "2000-01-01T00:00:00Z")
+    by_identifier = {"type": "filter", "field": "alternative_identifiers", "op": "contains", "value": identifier}
+    by_project = {"type": "filter", "field": "metadata.permissions.project", "op": "eq", "value": project}
+    where = {"type": "group", "op": "and", "children": [by_identifier, by_project]} if scoped else by_identifier
+    engine = create_async_engine(DB_URL.replace("postgresql://", "postgresql+asyncpg://"))
+    try:
+        async with async_sessionmaker(bind=engine, expire_on_commit=False)() as session:
+            for entity in (newer, older):
+                session.add(entity_to_orm(entity))
+                await session.flush()
+            match = await find_one_matching(session, QueryRequest(where=where).where)
+            await session.rollback()
+    finally:
+        await engine.dispose()
+    assert match.id == older.id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "where",
+    [
+        {"type": "filter", "field": "metadata.permissions.project", "op": "eq", "value": "no-such-project"},
+        {"type": "filter", "field": "metadata.dataset", "op": "has_key"},
+    ],
+    ids=["project", "has-key"],
+)
+async def test_ensure_lookup_finds_the_matches_before_ordering_them(where: dict) -> None:
+    # Folded into the ordered query, the filter may run along the created_at index over every row:
+    # slow on a miss, and under SERIALIZABLE it read-locks far more than the lookup needs.
+    engine = create_async_engine(DB_URL.replace("postgresql://", "postgresql+asyncpg://"))
+    sent: list[tuple] = []
+    event.listen(
+        engine.sync_engine, "before_cursor_execute", lambda _c, _cur, sql, params, *_: sent.append((sql, params))
+    )
+    try:
+        async with async_sessionmaker(bind=engine)() as session:
+            await find_one_matching(session, QueryRequest(where=where).where)
+            [(lookup, params)] = [(sql, params) for sql, params in sent if sql.lstrip().startswith("WITH")]
+            connection = await session.connection()
+            plan = "\n".join((await connection.exec_driver_sql("EXPLAIN " + lookup, params)).scalars())
+    finally:
+        await engine.dispose()
+    assert "CTE Scan on matches" in plan
+    assert "ix_data_entities_created_at" not in plan

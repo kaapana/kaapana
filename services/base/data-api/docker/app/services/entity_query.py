@@ -89,20 +89,31 @@ async def execute_entity_query(
 
 
 async def find_one_matching(session: AsyncSession, where: QueryNode | None) -> DataEntity | None:
-    """Return the first entity matching ``where``, or ``None``.
+    """Return the oldest entity matching ``where`` (by ``created_at``, then ``id``), or ``None``.
 
-    A single ``LIMIT 1`` scan with no count or pagination — the cheap existence
-    check the ``/entities/ensure`` get-or-create path needs (it must not pay for
-    ``execute_entity_query``'s ``_count_entities`` full scan). Raises
+    Reads every match to pick the oldest, with no count or pagination: cheap for the
+    identity filters the ``/entities/ensure`` get-or-create path sends (it must not pay
+    for ``execute_entity_query``'s ``_count_entities`` full scan). Raises
     ``QueryTranslationError`` / ``ValueError`` for unsupported filters, exactly
     like the paged query path.
     """
     predicate = _build_query_predicate(where)
     stmt = entity_repository._entity_select()
-    if predicate is not None:
-        stmt = stmt.where(predicate)
-    stmt = stmt.limit(1)
-    result = await session.execute(stmt)
+    if predicate is None:
+        stmt = stmt.order_by(*entity_repository._creation_order())
+    else:
+        # Materialized, so the matches are found first and only they are sorted. Otherwise the planner may
+        # walk the created_at index filtering every row: slow on a miss, and under SERIALIZABLE it
+        # read-locks far more than the lookup needs.
+        matches = (
+            select(DataEntityORM.id, DataEntityORM.created_at)
+            .where(predicate)
+            .cte("matches")
+            .prefix_with("MATERIALIZED")
+        )
+        oldest = select(matches.c.id).order_by(matches.c.created_at, matches.c.id).limit(1).scalar_subquery()
+        stmt = stmt.where(DataEntityORM.id == oldest)
+    result = await session.execute(stmt.limit(1))
     row = result.scalars().unique().first()
     return entity_repository.entity_from_orm(row) if row is not None else None
 

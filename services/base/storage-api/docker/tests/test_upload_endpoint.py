@@ -92,7 +92,7 @@ def test_upload_forwards_bearer_token(monkeypatch) -> None:
 
 
 def test_upload_maps_storage_error_to_its_status(monkeypatch) -> None:
-    # A backend StorageError (e.g. MinIO AccessDenied -> 403) must surface as
+    # A backend StorageError (e.g. an S3 AccessDenied -> 403) must surface as
     # that 4xx, not as FastAPI's default 500.
     from app.services.backends.base import StorageError
 

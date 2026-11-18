@@ -35,8 +35,14 @@ spec:
           value: "http://dicom-web-filter-service.{{ .Values.global.services_namespace }}.svc:8080"
         - name: DICOM_STOWRS_ENDPOINT
           value: "http://dicom-web-filter-service.{{ .Values.global.services_namespace }}.svc:8080"
-        - name: MINIO_URL
-          value: "minio-service.{{ .Values.global.services_namespace }}.svc:9000"
+        - name: S3_ENDPOINT_URL
+          value: "http://minio-service.{{ .Values.global.services_namespace }}.svc:9000"
+        - name: S3_CONNECT_TIMEOUT
+          value: "10"
+        - name: S3_READ_TIMEOUT
+          value: "60"
+        - name: S3_MAX_ATTEMPTS
+          value: "4"
 {{- if .Values.global.dev_files }}
         - name: DEV_FILES
           value: "True"

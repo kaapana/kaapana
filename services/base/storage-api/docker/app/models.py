@@ -64,7 +64,7 @@ class S3UploadTarget(BaseModel):
     """Write arbitrary files (models, archives, …) as objects under a prefix."""
 
     store: Literal["s3"] = "s3"
-    bucket: str = Field(..., description="Target MinIO/S3 bucket")
+    bucket: str = Field(..., description="Target S3 bucket")
     key_prefix: str = Field("", description="Object-key prefix; file paths are appended to it")
     unit: Literal["file", "folder"] = Field(
         "folder",

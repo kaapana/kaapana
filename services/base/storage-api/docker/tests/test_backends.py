@@ -6,22 +6,25 @@ skipped automatically in the bare venv and run in the container/CI image.
 """
 
 import io
+import logging
 import socket
 import threading
+import time
 import traceback
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from types import SimpleNamespace
 from urllib.parse import parse_qs
 
 import pytest
+from app.config import Settings
 
 
 @contextmanager
-def _sts_server(status: int, body: str):
-    """Answer every POST with ``status``/``body``; yield the endpoint and the requests as sent on the wire."""
+def _sts_server(status: int, body: str, delay: float = 0):
+    """Answer every POST with ``status``/``body`` after ``delay`` s; yield the endpoint and the requests as sent."""
     seen: list = []
     payload = body.encode()
+    released = threading.Event()
 
     class _Handler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -33,6 +36,7 @@ def _sts_server(status: int, body: str):
                     "body": self.rfile.read(length).decode(),
                 }
             )
+            released.wait(delay)
             self.send_response(status)
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
@@ -42,10 +46,12 @@ def _sts_server(status: int, body: str):
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    server.handle_error = lambda request, address: None  # a late answer to a client that gave up
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     try:
         yield f"127.0.0.1:{server.server_port}", seen
     finally:
+        released.set()
         server.shutdown()
         server.server_close()
 
@@ -56,12 +62,12 @@ def no_proxy(monkeypatch):
     for name in ("http_proxy", "https_proxy", "all_proxy", "no_proxy"):
         monkeypatch.delenv(name, raising=False)
         monkeypatch.delenv(name.upper(), raising=False)
-    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
 
 
 @pytest.mark.usefixtures("no_proxy")
 def test_sts_rejection_is_401_and_token_stays_out_of_url_and_error() -> None:
-    pytest.importorskip("minio")
+    pytest.importorskip("boto3")
     pytest.importorskip("requests")
     from app.services.backends import s3
     from app.services.backends.base import StorageError
@@ -69,7 +75,7 @@ def test_sts_rejection_is_401_and_token_stays_out_of_url_and_error() -> None:
     token = "secret.jwt&DurationSeconds=900"  # an "&" must not inject STS parameters
     with _sts_server(400, "<ErrorResponse/>") as (endpoint, seen):
         with pytest.raises(StorageError) as excinfo:
-            s3._minio_client(token, endpoint)
+            s3._s3_client(token, f"http://{endpoint}")
 
     assert excinfo.value.status_code == 401
     assert "secret" not in "".join(traceback.format_exception(excinfo.value))
@@ -93,20 +99,20 @@ def test_sts_rejection_is_401_and_token_stays_out_of_url_and_error() -> None:
     ids=["sts-5xx", "not-xml", "no-credentials", "missing-field"],
 )
 def test_sts_failure_or_unusable_answer_is_502(status, body) -> None:
-    pytest.importorskip("minio")
+    pytest.importorskip("boto3")
     pytest.importorskip("requests")
     from app.services.backends import s3
     from app.services.backends.base import StorageError
 
     with _sts_server(status, body) as (endpoint, _):
         with pytest.raises(StorageError) as excinfo:
-            s3._minio_client("tok", endpoint)
+            s3._s3_client("tok", f"http://{endpoint}")
     assert excinfo.value.status_code == 502
 
 
 @pytest.mark.usefixtures("no_proxy")
 def test_sts_unreachable_is_502_without_token_in_error() -> None:
-    pytest.importorskip("minio")
+    pytest.importorskip("boto3")
     pytest.importorskip("requests")
     from app.services.backends import s3
     from app.services.backends.base import StorageError
@@ -116,7 +122,7 @@ def test_sts_unreachable_is_502_without_token_in_error() -> None:
         endpoint = f"127.0.0.1:{sock.getsockname()[1]}"
     token = "secret.jwt"
     with pytest.raises(StorageError) as excinfo:
-        s3._minio_client(token, endpoint)
+        s3._s3_client(token, f"http://{endpoint}")
 
     assert excinfo.value.status_code == 502
     assert "secret" not in "".join(traceback.format_exception(excinfo.value))
@@ -124,7 +130,7 @@ def test_sts_unreachable_is_502_without_token_in_error() -> None:
 
 @pytest.mark.usefixtures("no_proxy")
 def test_s3_sts_xml_parse_and_client_wiring(monkeypatch) -> None:
-    pytest.importorskip("minio")
+    pytest.importorskip("boto3")
     pytest.importorskip("requests")
     from app.services.backends import s3
 
@@ -141,30 +147,57 @@ def test_s3_sts_xml_parse_and_client_wiring(monkeypatch) -> None:
         "</AssumeRoleWithWebIdentityResponse>"
     )
 
-    minio_args: dict = {}
+    from unittest import mock
 
-    class _FakeMinio:
-        def __init__(self, endpoint, access_key, secret_key, session_token, secure):
-            minio_args.update(
-                endpoint=endpoint,
-                access_key=access_key,
-                secret_key=secret_key,
-                session_token=session_token,
-                secure=secure,
-            )
-
-    monkeypatch.setattr("minio.Minio", _FakeMinio)
+    client_args: dict = {}
+    client = mock.MagicMock()
+    monkeypatch.setattr("boto3.session.Session.client", lambda self, *a, **kw: client_args.update(kw) or client)
+    settings = Settings(s3_region="eu-test-1", s3_connect_timeout=7, s3_read_timeout=11, s3_max_attempts=5)
+    monkeypatch.setattr(s3, "get_settings", lambda: settings)
 
     with _sts_server(200, xml) as (endpoint, seen):
-        s3._minio_client("web-token", endpoint)
+        s3._s3_client("web-token", f"http://{endpoint}")
 
     [request] = seen
     assert "web-token" not in request["path"]
     assert parse_qs(request["body"])["WebIdentityToken"] == ["web-token"]
-    assert minio_args["endpoint"] == endpoint
-    assert minio_args["access_key"] == "AK"
-    assert minio_args["secret_key"] == "SK"
-    assert minio_args["session_token"] == "ST"
+    assert client_args["endpoint_url"] == f"http://{endpoint}"
+    assert client_args["region_name"] == "eu-test-1"
+    assert client_args["aws_access_key_id"] == "AK"
+    assert client_args["aws_secret_access_key"] == "SK"
+    assert client_args["aws_session_token"] == "ST"
+    config = client_args["config"]
+    assert (config.connect_timeout, config.read_timeout) == (7, 11)
+    assert config.retries == {"mode": "standard", "total_max_attempts": 5}
+    assert (config.s3, config.signature_version) == ({"addressing_style": "path"}, "s3v4")
+    assert config.request_checksum_calculation == config.response_checksum_validation == "when_required"
+    assert client.meta.events.register_last.call_args.args[0] == "before-sign.s3"
+
+
+def test_store_timeouts_and_attempts_come_from_the_environment(monkeypatch) -> None:
+    assert (Settings().s3_connect_timeout, Settings().s3_read_timeout, Settings().s3_max_attempts) == (10, 60, 4)
+    monkeypatch.setenv("S3_CONNECT_TIMEOUT", "30")
+    monkeypatch.setenv("S3_READ_TIMEOUT", "300")
+    monkeypatch.setenv("S3_MAX_ATTEMPTS", "6")
+    assert (Settings().s3_connect_timeout, Settings().s3_read_timeout, Settings().s3_max_attempts) == (30, 300, 6)
+
+
+@pytest.mark.usefixtures("no_proxy")
+def test_sts_that_does_not_answer_in_the_read_timeout_is_502(monkeypatch) -> None:
+    pytest.importorskip("boto3")
+    pytest.importorskip("requests")
+    from app.services.backends import s3
+    from app.services.backends.base import StorageError
+
+    settings = Settings(s3_connect_timeout=2, s3_read_timeout=0.3)
+    monkeypatch.setattr(s3, "get_settings", lambda: settings)
+    with _sts_server(200, "<late/>", delay=2) as (endpoint, _):
+        started = time.monotonic()
+        with pytest.raises(StorageError) as excinfo:
+            s3._s3_client("tok", f"http://{endpoint}")
+
+    assert (excinfo.value.status_code, excinfo.value.detail) == (502, "Object store STS unreachable")
+    assert time.monotonic() - started < 1.5
 
 
 class _FakeSession:
@@ -482,33 +515,32 @@ def test_pacs_fetch_requires_access_token_and_sends_nothing(monkeypatch) -> None
     assert sent == []
 
 
-class _FakeMinio:
-    """Minimal in-memory MinIO stand-in: put/stat/list/stream of objects by key."""
+class _FakeS3:
+    """Minimal in-memory stand-in for a botocore S3 client: put/list/get of objects by key."""
 
     def __init__(self):
         self.objects: dict = {}
+        self.closed: list = []
 
-    def put_object(self, bucket, key, data, length):
-        self.objects[key] = data.read()
+    def put_object(self, Bucket, Key, Body):
+        self.objects[Key] = Body
 
-    def list_objects(self, bucket, prefix="", recursive=False):
-        class _Obj:
-            def __init__(self, name, size):
-                self.object_name = name
-                self.size = size
+    def get_paginator(self, operation):
+        objects = self.objects
 
-        return [_Obj(k, len(self.objects[k])) for k in sorted(self.objects) if k.startswith(prefix)]
+        class _Paginator:
+            def paginate(self_inner, Bucket, Prefix=""):
+                keys = [k for k in sorted(objects) if k.startswith(Prefix)]
+                yield {"Contents": [{"Key": k, "Size": len(objects[k])} for k in keys]}
 
-    def stat_object(self, bucket, key):
-        return SimpleNamespace(size=len(self.objects[key]))
+        return _Paginator()
 
-    def get_object(self, bucket, key):
-        payload = self.objects[key]
+    def get_object(self, Bucket, Key):
+        payload = self.objects[Key]
+        closed = self.closed
 
-        class _Resp:
-            headers = {"Content-Length": str(len(payload))}
-
-            def stream(self_inner, amt=None, decode_content=None):
+        class _Body:
+            def iter_chunks(self_inner, chunk_size):
                 # Emit in (up to) two chunks to exercise multi-chunk streaming.
                 if not payload:
                     return
@@ -518,38 +550,36 @@ class _FakeMinio:
                     yield payload[mid:]
 
             def close(self_inner):
-                pass
+                closed.append(Key)
 
-            def release_conn(self_inner):
-                pass
-
-        return _Resp()
+        return {"ContentLength": len(payload), "Body": _Body()}
 
 
 def test_s3_fetch_single_object_yields_basename(monkeypatch):
-    pytest.importorskip("minio")
+    pytest.importorskip("boto3")
 
     from app.models import S3Coordinate
     from app.services.backends import s3
 
-    client = _FakeMinio()
+    client = _FakeS3()
     client.objects = {"single/report.txt": b"hello"}
-    monkeypatch.setattr(s3, "_minio_client", lambda token, endpoint: client)
+    monkeypatch.setattr(s3, "_s3_client", lambda token, endpoint: client)
 
     coord = S3Coordinate(bucket="proj", key="single/report.txt")
     out = [(n, sz, b"".join(ch)) for n, sz, ch in s3.S3Backend().fetch(coord, "tok")]
 
     assert out == [("report.txt", 5, b"hello")]
+    assert client.closed == ["single/report.txt"]  # the GET response is released once its chunks are read
 
 
 def test_s3_store_folder_preserves_structure_and_returns_one_prefix_coord(monkeypatch):
-    pytest.importorskip("minio")
+    pytest.importorskip("boto3")
 
     from app.models import S3UploadTarget
     from app.services.backends import s3
 
-    client = _FakeMinio()
-    monkeypatch.setattr(s3, "_minio_client", lambda token, endpoint: client)
+    client = _FakeS3()
+    monkeypatch.setattr(s3, "_s3_client", lambda token, endpoint: client)
 
     # Default unit == "folder"; a file in a sub-directory must keep its relpath.
     target = S3UploadTarget(bucket="proj", key_prefix="models/run-1")
@@ -572,13 +602,13 @@ def test_s3_store_folder_preserves_structure_and_returns_one_prefix_coord(monkey
 
 
 def test_s3_store_file_unit_returns_single_object_coord(monkeypatch):
-    pytest.importorskip("minio")
+    pytest.importorskip("boto3")
 
     from app.models import S3UploadTarget
     from app.services.backends import s3
 
-    client = _FakeMinio()
-    monkeypatch.setattr(s3, "_minio_client", lambda token, endpoint: client)
+    client = _FakeS3()
+    monkeypatch.setattr(s3, "_s3_client", lambda token, endpoint: client)
 
     target = S3UploadTarget(bucket="proj", key_prefix="single/", unit="file")
     coords = s3.S3Backend().store(target, [("report.txt", b"hello")], "tok")
@@ -590,24 +620,24 @@ def test_s3_store_file_unit_returns_single_object_coord(monkeypatch):
 
 
 def test_s3_store_file_unit_rejects_multiple_files(monkeypatch):
-    pytest.importorskip("minio")
+    pytest.importorskip("boto3")
 
     from app.models import S3UploadTarget
     from app.services.backends import s3
 
-    monkeypatch.setattr(s3, "_minio_client", lambda token, endpoint: _FakeMinio())
+    monkeypatch.setattr(s3, "_s3_client", lambda token, endpoint: _FakeS3())
     target = S3UploadTarget(bucket="proj", unit="file")
     with pytest.raises(ValueError, match="exactly one file"):
         s3.S3Backend().store(target, [("a", b"1"), ("b", b"2")], "tok")
 
 
 def test_s3_store_folder_rejects_empty_prefix(monkeypatch):
-    pytest.importorskip("minio")
+    pytest.importorskip("boto3")
 
     from app.models import S3UploadTarget
     from app.services.backends import s3
 
-    monkeypatch.setattr(s3, "_minio_client", lambda token, endpoint: _FakeMinio())
+    monkeypatch.setattr(s3, "_s3_client", lambda token, endpoint: _FakeS3())
     # A folder coordinate over an empty prefix would list the whole bucket on fetch.
     target = S3UploadTarget(bucket="proj", key_prefix="", unit="folder")
     with pytest.raises(ValueError, match="non-empty key_prefix"):
@@ -615,7 +645,7 @@ def test_s3_store_folder_rejects_empty_prefix(monkeypatch):
 
 
 def test_s3_store_requires_access_token() -> None:
-    pytest.importorskip("minio")
+    pytest.importorskip("boto3")
     from app.models import S3UploadTarget
     from app.services.backends import s3
     from app.services.backends.base import StorageError
@@ -626,7 +656,7 @@ def test_s3_store_requires_access_token() -> None:
 
 
 def test_s3_fetch_requires_access_token() -> None:
-    pytest.importorskip("minio")
+    pytest.importorskip("boto3")
     from app.models import S3Coordinate
     from app.services.backends import s3
     from app.services.backends.base import StorageError
@@ -637,33 +667,28 @@ def test_s3_fetch_requires_access_token() -> None:
 
 
 def _s3_error(status: int, code: str):
-    """Build a real ``minio.error.S3Error`` with a stub HTTP response."""
-    from minio.error import S3Error
+    """Build the ``ClientError`` botocore raises for an S3 error answer."""
+    from botocore.exceptions import ClientError
 
-    return S3Error(
-        response=type("_Resp", (), {"status": status})(),
-        code=code,
-        message=f"{code}.",
-        resource="/proj/p/f.bin",
-        request_id="req-1",
-        host_id="host-1",
+    return ClientError(
+        {"Error": {"Code": code, "Message": f"{code}."}, "ResponseMetadata": {"HTTPStatusCode": status}}, "PutObject"
     )
 
 
 def test_s3_store_translates_access_denied_to_storage_error(monkeypatch):
-    """The bug: a MinIO AccessDenied (S3Error) used to escape store() and
+    """The bug: an S3 AccessDenied used to escape store() and
     surface as a 500. It must now become a StorageError carrying the 403."""
-    pytest.importorskip("minio")
+    pytest.importorskip("boto3")
 
     from app.models import S3UploadTarget
     from app.services.backends import s3
     from app.services.backends.base import StorageError
 
-    class _DenyingMinio:
-        def put_object(self, bucket, key, data, length):
+    class _DenyingS3:
+        def put_object(self, Bucket, Key, Body):
             raise _s3_error(403, "AccessDenied")
 
-    monkeypatch.setattr(s3, "_minio_client", lambda token, endpoint: _DenyingMinio())
+    monkeypatch.setattr(s3, "_s3_client", lambda token, endpoint: _DenyingS3())
     target = S3UploadTarget(bucket="proj", key_prefix="p/", unit="file")
 
     with pytest.raises(StorageError) as excinfo:
@@ -671,35 +696,396 @@ def test_s3_store_translates_access_denied_to_storage_error(monkeypatch):
     assert excinfo.value.status_code == 403
 
 
-@pytest.mark.parametrize("error", ["S3Error", "InvalidResponseError", "retried-503", "dropped-connection"])
+@pytest.mark.parametrize("error", ["5xx", "unreachable", "read-timeout", "dropped-connection"])
 def test_s3_store_maps_upstream_failure_to_502(monkeypatch, error):
-    pytest.importorskip("minio")
+    pytest.importorskip("boto3")
     from app.models import S3UploadTarget
     from app.services.backends import s3
     from app.services.backends.base import StorageError
-    from minio.error import InvalidResponseError
-    from urllib3 import HTTPConnectionPool
-    from urllib3.exceptions import MaxRetryError, ProtocolError, ResponseError
+    from botocore.exceptions import ConnectionClosedError, EndpointConnectionError, ReadTimeoutError
 
-    # minio's urllib3 pool retries 5xx and dropped connections on PUT/GET, then raises MaxRetryError.
-    pool = HTTPConnectionPool("minio", 9000)
+    # What botocore raises once its retries are spent.
+    url = "http://s3:9000/proj/p/f.bin"
     raised = {
-        "S3Error": _s3_error(500, "InternalError"),
-        "InvalidResponseError": InvalidResponseError(502, "text/html", "<html>Bad Gateway</html>"),
-        "retried-503": MaxRetryError(pool, "/proj/p/f.bin", ResponseError("too many 503 error responses")),
-        "dropped-connection": MaxRetryError(pool, "/proj/p/f.bin", ProtocolError("Connection aborted.")),
+        "5xx": _s3_error(503, "SlowDown"),
+        "unreachable": EndpointConnectionError(endpoint_url=url),
+        "read-timeout": ReadTimeoutError(endpoint_url=url),
+        "dropped-connection": ConnectionClosedError(endpoint_url=url),
     }[error]
 
-    class _FailingMinio:
-        def put_object(self, bucket, key, data, length):
+    class _FailingS3:
+        def put_object(self, Bucket, Key, Body):
             raise raised
 
-    monkeypatch.setattr(s3, "_minio_client", lambda token, endpoint: _FailingMinio())
+    monkeypatch.setattr(s3, "_s3_client", lambda token, endpoint: _FailingS3())
     target = S3UploadTarget(bucket="proj", key_prefix="p/", unit="file")
 
     with pytest.raises(StorageError) as excinfo:
         s3.S3Backend().store(target, [("f.bin", b"x")], "tok")
     assert excinfo.value.status_code == 502
+
+
+_STS_OK = (
+    '<AssumeRoleWithWebIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">'
+    "<AssumeRoleWithWebIdentityResult><Credentials><AccessKeyId>AK</AccessKeyId>"
+    "<SecretAccessKey>secret-key-7f3a</SecretAccessKey><SessionToken>session-token-7f3a</SessionToken></Credentials>"
+    "</AssumeRoleWithWebIdentityResult></AssumeRoleWithWebIdentityResponse>"
+)
+
+
+@contextmanager
+def _store_server(answer):
+    """STS on ``POST /``, S3 requests to ``answer(method, path, headers) -> (status, body)``; yields endpoint, requests."""
+    seen: list = []
+
+    class _Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def _serve(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length)
+            if self.command == "POST" and self.path == "/":
+                status, payload = 200, _STS_OK.encode()
+            else:
+                seen.append({"method": self.command, "path": self.path, "headers": dict(self.headers), "body": body})
+                status, payload = answer(self.command, self.path, self.headers)
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(payload)
+
+        do_GET = do_PUT = do_POST = do_DELETE = do_HEAD = _serve
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+    try:
+        # A host name, not an IP: for an IP botocore falls back to path-style addressing by itself.
+        yield f"localhost:{server.server_port}", seen
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _store_settings(monkeypatch, endpoint, **overrides):
+    from app.services.backends import s3
+
+    settings = Settings(
+        **{"s3_endpoint_url": f"http://{endpoint}", "s3_connect_timeout": 2, "s3_read_timeout": 2, **overrides}
+    )
+    monkeypatch.setattr(s3, "get_settings", lambda: settings)
+
+
+@pytest.mark.usefixtures("no_proxy")
+def test_s3_requests_are_path_style_sigv4_without_sdk_checksums(monkeypatch):
+    pytest.importorskip("boto3")
+    from app.models import S3UploadTarget
+    from app.services.backends import s3
+
+    with _store_server(lambda method, path, headers: (200, b"")) as (endpoint, seen):
+        _store_settings(monkeypatch, endpoint)
+        s3.S3Backend().store(
+            S3UploadTarget(bucket="proj", key_prefix="p/", unit="file"), [("f.bin", b"data")], "web-token"
+        )
+
+    [put] = seen
+    assert (put["method"], put["path"], put["body"]) == ("PUT", "/proj/p/f.bin", b"data")
+    headers = {k.lower(): v for k, v in put["headers"].items()}
+    assert headers["x-amz-security-token"] == "session-token-7f3a"
+    assert headers["authorization"].startswith("AWS4-HMAC-SHA256 Credential=AK/")
+    assert "/us-east-1/s3/aws4_request" in headers["authorization"]
+    # A stricter S3-compatible store may refuse the SDK's optional checksum headers or aws-chunked bodies.
+    assert not [k for k in headers if k.startswith("x-amz-checksum") or k == "x-amz-sdk-checksum-algorithm"]
+    assert "content-encoding" not in headers
+    assert "web-token" not in str(put)
+
+
+@pytest.mark.usefixtures("no_proxy")
+def test_s3_session_token_stays_out_of_debug_logs(monkeypatch, caplog):
+    pytest.importorskip("boto3")
+    from app.models import S3Coordinate, S3UploadTarget
+    from app.services.backends import s3
+
+    # Logging reconfigured after the backend was imported, as an operator debugging the store might do.
+    for name in (None, "botocore", "botocore.endpoint", "botocore.auth", "urllib3"):
+        caplog.set_level(logging.DEBUG, logger=name)
+    with _store_server(lambda method, path, headers: (200, b"")) as (endpoint, seen):
+        _store_settings(monkeypatch, endpoint)
+        s3.S3Backend().store(
+            S3UploadTarget(bucket="proj", key_prefix="p/", unit="file"), [("f.bin", b"data")], "web-token-7f3a"
+        )
+        list(s3.S3Backend().fetch(S3Coordinate(bucket="proj", key="p/f.bin"), "web-token-7f3a"))
+
+    assert seen and any(r.name.startswith("botocore") and r.levelno == logging.DEBUG for r in caplog.records)
+    for secret in ("session-token-7f3a", "secret-key-7f3a", "web-token-7f3a"):
+        assert secret not in caplog.text
+
+
+@pytest.mark.usefixtures("no_proxy")
+def test_s3_store_answer_echoing_the_signed_request_stays_out_of_debug_logs(monkeypatch, caplog):
+    pytest.importorskip("boto3")
+    from app.models import S3Coordinate
+    from app.services.backends import s3
+    from app.services.backends.base import StorageError
+
+    def signature_does_not_match(method, path, headers):
+        # An AWS-style answer echoes the access key id and the canonical request, session token included.
+        canonical = f"{method}\n{path}\n\nx-amz-security-token:{headers['x-amz-security-token']}\n"
+        return 403, (
+            "<Error><Code>SignatureDoesNotMatch</Code><Message>The request signature does not match.</Message>"
+            f"<AWSAccessKeyId>AK</AWSAccessKeyId><CanonicalRequest>{canonical}</CanonicalRequest></Error>"
+        ).encode()
+
+    for name in (None, "botocore", "botocore.parsers"):
+        caplog.set_level(logging.DEBUG, logger=name)
+    with _store_server(signature_does_not_match) as (endpoint, seen):
+        _store_settings(monkeypatch, endpoint)
+        with pytest.raises(StorageError) as excinfo:
+            list(s3.S3Backend().fetch(S3Coordinate(bucket="proj", key="p/f.bin"), "tok"))
+
+    assert (excinfo.value.status_code, excinfo.value.detail) == (403, "The request signature does not match.")
+    assert seen and any(r.name.startswith("botocore") and r.levelno == logging.DEBUG for r in caplog.records)
+    assert "session-token-7f3a" not in caplog.text
+
+
+@pytest.mark.usefixtures("no_proxy")
+@pytest.mark.parametrize("bucket, key", [("a/b", "k"), ("a b", "k"), ("", "k"), ("proj?x", "k"), ("proj", "")])
+def test_s3_bucket_or_key_the_store_cannot_take_is_400_before_any_request(monkeypatch, bucket, key):
+    pytest.importorskip("boto3")
+    from app.models import S3Coordinate, S3UploadTarget
+    from app.services.backends import s3
+    from app.services.backends.base import StorageError
+
+    calls = [lambda: list(s3.S3Backend().fetch(S3Coordinate(bucket=bucket, key=key), "tok"))]
+    if key:  # an upload's key is never empty
+        calls.append(lambda: s3.S3Backend().store(S3UploadTarget(bucket=bucket, key_prefix="p/"), [("f", b"x")], "tok"))
+    with _store_server(lambda method, path, headers: (200, b"")) as (endpoint, seen):
+        _store_settings(monkeypatch, endpoint)
+        for call in calls:
+            with pytest.raises(StorageError) as excinfo:
+                call()
+            assert excinfo.value.status_code == 400
+            assert excinfo.value.detail in (
+                f"invalid bucket name {bucket}",
+                "Invalid length for parameter Key, value: 0, valid min length: 1",
+            )
+
+    assert seen == []
+
+
+_ARN_BUCKETS = [
+    "arn:aws:s3:us-east-1:123456789012:accesspoint/myap",
+    "arn:aws:s3-object-lambda:us-east-1:123456789012:accesspoint/mylambda",
+    "arn:aws:s3-outposts:us-east-1:123456789012:outpost/op-01234567890123456/accesspoint/myap",
+]
+# Plain names botocore 1.44.5 still sends to another host (S3 Express; an Outposts alias goes to AWS over https).
+_REROUTED_BUCKETS = ["mybucket--usw2-az1--x-s3", "mybucket--use1-az4--xa-s3", "o" + "x" * 42 + "--op-s3"]
+# A plain name its endpoint rules cannot place at all: an Outposts alias with an unknown hardware type.
+_UNPLACEABLE_BUCKET = "o" + "x" * 55 + "--op-s3"
+
+
+@pytest.mark.usefixtures("no_proxy")
+@pytest.mark.parametrize("bucket", [*_ARN_BUCKETS, "a/b", "a b", "", "proj?x"])
+@pytest.mark.parametrize("call", ["download-by-key", "download-by-prefix", "upload"])
+def test_s3_bucket_that_is_not_a_plain_name_is_400_before_the_token_exchange(monkeypatch, bucket, call):
+    pytest.importorskip("boto3")
+    from app.models import S3Coordinate, S3UploadTarget
+    from app.services.backends import s3
+    from app.services.backends.base import StorageError
+
+    with _sts_server(200, _STS_OK) as (endpoint, seen):
+        settings = Settings(s3_endpoint_url=f"http://{endpoint}")
+        monkeypatch.setattr(s3, "get_settings", lambda: settings)
+        with pytest.raises(StorageError) as excinfo:
+            if call == "upload":
+                s3.S3Backend().store(S3UploadTarget(bucket=bucket, key_prefix="p/"), [("f", b"x")], "tok")
+            else:
+                coordinate = S3Coordinate(bucket=bucket, key="p/f.bin", is_prefix=call == "download-by-prefix")
+                list(s3.S3Backend().fetch(coordinate, "tok"))
+
+    assert (excinfo.value.status_code, excinfo.value.detail) == (400, f"invalid bucket name {bucket}")
+    assert seen == []  # no token exchange, so no store request either
+
+
+@pytest.mark.usefixtures("no_proxy")
+@pytest.mark.parametrize(
+    "bucket, detail",
+    [
+        *((bucket, f"invalid bucket name {bucket}") for bucket in _REROUTED_BUCKETS),
+        (_UNPLACEABLE_BUCKET, "invalid bucket name: "),  # refused by botocore itself, in its words
+    ],
+)
+@pytest.mark.parametrize("call", ["download-by-key", "download-by-prefix", "upload"])
+def test_s3_bucket_botocore_would_send_elsewhere_is_400_and_nothing_is_sent(monkeypatch, bucket, detail, call):
+    pytest.importorskip("boto3")
+    from app.models import S3Coordinate, S3UploadTarget
+    from app.services.backends import s3
+    from app.services.backends.base import StorageError
+
+    sent: list = []
+    monkeypatch.setattr("botocore.httpsession.URLLib3Session.send", lambda self, request: sent.append(request.url))
+    with _sts_server(200, _STS_OK) as (endpoint, seen):
+        # A host name, as the store has in the cluster: for an IP botocore keeps path style by itself.
+        settings = Settings(s3_endpoint_url=f"http://{endpoint}".replace("127.0.0.1", "localhost"))
+        monkeypatch.setattr(s3, "get_settings", lambda: settings)
+        with pytest.raises(StorageError) as excinfo:
+            if call == "upload":
+                s3.S3Backend().store(S3UploadTarget(bucket=bucket, key_prefix="p/"), [("f", io.BytesIO(b"x"))], "tok")
+            else:
+                coordinate = S3Coordinate(bucket=bucket, key="p/f.bin", is_prefix=call == "download-by-prefix")
+                list(s3.S3Backend().fetch(coordinate, "tok"))
+
+    assert excinfo.value.status_code == 400 and excinfo.value.detail.startswith(detail)
+    assert len(seen) == 1 and sent == []  # the token exchange ran; nothing went out for the bucket
+
+
+def _ok(method, path, headers):
+    return 200, b""
+
+
+_OPERATIONS = {
+    "GetObject": lambda c: c.get_object(Bucket="proj", Key="k"),
+    "HeadObject": lambda c: c.head_object(Bucket="proj", Key="k"),
+    "ListObjectsV2": lambda c: c.list_objects_v2(Bucket="proj", Prefix="p/"),
+    "PutObject": lambda c: c.put_object(Bucket="proj", Key="k", Body=b"x"),
+    "CreateMultipartUpload": lambda c: c.create_multipart_upload(Bucket="proj", Key="k"),
+    "UploadPart": lambda c: c.upload_part(Bucket="proj", Key="k", UploadId="u", PartNumber=1, Body=b"x"),
+    "CompleteMultipartUpload": lambda c: c.complete_multipart_upload(
+        Bucket="proj", Key="k", UploadId="u", MultipartUpload={"Parts": [{"PartNumber": 1, "ETag": '"e"'}]}
+    ),
+    "AbortMultipartUpload": lambda c: c.abort_multipart_upload(Bucket="proj", Key="k", UploadId="u"),
+    "DeleteObject": lambda c: c.delete_object(Bucket="proj", Key="k", IfMatch='"e"'),
+}
+
+
+@pytest.mark.usefixtures("no_proxy")
+@pytest.mark.parametrize("moved", ["host", "port", "scheme"])
+@pytest.mark.parametrize("operation", sorted(_OPERATIONS))
+def test_s3_client_signs_and_sends_nothing_for_a_host_other_than_the_store(monkeypatch, moved, operation):
+    pytest.importorskip("boto3")
+    from urllib.parse import urlsplit
+
+    from app.services.backends import s3
+    from app.services.backends.base import StorageError
+
+    with _store_server(_ok) as (endpoint, seen), _store_server(_ok) as (elsewhere, seen_elsewhere):
+        _store_settings(monkeypatch, endpoint, s3_max_attempts=1)
+        client = s3._s3_client("tok", f"http://{endpoint}")
+        origin = {
+            "host": f"http://127.0.0.1:{endpoint.rsplit(':', 1)[1]}",
+            "port": f"http://{elsewhere}",
+            "scheme": f"https://{endpoint}",
+        }[moved]
+
+        def move(request, **kwargs):  # what an endpoint rule of a later botocore could do for some bucket name
+            request.url = origin + urlsplit(request.url).path
+
+        client.meta.events.register("before-sign.s3", move)
+        with pytest.raises(StorageError) as excinfo:
+            _OPERATIONS[operation](client)
+
+    assert (excinfo.value.status_code, excinfo.value.detail) == (400, "invalid bucket name proj")
+    assert seen == [] and seen_elsewhere == []
+
+
+@pytest.mark.parametrize("bucket", ["proj", "project-1a2b3c4d", "Proj_Upper", "a.b-c", "x" * 63, "my--ol-s3"])
+def test_s3_plain_bucket_names_pass_the_check(bucket):
+    pytest.importorskip("boto3")
+    from app.services.backends import s3
+
+    s3._check_bucket(bucket)
+
+
+@pytest.mark.usefixtures("no_proxy")
+def test_s3_rejection_keeps_its_status_and_message(monkeypatch):
+    pytest.importorskip("boto3")
+    from app.models import S3UploadTarget
+    from app.services.backends import s3
+    from app.services.backends.base import StorageError
+
+    denied = b"<Error><Code>AccessDenied</Code><Message>Access Denied.</Message></Error>"
+    with _store_server(lambda method, path, headers: (403, denied)) as (endpoint, seen):
+        _store_settings(monkeypatch, endpoint)
+        with pytest.raises(StorageError) as excinfo:
+            s3.S3Backend().store(S3UploadTarget(bucket="proj", key_prefix="p/", unit="file"), [("f", b"x")], "tok")
+
+    assert (excinfo.value.status_code, excinfo.value.detail) == (403, "Access Denied.")
+    assert len(seen) == 1  # a 4xx is not retried
+
+
+@pytest.mark.usefixtures("no_proxy")
+def test_s3_store_failure_is_retried_up_to_the_attempts_then_502(monkeypatch):
+    pytest.importorskip("boto3")
+    from app.models import S3Coordinate
+    from app.services.backends import s3
+    from app.services.backends.base import StorageError
+
+    failed = b"<Error><Code>InternalError</Code><Message>boom</Message></Error>"
+    with _store_server(lambda method, path, headers: (500, failed)) as (endpoint, seen):
+        _store_settings(monkeypatch, endpoint, s3_max_attempts=2)
+        with pytest.raises(StorageError) as excinfo:
+            list(s3.S3Backend().fetch(S3Coordinate(bucket="proj", key="p/f.bin"), "tok"))
+
+    assert excinfo.value.status_code == 502
+    assert len(seen) == 2
+
+
+@pytest.mark.usefixtures("no_proxy")
+def test_s3_store_that_does_not_answer_is_502_after_the_attempts(monkeypatch):
+    pytest.importorskip("boto3")
+    from app.models import S3Coordinate
+    from app.services.backends import s3
+    from app.services.backends.base import StorageError
+
+    released = threading.Event()
+
+    def stalled(method, path, headers):
+        released.wait(3)
+        return 200, b"late"
+
+    with _store_server(stalled) as (endpoint, seen):
+        _store_settings(monkeypatch, endpoint, s3_read_timeout=0.3, s3_max_attempts=2)
+        started = time.monotonic()
+        with pytest.raises(StorageError) as excinfo:
+            list(s3.S3Backend().fetch(S3Coordinate(bucket="proj", key="p/f.bin"), "tok"))
+        elapsed = time.monotonic() - started
+        released.set()
+
+    assert excinfo.value.status_code == 502
+    assert len(seen) == 2
+    assert elapsed < 2
+
+
+@pytest.mark.usefixtures("no_proxy")
+def test_s3_fetch_follows_listing_pages_and_streams_each_object(monkeypatch):
+    pytest.importorskip("boto3")
+    from app.models import S3Coordinate
+    from app.services.backends import s3
+
+    objects = {"p/a.bin": b"A" * 3, "p/sub/b.bin": b"B" * (3 << 20)}
+    ns = 'xmlns="http://s3.amazonaws.com/doc/2006-03-01/"'
+
+    def answer(method, path, headers):
+        if "list-type=2" in path:
+            first = "continuation-token" not in path
+            key = "p/a.bin" if first else "p/sub/b.bin"
+            more = "<IsTruncated>true</IsTruncated><NextContinuationToken>t1</NextContinuationToken>" if first else ""
+            entry = f"<Contents><Key>{key}</Key><Size>{len(objects[key])}</Size></Contents>"
+            return 200, f"<ListBucketResult {ns}><Name>proj</Name>{more}{entry}</ListBucketResult>".encode()
+        return 200, objects[path.removeprefix("/proj/")]
+
+    with _store_server(answer) as (endpoint, seen):
+        _store_settings(monkeypatch, endpoint)
+        out = {
+            n: (sz, b"".join(ch))
+            for n, sz, ch in s3.S3Backend().fetch(S3Coordinate(bucket="proj", key="p", is_prefix=True), "tok")
+        }
+
+    assert out == {"a.bin": (3, b"AAA"), "sub/b.bin": (3 << 20, b"B" * (3 << 20))}
+    assert [r["path"].split("?")[0] for r in seen] == ["/proj", "/proj/p/a.bin", "/proj", "/proj/p/sub/b.bin"]
 
 
 def _dicom(study: str, series: str, sop: str) -> bytes:
@@ -791,18 +1177,18 @@ def test_pacs_store_stows_multipart_and_returns_one_coord_per_series(monkeypatch
 
 
 def test_s3_fetch_prefix_yields_structure_preserving_relpaths(monkeypatch):
-    pytest.importorskip("minio")
+    pytest.importorskip("boto3")
 
     from app.models import S3Coordinate
     from app.services.backends import s3
 
-    client = _FakeMinio()
+    client = _FakeS3()
     client.objects = {
         "models/run-1/model.bin": b"weights",
         "models/run-1/weights/layer1.bin": b"L1",
         "models/run-1/sub/": b"",  # directory marker -> skipped
     }
-    monkeypatch.setattr(s3, "_minio_client", lambda token, endpoint: client)
+    monkeypatch.setattr(s3, "_s3_client", lambda token, endpoint: client)
 
     coord = S3Coordinate(bucket="proj", key="models/run-1/", is_prefix=True)
     out = {n: (sz, b"".join(ch)) for n, sz, ch in s3.S3Backend().fetch(coord, "tok")}
@@ -820,18 +1206,18 @@ def test_folder_coordinate_materialises_nested_structure_under_entity(monkeypatc
     import io
     import tarfile
 
-    pytest.importorskip("minio")
+    pytest.importorskip("boto3")
 
     from app.models import S3Coordinate
     from app.services.archive import stream_tar
     from app.services.backends import s3
 
-    client = _FakeMinio()
+    client = _FakeS3()
     client.objects = {
         "models/run-1/model.bin": b"weights",
         "models/run-1/weights/layer1.bin": b"L1",
     }
-    monkeypatch.setattr(s3, "_minio_client", lambda token, endpoint: client)
+    monkeypatch.setattr(s3, "_s3_client", lambda token, endpoint: client)
 
     coord = S3Coordinate(bucket="proj", key="models/run-1/", is_prefix=True)
     # Mirror api/v1._iter_files: prefix each relpath with the entity id.

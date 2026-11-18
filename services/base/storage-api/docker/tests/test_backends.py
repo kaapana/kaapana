@@ -640,6 +640,21 @@ def test_s3_fetch_single_object_yields_basename(monkeypatch):
     assert client.closed == ["single/report.txt"]  # the GET response is released once its chunks are read
 
 
+def test_s3_object_chunks_closed_before_the_first_chunk_release_the_get(monkeypatch):
+    pytest.importorskip("boto3")
+    from app.models import S3Coordinate
+    from app.services.backends import s3
+
+    client = _FakeS3()
+    client.objects = {"k.bin": b"hello"}
+    monkeypatch.setattr(s3, "_s3_client", lambda token, endpoint: client)
+
+    [(_name, _size, chunks)] = s3.S3Backend().fetch(S3Coordinate(bucket="proj", key="k.bin"), "tok")
+    chunks.close()  # a download client that left before the first byte
+
+    assert client.closed == ["k.bin"]
+
+
 def test_s3_store_folder_preserves_structure_and_returns_one_prefix_coord(monkeypatch):
     pytest.importorskip("boto3")
 

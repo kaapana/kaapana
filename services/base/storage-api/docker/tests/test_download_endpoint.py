@@ -333,3 +333,119 @@ def test_download_unsafe_later_member_aborts_body(monkeypatch, bad) -> None:
 
     assert b"good.bin" in received
     assert b"evil" not in received
+
+
+class _StoreStream:
+    """A member's chunks as the S3 backend hands them out: ``close()`` releases the GET, also before a chunk."""
+
+    def __init__(self, chunks=None):
+        self.left, self.pulled, self.closed = chunks, 0, False
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self.left == self.pulled:
+            raise StopIteration
+        self.pulled += 1
+        return b"x" * 1024
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.mark.parametrize("format", ["tar", "zip"])
+def test_download_lets_go_of_the_first_member_when_the_response_lingers(monkeypatch, format) -> None:
+    import gc
+    import weakref
+
+    import app.api.v1 as api_v1
+
+    streams: list = []
+
+    class _Backend(StorageBackend):
+        store_type = "s3"
+
+        def fetch(self, coordinate, access_token):
+            stream = _StoreStream(chunks=2)
+            streams.append(weakref.ref(stream))
+            yield "f.bin", 2 * 1024, stream
+
+    lingering: list = []  # what a reference cycle in the server does to the response
+    init = api_v1._ClosingStreamingResponse.__init__
+
+    def keep(self, *args, **kwargs):
+        lingering.append(self)
+        init(self, *args, **kwargs)
+
+    monkeypatch.setattr(api_v1._ClosingStreamingResponse, "__init__", keep)
+    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: _Backend())
+    gc.disable()
+    try:
+        resp = TestClient(app).post("/v1/download", json={**_S3_BODY, "format": format})
+        assert resp.status_code == 200 and lingering
+        assert [stream() for stream in streams] == [None]
+    finally:
+        gc.enable()
+
+
+@pytest.mark.parametrize("format", ["tar", "zip"])
+@pytest.mark.parametrize("leave", ["before-the-first-byte", "inside-the-first-member", "inside-the-second-member"])
+def test_download_closes_the_store_stream_when_the_client_leaves(monkeypatch, format, leave) -> None:
+    import gc
+    import json
+
+    # The streams stay referenced as a reference cycle in the server keeps them: only closing releases them.
+    handed: list = []
+
+    class _Backend(StorageBackend):
+        store_type = "s3"
+
+        def fetch(self, coordinate, access_token):
+            if leave == "inside-the-second-member":
+                handed.append(_StoreStream(chunks=3))
+                yield "first.bin", 3 * 1024, handed[-1]
+            handed.append(_StoreStream())
+            yield "big.bin", 1 << 40, handed[-1]
+
+    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: _Backend())
+    body = json.dumps({**_S3_BODY, "format": format}).encode()
+    started = asyncio.Event()
+    if leave == "before-the-first-byte":
+        started.set()
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},  # what uvicorn reports
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/v1/download",
+        "raw_path": b"/v1/download",
+        "query_string": b"",
+        "root_path": "",
+        "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())],
+        "client": ("127.0.0.1", 1),
+        "server": ("s", 80),
+    }
+    requests = [{"type": "http.request", "body": body, "more_body": False}]
+
+    async def receive():
+        if requests:
+            return requests.pop()
+        await started.wait()
+        return {"type": "http.disconnect"}
+
+    member = 2 if leave == "inside-the-second-member" else 1
+
+    async def send(message):
+        if message["type"] == "http.response.body" and len(handed) == member and handed[-1].pulled:
+            started.set()  # the member the client leaves in is being streamed
+
+    gc.disable()
+    try:
+        asyncio.run(app(scope, receive, send))
+    finally:
+        gc.enable()
+
+    assert len(handed) == member and [stream.closed for stream in handed] == [True] * member
+    assert bool(handed[-1].pulled) is (leave != "before-the-first-byte")

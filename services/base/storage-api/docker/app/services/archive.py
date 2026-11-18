@@ -25,9 +25,13 @@ def stream_tar(files: FileStream) -> Iterator[bytes]:
         info.size = size
         yield info.tobuf(tarfile.PAX_FORMAT)
         written = 0
-        for chunk in chunks:
-            written += len(chunk)
-            yield chunk
+        try:
+            for chunk in chunks:
+                written += len(chunk)
+                yield chunk
+        finally:
+            # An archive closed mid-member releases the member's store stream now, not at garbage collection.
+            getattr(chunks, "close", lambda: None)()
         if written != size:
             # A wrong size silently misframes the next member — fail loudly.
             raise ValueError(f"{arcname}: declared size {size} but streamed {written} bytes")
@@ -72,10 +76,13 @@ def stream_zip(files: FileStream) -> Iterator[bytes]:
             info.file_size = size
             written = 0
             with zf.open(info, mode="w") as member:
-                for chunk in chunks:
-                    written += len(chunk)
-                    member.write(chunk)
-                    yield sink.drain()
+                try:
+                    for chunk in chunks:
+                        written += len(chunk)
+                        member.write(chunk)
+                        yield sink.drain()
+                finally:
+                    getattr(chunks, "close", lambda: None)()  # as in stream_tar
                 if written != size:
                     raise ValueError(f"{arcname}: declared size {size} but streamed {written} bytes")
             yield sink.drain()

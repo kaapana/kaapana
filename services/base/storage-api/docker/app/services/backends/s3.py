@@ -222,6 +222,27 @@ def _put_stream(client, bucket: str, key: str, reader: BinaryIO, part_size: int)
         pool.shutdown()
 
 
+class _ObjectChunks:
+    """The chunks of one GET; closing it releases the store connection, also before its first chunk is read."""
+
+    def __init__(self, body) -> None:
+        self._body = body
+        self._chunks = body.iter_chunks(_CHUNK_SIZE)
+
+    def __iter__(self) -> "_ObjectChunks":
+        return self
+
+    def __next__(self) -> bytes:
+        try:
+            return next(self._chunks)
+        except StopIteration:
+            self._body.close()
+            raise
+
+    def close(self) -> None:
+        self._body.close()
+
+
 class S3Backend(StorageBackend):
     store_type = "s3"
 
@@ -230,22 +251,13 @@ class S3Backend(StorageBackend):
 
         The length comes from the GET itself so it always matches the bytes that
         follow, and botocore leaves content-encoded objects raw for the same
-        reason. The response is closed when the iterator finishes or is dropped,
+        reason. The response is closed when the iterator is exhausted or closed,
         so it lives exactly as long as its chunks are pulled and only one object
         is open at a time.
         """
         with _translate_s3_errors():
             response = client.get_object(Bucket=bucket, Key=key)
-        size = response["ContentLength"]
-        body = response["Body"]
-
-        def _chunks() -> Iterator[bytes]:
-            try:
-                yield from body.iter_chunks(_CHUNK_SIZE)
-            finally:
-                body.close()
-
-        return size, _chunks()
+        return response["ContentLength"], _ObjectChunks(response["Body"])
 
     def fetch(
         self, coordinate: S3Coordinate, access_token: Optional[str]

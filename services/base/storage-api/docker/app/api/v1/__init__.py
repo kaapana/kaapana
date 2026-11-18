@@ -72,6 +72,28 @@ def _check_member_name(name: str) -> str:
     return name
 
 
+class _ClosingStreamingResponse(StreamingResponse):
+    """Close the archive and ``closables`` when the response ends, also when the client leaves early.
+
+    Starlette only drops the iterator then, and a reference cycle keeps it, with the store connection it holds
+    open, alive until the next garbage collection, which an idle worker may not run for minutes.
+    """
+
+    def __init__(self, content: Iterator[bytes], closables: tuple, **kwargs) -> None:
+        super().__init__(content, **kwargs)
+        self._closables = (content, *closables)
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            # No worker thread is inside them any more: Starlette waits for the one pulling the archive.
+            for closable in self._closables:
+                getattr(closable, "close", lambda: None)()
+            # A finished GET still holds the client's connection pool; this response may outlive the request.
+            self._closables = ()
+
+
 def _iter_files(items: list[DownloadItem], access_token: Optional[str]) -> Iterator[Tuple[str, int, Iterator[bytes]]]:
     for item in items:
         for coordinate in item.coordinates:
@@ -104,14 +126,18 @@ def download(
     with _storage_errors():
         first = next(files, None)
     members = files if first is None else itertools.chain([first], files)
+    # A client that leaves before the first byte leaves the archive unstarted, with the first member open.
+    closables = (files,) if first is None else (first[2], files)
     if request.format == "zip":
-        return StreamingResponse(
+        return _ClosingStreamingResponse(
             stream_zip(members),
+            closables,
             media_type="application/zip",
             headers={"Content-Disposition": "attachment; filename=download.zip"},
         )
-    return StreamingResponse(
+    return _ClosingStreamingResponse(
         stream_tar(members),
+        closables,
         media_type="application/x-tar",
         headers={"Content-Disposition": "attachment; filename=download.tar"},
     )

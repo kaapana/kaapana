@@ -4,8 +4,9 @@ import logging
 import re
 import threading
 import xml.etree.ElementTree as ET
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager
-from typing import Iterable, Iterator, List, Optional, Tuple
+from typing import BinaryIO, Iterable, Iterator, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 from app.config import get_settings
@@ -22,6 +23,8 @@ for _name in ("botocore.endpoint", "botocore.auth", "botocore.parsers"):
 
 _STS_NS = {"ns": "https://sts.amazonaws.com/doc/2011-06-15/"}
 _CHUNK_SIZE = 1 << 20  # 1 MiB — bound the bytes resident while streaming a member
+_MIN_PART_SIZE = 8 << 20
+_PARALLEL_PARTS = 4  # memory per upload is about (_PARALLEL_PARTS + 1) parts
 _session = None
 _session_lock = threading.Lock()
 _PLAIN_BUCKET = re.compile(r"[a-zA-Z0-9.\-_]{1,255}")  # botocore's plain bucket name; an ARN is refused
@@ -148,6 +151,77 @@ def _s3_client(access_token: str, endpoint: str):
     return client
 
 
+def _head(client, bucket: str, key: str) -> Optional[dict]:
+    """The object's HEAD answer, or None if the store refuses it."""
+    from botocore.exceptions import ClientError
+
+    try:
+        return client.head_object(Bucket=bucket, Key=key)
+    except ClientError:
+        return None
+
+
+def _put_stream(client, bucket: str, key: str, reader: BinaryIO, part_size: int) -> None:
+    """Write ``reader`` to ``bucket/key``: one PUT if it ends within the first part, else a multipart upload
+    with up to ``_PARALLEL_PARTS`` parts in flight, aborted on any failure.
+
+    The part loop is ours, not boto3's ``upload_fileobj``: after a failed part that still reads its source
+    to the end, which here would be the rest of the client's upload.
+    """
+    from botocore.exceptions import ClientError
+
+    data = reader.read(part_size)
+    if len(data) < part_size:
+        with _translate_s3_errors():
+            client.put_object(Bucket=bucket, Key=key, Body=data)
+        return
+    with _translate_s3_errors():
+        upload_id = client.create_multipart_upload(Bucket=bucket, Key=key)["UploadId"]
+
+    def put_part(number: int, body: bytes) -> dict:
+        response = client.upload_part(Bucket=bucket, Key=key, UploadId=upload_id, PartNumber=number, Body=body)
+        return {"PartNumber": number, "ETag": response["ETag"]}
+
+    pool = ThreadPoolExecutor(_PARALLEL_PARTS)
+    try:
+        with _translate_s3_errors():
+            pending: set = set()
+            parts: List[dict] = []
+            number, size = 1, 0
+            while data:
+                size += len(data)
+                pending.add(pool.submit(put_part, number, data))
+                del data  # the part's bytes now live only as long as its upload
+                # Block only on a full window; a part that has already failed raises here.
+                full = len(pending) >= _PARALLEL_PARTS
+                done, pending = wait(pending, timeout=None if full else 0, return_when=FIRST_COMPLETED)
+                parts += [future.result() for future in done]
+                data = reader.read(part_size)
+                number += 1
+            parts += [future.result() for future in pending]
+            parts.sort(key=lambda part: part["PartNumber"])
+            try:
+                client.complete_multipart_upload(
+                    Bucket=bucket, Key=key, UploadId=upload_id, MultipartUpload={"Parts": parts}
+                )
+            except ClientError as exc:
+                if exc.response.get("Error", {}).get("Code") != "NoSuchUpload":
+                    raise
+                # The SDK retried a Complete whose reply was lost: the first one went through if the object is whole.
+                head = _head(client, bucket, key)
+                if head is None or head["ContentLength"] != size:
+                    raise StorageError(502, "Object store request failed") from exc
+    except BaseException:
+        pool.shutdown()  # an abort sent before the parts in flight end could be overtaken by them
+        try:
+            client.abort_multipart_upload(Bucket=bucket, Key=key, UploadId=upload_id)
+        except Exception:
+            logger.warning("Could not abort the multipart upload of %s/%s", bucket, key)
+        raise
+    finally:
+        pool.shutdown()
+
+
 class S3Backend(StorageBackend):
     store_type = "s3"
 
@@ -208,7 +282,7 @@ class S3Backend(StorageBackend):
     def store(
         self,
         target,
-        files: Iterable[Tuple[str, bytes]],
+        files: Iterable[Tuple[str, BinaryIO]],
         access_token: Optional[str],
     ) -> List[S3Coordinate]:
         if not access_token:
@@ -223,28 +297,27 @@ class S3Backend(StorageBackend):
             prefix += "/"
 
         unit = getattr(target, "unit", "folder")
-        files = list(files)
-        if unit == "file":
-            if len(files) != 1:
-                raise ValueError(f"Upload unit 'file' expects exactly one file, got {len(files)}")
-        elif not prefix:
+        if unit == "folder" and not prefix:
             # A folder coordinate with an empty prefix would later list the whole
             # bucket on fetch — refuse it rather than mint that footgun.
             raise ValueError("Upload unit 'folder' requires a non-empty key_prefix")
 
-        coordinates: List[S3Coordinate] = []
-        for filename, content in files:
+        # The size is unknown while the body streams in; S3 allows 10000 parts, so the cap sets the part size.
+        part_size = max(_MIN_PART_SIZE, -(-get_settings().max_upload_bytes // 10_000))
+        # A failure keeps the files already stored: deleting any could remove one another request has
+        # written since. A repeated upload to the same prefix overwrites them.
+        keys: List[str] = []
+        for filename, reader in files:
+            if unit == "file" and keys:
+                raise ValueError("Upload unit 'file' expects exactly one file, got more")
             # Preserve the relative path under the prefix (so an uploaded folder keeps
             # its structure), but defend the object namespace against traversal.
-            relpath = _safe_relpath(filename)
-            key = f"{prefix}{relpath}"
-            with _translate_s3_errors():
-                client.put_object(Bucket=target.bucket, Key=key, Body=content)
-            if unit == "file":
-                # Single object coordinate addressing exactly this key.
-                coordinates.append(S3Coordinate(bucket=target.bucket, key=key))
+            key = f"{prefix}{_safe_relpath(filename)}"
+            _put_stream(client, target.bucket, key, reader, part_size)
+            keys.append(key)
 
-        if unit == "folder":
-            # One coordinate for the whole folder; fetch lists everything under it.
-            coordinates.append(S3Coordinate(bucket=target.bucket, key=prefix, is_prefix=True))
-        return coordinates
+        if unit == "file":
+            # Single object coordinate addressing exactly this key (the endpoint refuses a body without files).
+            return [S3Coordinate(bucket=target.bucket, key=keys[0])]
+        # One coordinate for the whole folder; fetch lists everything under it.
+        return [S3Coordinate(bucket=target.bucket, key=prefix, is_prefix=True)]

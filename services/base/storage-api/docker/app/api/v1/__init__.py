@@ -4,16 +4,19 @@ import itertools
 import json
 import logging
 from contextlib import contextmanager
-from typing import Iterator, List, Optional, Tuple
+from typing import Iterator, Optional, Tuple
 
-from fastapi import APIRouter, File, Form, Header, HTTPException, UploadFile
+from fastapi import APIRouter, Header, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import TypeAdapter, ValidationError
+from starlette.requests import ClientDisconnect
 
+from app.config import get_settings
 from app.models import DownloadItem, DownloadRequest, UploadResponse, UploadTarget
 from app.services.archive import stream_tar, stream_zip
 from app.services.backends import get_backend
 from app.services.backends.base import StorageError
+from app.services.upload import SLOT_WAIT_SECONDS, MultipartUpload, UploadsBusy
 
 logger = logging.getLogger(__name__)
 
@@ -114,17 +117,44 @@ def download(
     )
 
 
-@router.post("/upload", response_model=UploadResponse)
-def upload(
-    descriptor: str = Form(
-        ...,
-        description='JSON UploadTarget, e.g. {"store":"s3","bucket":"b","key_prefix":"p/"}',
-    ),
-    files: List[UploadFile] = File(...),
+# The endpoint parses the raw body itself, so the multipart contract is declared here for the API docs.
+_UPLOAD_BODY = {
+    "required": True,
+    "content": {
+        "multipart/form-data": {
+            "schema": {
+                "type": "object",
+                "required": ["descriptor", "files"],
+                "properties": {
+                    "descriptor": {
+                        "type": "string",
+                        "description": 'JSON UploadTarget, e.g. {"store":"s3","bucket":"b","key_prefix":"p/"}; '
+                        "must precede the files",
+                    },
+                    "files": {
+                        "type": "array",
+                        "items": {"type": "string", "format": "binary"},
+                        "description": "One part per file, named by its path relative to the uploaded folder",
+                    },
+                },
+            }
+        }
+    },
+}
+
+
+@router.post("/upload", response_model=UploadResponse, openapi_extra={"requestBody": _UPLOAD_BODY})
+async def upload(
+    request: Request,
     x_forwarded_access_token: Optional[str] = Header(default=None),
     authorization: Optional[str] = Header(default=None),
-) -> UploadResponse:
-    """Write uploaded files to the target store and return their coordinates.
+) -> UploadResponse | Response:
+    """Stream the multipart ``files`` parts into the target store while they arrive; return their coordinates.
+
+    The ``descriptor`` field must precede the files; the body is capped at ``MAX_UPLOAD_BYTES``.
+    If the upload fails, the files stored so far remain; repeat the upload to the same prefix to complete
+    or overwrite them. Only a few uploads write at once: one that gets no turn within a minute is answered
+    503 with ``Retry-After`` before any of its files is read.
 
     The mirror image of ``/download``: the storage-api moves bytes only; the
     caller records the returned coordinates on a new Data API entity. Bytes are
@@ -132,21 +162,34 @@ def upload(
     object rather than leaving a dangling coordinate.
     """
     try:
-        target = _upload_target_adapter.validate_python(json.loads(descriptor))
-    except (json.JSONDecodeError, ValidationError) as exc:
-        raise HTTPException(status_code=422, detail=f"Invalid descriptor: {exc}")
+        with _storage_errors():
+            body = MultipartUpload(request, get_settings().max_upload_bytes)
+            has_files = await body.read_fields()
+        if body.descriptor is None:
+            raise HTTPException(status_code=422, detail="The descriptor field must come before the files")
+        if not has_files:
+            raise HTTPException(status_code=422, detail="No files to upload")
+        try:
+            target = _upload_target_adapter.validate_python(json.loads(body.descriptor))
+        except (json.JSONDecodeError, ValidationError) as exc:
+            raise HTTPException(status_code=422, detail=f"Invalid descriptor: {exc}")
 
-    backend = get_backend(target.store)
-    if backend is None:
+        backend = get_backend(target.store)
+        if backend is None:
+            raise HTTPException(
+                status_code=400,
+                detail=f"No storage backend for store '{target.store}'",
+            )
+
+        token = _resolve_token(x_forwarded_access_token, authorization)
+        with _storage_errors():
+            coordinates = await body.stream_files(lambda files: backend.store(target, files, token))
+    except UploadsBusy:
         raise HTTPException(
-            status_code=400,
-            detail=f"No storage backend for store '{target.store}'",
-        )
-
-    token = _resolve_token(x_forwarded_access_token, authorization)
-
-    payload = [(f.filename or "object", f.file.read()) for f in files]
-    with _storage_errors():
-        coordinates = backend.store(target, payload, token)
+            status_code=503, detail="All upload slots are busy", headers={"Retry-After": str(SLOT_WAIT_SECONDS)}
+        ) from None
+    except ClientDisconnect:
+        logger.info("Client disconnected during an upload; the store write was aborted")
+        return Response(status_code=499)
 
     return UploadResponse(coordinates=coordinates)

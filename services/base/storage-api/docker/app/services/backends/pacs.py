@@ -4,7 +4,7 @@ import logging
 import uuid
 from contextlib import contextmanager
 from io import BytesIO
-from typing import Iterable, Iterator, List, Optional, Tuple
+from typing import BinaryIO, Iterable, Iterator, List, Optional, Tuple
 
 from app.config import get_settings
 from app.models import PacsCoordinate
@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 
 _TIMEOUT = 300
 _QIDO_PAGE = 5000  # instances requested per QIDO page
+_MAX_STOW_BYTES = 256 << 20  # STOW-RS builds its body in memory
 
 
 @contextmanager
@@ -138,7 +139,7 @@ class PacsBackend(StorageBackend):
     def store(
         self,
         target,
-        files: Iterable[Tuple[str, bytes]],
+        files: Iterable[Tuple[str, BinaryIO]],
         access_token: Optional[str],
     ) -> List[PacsCoordinate]:
         """STOW-RS the DICOM instances and return one coordinate per series.
@@ -161,7 +162,12 @@ class PacsBackend(StorageBackend):
         body_parts: List[bytes] = []
 
         series: "dict[Tuple[str, str], None]" = {}
-        for filename, content in files:
+        budget = _MAX_STOW_BYTES
+        for filename, reader in files:
+            content = reader.read(budget + 1)
+            budget -= len(content)
+            if budget < 0:
+                raise StorageError(413, f"PACS uploads are buffered and limited to {_MAX_STOW_BYTES} bytes")
             try:
                 ds = pydicom.dcmread(BytesIO(content), stop_before_pixels=True)
             except InvalidDicomError:

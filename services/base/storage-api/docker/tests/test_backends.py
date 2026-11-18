@@ -5,6 +5,8 @@ These exercise the WADO multipart parse (PACS) and the STS XML credential parse
 skipped automatically in the bare venv and run in the container/CI image.
 """
 
+import functools
+import hashlib
 import io
 import logging
 import socket
@@ -13,6 +15,7 @@ import time
 import traceback
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 from urllib.parse import parse_qs
 
 import pytest
@@ -515,15 +518,80 @@ def test_pacs_fetch_requires_access_token_and_sends_nothing(monkeypatch) -> None
     assert sent == []
 
 
+def _uploads(*files):
+    """``(name, content)`` pairs as the ``(name, reader)`` files the upload endpoint hands to ``store``."""
+    return [(name, io.BytesIO(content)) for name, content in files]
+
+
+@functools.lru_cache
+def _s3_model():
+    from botocore.session import get_session
+
+    return get_session().get_service_model("s3")
+
+
+def _checked(operation: str, **params) -> None:
+    """Validate a fake's call against botocore's S3 model, as the real client does before sending."""
+    from botocore.validate import validate_parameters
+
+    validate_parameters(params, _s3_model().operation_model(operation).input_shape)
+
+
 class _FakeS3:
     """Minimal in-memory stand-in for a botocore S3 client: put/list/get of objects by key."""
 
     def __init__(self):
         self.objects: dict = {}
         self.closed: list = []
+        self.uploads: dict = {}
+        self.calls: list = []
 
-    def put_object(self, Bucket, Key, Body):
-        self.objects[Key] = Body
+    def _etag(self, key):
+        return f'"{hashlib.md5(self.objects[key]).hexdigest()}"'
+
+    def put_object(self, **params):
+        _checked("PutObject", **params)
+        self.calls.append(("PutObject", params["Key"]))
+        self.objects[params["Key"]] = params["Body"]
+        return {"ETag": self._etag(params["Key"])}
+
+    def create_multipart_upload(self, **params):
+        _checked("CreateMultipartUpload", **params)
+        upload_id = f"u{len(self.uploads)}"
+        self.uploads[upload_id] = {}
+        self.calls.append(("CreateMultipartUpload", params["Key"]))
+        return {"UploadId": upload_id}
+
+    def upload_part(self, **params):
+        _checked("UploadPart", **params)
+        self.uploads[params["UploadId"]][params["PartNumber"]] = params["Body"]
+        return {"ETag": f'"e{params["PartNumber"]}"'}
+
+    def complete_multipart_upload(self, **params):
+        _checked("CompleteMultipartUpload", **params)
+        parts = self.uploads.pop(params["UploadId"])
+        listed = params["MultipartUpload"]["Parts"]
+        assert [p["PartNumber"] for p in listed] == sorted(parts)
+        assert all(p["ETag"] == f'"e{p["PartNumber"]}"' for p in listed)
+        self.calls.append(("CompleteMultipartUpload", params["Key"]))
+        self.objects[params["Key"]] = b"".join(parts[n] for n in sorted(parts))
+        return {"ETag": self._etag(params["Key"])}
+
+    def abort_multipart_upload(self, **params):
+        _checked("AbortMultipartUpload", **params)
+        self.uploads.pop(params["UploadId"])
+        self.calls.append(("AbortMultipartUpload", params["Key"]))
+
+    def head_object(self, **params):
+        _checked("HeadObject", **params)
+        if params["Key"] not in self.objects:
+            raise _s3_error(404, "404")
+        return {"ContentLength": len(self.objects[params["Key"]]), "ETag": self._etag(params["Key"])}
+
+    def delete_object(self, **params):
+        _checked("DeleteObject", **params)
+        self.calls.append(("DeleteObject", params["Key"]))
+        self.objects.pop(params["Key"], None)
 
     def get_paginator(self, operation):
         objects = self.objects
@@ -585,7 +653,7 @@ def test_s3_store_folder_preserves_structure_and_returns_one_prefix_coord(monkey
     target = S3UploadTarget(bucket="proj", key_prefix="models/run-1")
     coords = s3.S3Backend().store(
         target,
-        [("model.bin", b"weights"), ("weights/layer1.bin", b"L1")],
+        _uploads(("model.bin", b"weights"), ("weights/layer1.bin", b"L1")),
         "tok",
     )
 
@@ -611,7 +679,7 @@ def test_s3_store_file_unit_returns_single_object_coord(monkeypatch):
     monkeypatch.setattr(s3, "_s3_client", lambda token, endpoint: client)
 
     target = S3UploadTarget(bucket="proj", key_prefix="single/", unit="file")
-    coords = s3.S3Backend().store(target, [("report.txt", b"hello")], "tok")
+    coords = s3.S3Backend().store(target, _uploads(("report.txt", b"hello")), "tok")
 
     assert client.objects == {"single/report.txt": b"hello"}
     assert len(coords) == 1
@@ -628,7 +696,7 @@ def test_s3_store_file_unit_rejects_multiple_files(monkeypatch):
     monkeypatch.setattr(s3, "_s3_client", lambda token, endpoint: _FakeS3())
     target = S3UploadTarget(bucket="proj", unit="file")
     with pytest.raises(ValueError, match="exactly one file"):
-        s3.S3Backend().store(target, [("a", b"1"), ("b", b"2")], "tok")
+        s3.S3Backend().store(target, _uploads(("a", b"1"), ("b", b"2")), "tok")
 
 
 def test_s3_store_folder_rejects_empty_prefix(monkeypatch):
@@ -641,7 +709,7 @@ def test_s3_store_folder_rejects_empty_prefix(monkeypatch):
     # A folder coordinate over an empty prefix would list the whole bucket on fetch.
     target = S3UploadTarget(bucket="proj", key_prefix="", unit="folder")
     with pytest.raises(ValueError, match="non-empty key_prefix"):
-        s3.S3Backend().store(target, [("a", b"1")], "tok")
+        s3.S3Backend().store(target, _uploads(("a", b"1")), "tok")
 
 
 def test_s3_store_requires_access_token() -> None:
@@ -651,7 +719,7 @@ def test_s3_store_requires_access_token() -> None:
     from app.services.backends.base import StorageError
 
     with pytest.raises(StorageError) as excinfo:
-        s3.S3Backend().store(S3UploadTarget(bucket="b"), [("f", b"x")], None)
+        s3.S3Backend().store(S3UploadTarget(bucket="b"), _uploads(("f", b"x")), None)
     assert excinfo.value.status_code == 401
 
 
@@ -685,14 +753,14 @@ def test_s3_store_translates_access_denied_to_storage_error(monkeypatch):
     from app.services.backends.base import StorageError
 
     class _DenyingS3:
-        def put_object(self, Bucket, Key, Body):
+        def put_object(self, **params):
             raise _s3_error(403, "AccessDenied")
 
     monkeypatch.setattr(s3, "_s3_client", lambda token, endpoint: _DenyingS3())
     target = S3UploadTarget(bucket="proj", key_prefix="p/", unit="file")
 
     with pytest.raises(StorageError) as excinfo:
-        s3.S3Backend().store(target, [("f.bin", b"x")], "tok")
+        s3.S3Backend().store(target, _uploads(("f.bin", b"x")), "tok")
     assert excinfo.value.status_code == 403
 
 
@@ -714,14 +782,14 @@ def test_s3_store_maps_upstream_failure_to_502(monkeypatch, error):
     }[error]
 
     class _FailingS3:
-        def put_object(self, Bucket, Key, Body):
+        def put_object(self, **params):
             raise raised
 
     monkeypatch.setattr(s3, "_s3_client", lambda token, endpoint: _FailingS3())
     target = S3UploadTarget(bucket="proj", key_prefix="p/", unit="file")
 
     with pytest.raises(StorageError) as excinfo:
-        s3.S3Backend().store(target, [("f.bin", b"x")], "tok")
+        s3.S3Backend().store(target, _uploads(("f.bin", b"x")), "tok")
     assert excinfo.value.status_code == 502
 
 
@@ -751,6 +819,7 @@ def _store_server(answer):
                 status, payload = answer(self.command, self.path, self.headers)
             self.send_response(status)
             self.send_header("Content-Length", str(len(payload)))
+            self.send_header("ETag", '"0"')
             self.end_headers()
             if self.command != "HEAD":
                 self.wfile.write(payload)
@@ -788,7 +857,7 @@ def test_s3_requests_are_path_style_sigv4_without_sdk_checksums(monkeypatch):
     with _store_server(lambda method, path, headers: (200, b"")) as (endpoint, seen):
         _store_settings(monkeypatch, endpoint)
         s3.S3Backend().store(
-            S3UploadTarget(bucket="proj", key_prefix="p/", unit="file"), [("f.bin", b"data")], "web-token"
+            S3UploadTarget(bucket="proj", key_prefix="p/", unit="file"), _uploads(("f.bin", b"data")), "web-token"
         )
 
     [put] = seen
@@ -815,7 +884,7 @@ def test_s3_session_token_stays_out_of_debug_logs(monkeypatch, caplog):
     with _store_server(lambda method, path, headers: (200, b"")) as (endpoint, seen):
         _store_settings(monkeypatch, endpoint)
         s3.S3Backend().store(
-            S3UploadTarget(bucket="proj", key_prefix="p/", unit="file"), [("f.bin", b"data")], "web-token-7f3a"
+            S3UploadTarget(bucket="proj", key_prefix="p/", unit="file"), _uploads(("f.bin", b"data")), "web-token-7f3a"
         )
         list(s3.S3Backend().fetch(S3Coordinate(bucket="proj", key="p/f.bin"), "web-token-7f3a"))
 
@@ -861,7 +930,9 @@ def test_s3_bucket_or_key_the_store_cannot_take_is_400_before_any_request(monkey
 
     calls = [lambda: list(s3.S3Backend().fetch(S3Coordinate(bucket=bucket, key=key), "tok"))]
     if key:  # an upload's key is never empty
-        calls.append(lambda: s3.S3Backend().store(S3UploadTarget(bucket=bucket, key_prefix="p/"), [("f", b"x")], "tok"))
+        calls.append(
+            lambda: s3.S3Backend().store(S3UploadTarget(bucket=bucket, key_prefix="p/"), _uploads(("f", b"x")), "tok")
+        )
     with _store_server(lambda method, path, headers: (200, b"")) as (endpoint, seen):
         _store_settings(monkeypatch, endpoint)
         for call in calls:
@@ -1010,10 +1081,12 @@ def test_s3_rejection_keeps_its_status_and_message(monkeypatch):
     with _store_server(lambda method, path, headers: (403, denied)) as (endpoint, seen):
         _store_settings(monkeypatch, endpoint)
         with pytest.raises(StorageError) as excinfo:
-            s3.S3Backend().store(S3UploadTarget(bucket="proj", key_prefix="p/", unit="file"), [("f", b"x")], "tok")
+            s3.S3Backend().store(
+                S3UploadTarget(bucket="proj", key_prefix="p/", unit="file"), _uploads(("f", b"x")), "tok"
+            )
 
     assert (excinfo.value.status_code, excinfo.value.detail) == (403, "Access Denied.")
-    assert len(seen) == 1  # a 4xx is not retried
+    assert [r["method"] for r in seen] == ["PUT"]  # a 4xx is not retried
 
 
 @pytest.mark.usefixtures("no_proxy")
@@ -1057,6 +1130,23 @@ def test_s3_store_that_does_not_answer_is_502_after_the_attempts(monkeypatch):
     assert excinfo.value.status_code == 502
     assert len(seen) == 2
     assert elapsed < 2
+
+
+@pytest.mark.usefixtures("no_proxy")
+def test_s3_store_failing_write_leaves_no_object_and_sends_no_delete(monkeypatch):
+    pytest.importorskip("boto3")
+    from app.models import S3UploadTarget
+    from app.services.backends import s3
+    from app.services.backends.base import StorageError
+
+    failed = b"<Error><Code>InternalError</Code><Message>boom</Message></Error>"
+    with _store_server(lambda method, path, headers: (500, failed)) as (endpoint, seen):
+        _store_settings(monkeypatch, endpoint, s3_max_attempts=1)
+        with pytest.raises(StorageError) as excinfo:
+            s3.S3Backend().store(S3UploadTarget(bucket="proj", key_prefix="p/"), _uploads(("f", b"x")), "tok")
+
+    assert excinfo.value.status_code == 502
+    assert [r["method"] for r in seen] == ["PUT"]
 
 
 @pytest.mark.usefixtures("no_proxy")
@@ -1127,7 +1217,7 @@ def test_pacs_store_maps_stow_failure_to_storage_error(monkeypatch, outcome, exp
     with pytest.raises(StorageError) as excinfo:
         pacs.PacsBackend().store(
             PacsUploadTarget(pacs_id="http://pacs"),
-            [("a.dcm", _dicom("1.2.3", "1.2.3.4", "1.2.3.4.5"))],
+            _uploads(("a.dcm", _dicom("1.2.3", "1.2.3.4", "1.2.3.4.5"))),
             "tok",
         )
     assert excinfo.value.status_code == expected
@@ -1159,7 +1249,7 @@ def test_pacs_store_stows_multipart_and_returns_one_coord_per_series(monkeypatch
 
     coords = pacs.PacsBackend().store(
         PacsUploadTarget(pacs_id="http://pacs"),
-        [("a.dcm", a), ("b.dcm", b), ("c.dcm", c)],
+        _uploads(("a.dcm", a), ("b.dcm", b), ("c.dcm", c)),
         "tok",
     )
 
@@ -1229,3 +1319,313 @@ def test_folder_coordinate_materialises_nested_structure_under_entity(monkeypatc
 
     assert (tmp_path / "e1" / "model.bin").read_bytes() == b"weights"
     assert (tmp_path / "e1" / "weights" / "layer1.bin").read_bytes() == b"L1"
+
+
+@pytest.mark.parametrize("cap, part_size", [(10 * 1024**3, 8 << 20), (100 * 1024**3, 10737419)])
+def test_s3_store_part_size_follows_the_upload_cap(monkeypatch, cap, part_size):
+    pytest.importorskip("boto3")
+    from app.config import Settings
+    from app.models import S3UploadTarget
+    from app.services.backends import s3
+
+    calls = []
+    monkeypatch.setattr(s3, "_s3_client", lambda token, endpoint: _FakeS3())
+    monkeypatch.setattr(s3, "_put_stream", lambda client, bucket, key, reader, size: calls.append((key, reader, size)))
+    settings = Settings(max_upload_bytes=cap)
+    monkeypatch.setattr(s3, "get_settings", lambda: settings)
+    reader = io.BytesIO(b"weights")
+    s3.S3Backend().store(S3UploadTarget(bucket="proj", key_prefix="p/", unit="file"), [("m.bin", reader)], "tok")
+
+    assert calls == [("p/m.bin", reader, part_size)]
+
+
+class _Endless:
+    """A request body that never ends; counts the parts read from it."""
+
+    def __init__(self, fail_after=None):
+        self.reads = 0
+        self.fail_after = fail_after
+
+    def read(self, size=-1):
+        self.reads += 1
+        if self.fail_after is not None and self.reads > self.fail_after:
+            raise RuntimeError("client went away")
+        return b"x" * size
+
+
+@pytest.mark.parametrize(
+    "length, expected", [(25, ["CreateMultipartUpload", "CompleteMultipartUpload"]), (9, ["PutObject"])]
+)
+def test_put_stream_uploads_parts_in_order(length, expected):
+    pytest.importorskip("boto3")
+    from app.services.backends import s3
+
+    client = _FakeS3()
+    data = bytes(range(length))
+    s3._put_stream(client, "proj", "p/f.bin", io.BytesIO(data), 10)
+
+    assert client.objects == {"p/f.bin": data}
+    assert [name for name, _ in client.calls] == expected
+
+
+def test_put_stream_keeps_at_most_the_parallel_parts_in_memory(monkeypatch):
+    pytest.importorskip("boto3")
+    from app.services.backends import s3
+
+    client = _FakeS3()
+    upload_part = client.upload_part
+    in_flight, peak, lock, release = [0], [0], threading.Lock(), threading.Event()
+
+    def slow_part(**params):
+        with lock:
+            in_flight[0] += 1
+            peak[0] = max(peak[0], in_flight[0])
+        release.wait(5)
+        with lock:
+            in_flight[0] -= 1
+        return upload_part(**params)
+
+    monkeypatch.setattr(client, "upload_part", slow_part)
+    reader = io.BytesIO(b"x" * 100)
+    worker = threading.Thread(target=s3._put_stream, args=(client, "proj", "p/f.bin", reader, 10))
+    worker.start()
+    worker.join(0.5)  # the window is full and nothing completes: the loop must stop reading
+
+    assert peak[0] == s3._PARALLEL_PARTS == 4
+    assert reader.tell() == s3._PARALLEL_PARTS * 10
+    release.set()
+    worker.join(5)
+    assert client.objects == {"p/f.bin": b"x" * 100}
+
+
+def test_put_stream_failed_part_stops_reading_and_aborts(monkeypatch):
+    pytest.importorskip("boto3")
+    from app.services.backends import s3
+    from app.services.backends.base import StorageError
+
+    client = _FakeS3()
+    upload_part, abort = client.upload_part, client.abort_multipart_upload
+    in_flight: list = []
+    in_flight_at_abort: list = []
+
+    def failing_part(**params):
+        if params["PartNumber"] == 2:
+            raise _s3_error(500, "InternalError")
+        in_flight.append(params["PartNumber"])
+        time.sleep(0.2)  # still uploading when part 2 fails
+        in_flight.remove(params["PartNumber"])
+        return upload_part(**params)
+
+    def recording_abort(**params):
+        in_flight_at_abort.append(list(in_flight))
+        return abort(**params)
+
+    monkeypatch.setattr(client, "upload_part", failing_part)
+    monkeypatch.setattr(client, "abort_multipart_upload", recording_abort)
+    reader = _Endless()
+    threads = threading.active_count()
+
+    with pytest.raises(StorageError) as excinfo:
+        s3._put_stream(client, "proj", "p/f.bin", reader, 10)
+
+    assert excinfo.value.status_code == 502
+    assert reader.reads <= s3._PARALLEL_PARTS + 2
+    assert client.calls[-1] == ("AbortMultipartUpload", "p/f.bin")
+    assert in_flight_at_abort == [[]]  # a part still uploading could land after the abort
+    assert client.uploads == {} and client.objects == {}
+    assert threading.active_count() == threads
+
+
+def test_put_stream_reader_failure_aborts_the_upload():
+    pytest.importorskip("boto3")
+    from app.services.backends import s3
+
+    client = _FakeS3()
+    with pytest.raises(RuntimeError, match="client went away"):
+        s3._put_stream(client, "proj", "p/f.bin", _Endless(fail_after=3), 10)
+
+    assert [name for name, _ in client.calls] == ["CreateMultipartUpload", "AbortMultipartUpload"]
+    assert client.uploads == {} and client.objects == {}
+
+
+@pytest.mark.parametrize(
+    "completed, other", [(True, None), (False, None), (False, b"other")], ids=["went-through", "gone", "other-object"]
+)
+def test_put_stream_complete_retried_after_a_lost_reply(monkeypatch, completed, other):
+    pytest.importorskip("boto3")
+    from app.services.backends import s3
+    from app.services.backends.base import StorageError
+
+    client = _FakeS3()
+    if other:
+        client.objects["p/f.bin"] = other
+    complete = client.complete_multipart_upload
+
+    def reply_lost(**params):
+        # What the SDK's retry of a Complete sees when the first one went through but its reply was lost.
+        if completed:
+            complete(**params)
+        raise _s3_error(404, "NoSuchUpload")
+
+    monkeypatch.setattr(client, "complete_multipart_upload", reply_lost)
+    data = bytes(range(25))
+    if completed:
+        s3._put_stream(client, "proj", "p/f.bin", io.BytesIO(data), 10)
+        assert client.objects == {"p/f.bin": data}
+    else:
+        with pytest.raises(StorageError) as excinfo:
+            s3._put_stream(client, "proj", "p/f.bin", io.BytesIO(data), 10)
+        assert excinfo.value.status_code == 502
+
+
+def _small_parts(monkeypatch, s3, client):
+    """Parts of 10 bytes so a test body of a few dozen bytes goes multipart."""
+    monkeypatch.setattr(s3, "_s3_client", lambda token, endpoint: client)
+    monkeypatch.setattr(s3, "_MIN_PART_SIZE", 10)
+    settings = Settings(max_upload_bytes=1000)
+    monkeypatch.setattr(s3, "get_settings", lambda: settings)
+
+
+class _FailingReader:
+    """A file part whose client goes away after ``after`` reads (the endpoint then raises UploadAborted)."""
+
+    def __init__(self, after):
+        self.after = after
+
+    def read(self, size=-1):
+        if not self.after:
+            raise RuntimeError("client went away")
+        self.after -= 1
+        return b"y" * size
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "part-fails",
+        "complete-fails",
+        "small-file-put-fails",
+        "client-leaves-in-a-part",
+        "client-leaves-in-a-small-file",
+    ],
+)
+def test_s3_store_failure_keeps_the_finished_files_and_deletes_nothing(monkeypatch, failure):
+    pytest.importorskip("boto3")
+    from app.models import S3UploadTarget
+    from app.services.backends import s3
+
+    client = _FakeS3()
+    client.objects = {"p/old.bin": b"earlier attempt"}
+    _small_parts(monkeypatch, s3, client)
+    put, part, complete = client.put_object, client.upload_part, client.complete_multipart_upload
+    failing = {
+        "part-fails": ("upload_part", lambda **p: _raise(500) if p["Key"] == "p/b.bin" else part(**p)),
+        "complete-fails": (
+            "complete_multipart_upload",
+            lambda **p: _raise(500) if p["Key"] == "p/b.bin" else complete(**p),
+        ),
+        "small-file-put-fails": ("put_object", lambda **p: _raise(500) if p["Key"] == "p/b.bin" else put(**p)),
+    }
+    if failure in failing:
+        monkeypatch.setattr(client, *failing[failure])
+    second = {
+        "small-file-put-fails": io.BytesIO(b"b"),
+        "client-leaves-in-a-part": _FailingReader(after=2),
+        "client-leaves-in-a-small-file": _FailingReader(after=0),
+    }.get(failure, io.BytesIO(b"b" * 25))
+    files = [("old.bin", io.BytesIO(b"this attempt")), ("a.bin", io.BytesIO(b"a" * 25)), ("b.bin", second)]
+
+    with pytest.raises(Exception):
+        s3.S3Backend().store(S3UploadTarget(bucket="proj", key_prefix="p/"), iter(files), "tok")
+
+    # Finished files stay intact (one overwrote an earlier attempt's), the failed one is not there in any form.
+    assert client.objects == {"p/old.bin": b"this attempt", "p/a.bin": b"a" * 25}
+    assert client.uploads == {}
+    assert not [call for call in client.calls if call[0] == "DeleteObject"]
+    multipart = failure in ("part-fails", "complete-fails", "client-leaves-in-a-part")
+    assert (("AbortMultipartUpload", "p/b.bin") in client.calls) is multipart
+
+
+def _raise(status):
+    raise _s3_error(status, "InternalError")
+
+
+@pytest.mark.parametrize("same_bytes", [True, False], ids=["identical-bytes", "different-bytes"])
+@pytest.mark.parametrize("order", ["b-writes-k-first", "a-writes-k-first"])
+def test_s3_store_two_uploads_to_one_prefix_keep_what_the_successful_one_wrote(monkeypatch, order, same_bytes):
+    pytest.importorskip("boto3")
+    from app.models import S3UploadTarget
+    from app.services.backends import s3
+
+    client = _FakeS3()
+    monkeypatch.setattr(s3, "_s3_client", lambda token, endpoint: client)
+    target = S3UploadTarget(bucket="proj", key_prefix="p/")
+    a_bytes, b_bytes = (b"same", b"same") if same_bytes else (b"A", b"B")
+
+    def a_uploads():  # upload A writes k.txt and gets its answer
+        assert s3.S3Backend().store(target, _uploads(("k.txt", a_bytes)), "tok")
+
+    class _AThenB:
+        """B's k.txt, read only after A has written k.txt: B's write of k lands last."""
+
+        def read(self, size=-1):
+            a_uploads()
+            self.read = io.BytesIO(b_bytes).read
+            return self.read(size)
+
+    class _AThenDrop:
+        def read(self, size=-1):
+            a_uploads()
+            raise RuntimeError("client went away")
+
+    if order == "b-writes-k-first":
+        files = [("k.txt", io.BytesIO(b_bytes)), ("z.bin", _AThenDrop())]
+    else:
+        files = [("k.txt", _AThenB()), ("z.bin", _FailingReader(after=0))]
+    with pytest.raises(RuntimeError, match="client went away"):
+        s3.S3Backend().store(target, iter(files), "tok")
+
+    # Nothing is deleted: k.txt holds the last complete write, A's when A wrote last, else B's (same bytes on a retry).
+    assert client.objects == {"p/k.txt": a_bytes if order == "b-writes-k-first" else b_bytes}
+    assert not [call for call in client.calls if call[0] == "DeleteObject"]
+
+
+def test_s3_store_file_unit_keeps_the_first_object_when_a_second_arrives(monkeypatch):
+    pytest.importorskip("boto3")
+    from app.models import S3UploadTarget
+    from app.services.backends import s3
+
+    client = _FakeS3()
+    monkeypatch.setattr(s3, "_s3_client", lambda token, endpoint: client)
+    target = S3UploadTarget(bucket="proj", key_prefix="p/", unit="file")
+    with pytest.raises(ValueError, match="exactly one file"):
+        s3.S3Backend().store(target, iter(_uploads(("a", b"1"), ("b", b"2"))), "tok")
+
+    assert client.objects == {"p/a": b"1"}
+    assert not [call for call in client.calls if call[0] == "DeleteObject"]
+
+
+@pytest.mark.parametrize("over", [0, 1], ids=["at-the-budget", "one-byte-over"])
+def test_pacs_store_refuses_more_than_it_buffers(monkeypatch, over):
+    pytest.importorskip("pydicom")
+    requests = pytest.importorskip("requests")
+    from app.models import PacsUploadTarget
+    from app.services.backends import pacs
+    from app.services.backends.base import StorageError
+
+    a, b = _dicom("1.2.3", "1.2.3.4", "1.2.3.4.5"), _dicom("1.2.3", "1.2.3.4", "1.2.3.4.6")
+    monkeypatch.setattr(pacs, "_MAX_STOW_BYTES", len(a) + len(b) - over, raising=False)
+    monkeypatch.setattr(requests, "post", lambda *args, **kwargs: SimpleNamespace(raise_for_status=lambda: None))
+
+    def upload():
+        return pacs.PacsBackend().store(
+            PacsUploadTarget(pacs_id="http://pacs"), _uploads(("a.dcm", a), ("b.dcm", b)), "tok"
+        )
+
+    if not over:
+        assert [c.series_uid for c in upload()] == ["1.2.3.4"]
+        return
+    with pytest.raises(StorageError) as excinfo:
+        upload()
+    assert excinfo.value.status_code == 413
+    assert excinfo.value.detail == f"PACS uploads are buffered and limited to {len(a) + len(b) - 1} bytes"

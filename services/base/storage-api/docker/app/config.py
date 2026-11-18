@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     s3_connect_timeout: float = 10
     s3_read_timeout: float = 60
     s3_max_attempts: int = 4
+    max_upload_bytes: int = 10 * 1024**3
 
 
 @lru_cache

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Iterable, Iterator, List, Optional, Tuple
+from typing import BinaryIO, Iterable, Iterator, List, Optional, Tuple
 
 
 class StorageError(Exception):
@@ -40,13 +40,15 @@ class StorageBackend:
     def store(
         self,
         target,
-        files: Iterable[Tuple[str, bytes]],
+        files: Iterable[Tuple[str, BinaryIO]],
         access_token: Optional[str],
     ) -> List:
-        """Write ``(filename, content)`` files to ``target`` and return the
+        """Write ``(filename, reader)`` files to ``target`` and return the
         concrete storage coordinates the bytes are now addressable by.
 
-        The write contract is deliberately *not* streamed: uploads are bounded
-        by the request body, so files stay ``(filename, content)`` bytes pairs.
+        ``files`` is lazy and ``reader`` delivers the bytes while the request is
+        still arriving, size unknown: read each file to its end before asking for
+        the next. A reader raises ``UploadAborted`` if the request stops early;
+        let it propagate so a half-written object is not completed.
         """
         raise NotImplementedError

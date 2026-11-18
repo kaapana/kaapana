@@ -75,8 +75,12 @@ def nested(levels: int, leaf=1):
     return value
 
 
+def _entry(entity: dict, key: str) -> dict:
+    return next(entry for entry in entity["metadata"] if entry["key"] == key)
+
+
 def _data(entity: dict, key: str):
-    return next(entry["data"] for entry in entity["metadata"] if entry["key"] == key)
+    return _entry(entity, key)["data"]
 
 
 def _nul_requests(key: str, entity: str, peer: str) -> dict[str, tuple[str, str, dict | None]]:
@@ -313,11 +317,11 @@ async def test_download_names_a_file_outside_latin_1(ctx) -> None:
     assert resp.content == b"payload"
 
 
-SIZE_LIMIT = 2**31 - 1  # the size_bytes column
+SIZE_LIMIT = 2**63 - 1  # the size_bytes column
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("size", [SIZE_LIMIT + 1, 2**63 - 1])
+@pytest.mark.parametrize("size", [SIZE_LIMIT + 1])
 async def test_an_artifact_size_beyond_its_column_is_422(ctx, size: int) -> None:
     client, key, entity, _ = ctx
     entry = {"key": key, "data": {}, "artifacts": [{"id": "big", "size_bytes": size}]}
@@ -325,3 +329,13 @@ async def test_an_artifact_size_beyond_its_column_is_422(ctx, size: int) -> None
     assert resp.status_code == 422
     [error] = resp.json()["detail"]
     assert (error["loc"][-1], error["ctx"]) == ("size_bytes", {"le": SIZE_LIMIT})
+
+
+@pytest.mark.asyncio
+async def test_an_artifact_size_beyond_32_bits_is_recorded(ctx) -> None:
+    client, key, entity, _ = ctx
+    entry = {"key": key, "data": {}, "artifacts": [{"id": "big", "size_bytes": 5 * 2**30}]}
+    resp = await client.post(f"/entities/{entity}/metadata", json=entry)
+    assert resp.status_code == 200
+    stored = _entry(resp.json(), key)["artifacts"]
+    assert [(a["id"], a["size_bytes"]) for a in stored] == [("big", 5 * 2**30)]

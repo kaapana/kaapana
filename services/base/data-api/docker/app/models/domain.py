@@ -76,7 +76,7 @@ class Artifact(BaseModel):
     content_type: Optional[str] = Field(
         None, max_length=255, pattern=r"^[^\x00]*$", description="MIME type of the artifact content"
     )
-    size_bytes: Optional[int] = Field(None, ge=0, le=2**31 - 1, description="Size of the artifact in bytes, if known")
+    size_bytes: Optional[int] = Field(None, ge=0, le=2**63 - 1, description="Size of the artifact in bytes, if known")
 
 
 class MetadataEntry(BaseModel):

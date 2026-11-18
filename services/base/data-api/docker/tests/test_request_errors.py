@@ -188,7 +188,7 @@ def test_schema_key_longer_than_its_column_is_422(client_with_db) -> None:
         (Artifact, "id", "a" * 255),
         (Artifact, "filename", "f" * 512),
         (Artifact, "content_type", "c" * 255),
-        (Artifact, "size_bytes", 2**31 - 1),
+        (Artifact, "size_bytes", 2**63 - 1),
     ],
     ids=["metadata-key", "artifact-id", "filename", "content-type", "size"],
 )

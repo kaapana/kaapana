@@ -194,3 +194,32 @@ def test_unique_key_migration_keeps_the_oldest_entry_per_entity_and_key(db) -> N
 
     _migrate(db, "downgrade", "0005_dataset_schema")
     assert _sql(db, unique_key) == [(0,)]
+
+
+def _size_type(url: str) -> list[tuple]:
+    query = (
+        "SELECT data_type FROM information_schema.columns WHERE table_name = 'artifacts' AND column_name = 'size_bytes'"
+    )
+    return _sql(url, query)
+
+
+def test_artifact_sizes_widen_to_bigint_and_narrow_back_while_they_fit(db) -> None:
+    _migrate(db, "upgrade", "0009_permissions_schema")
+    (entity,) = _entities(db, 1)
+    [(entry,)] = _sql(
+        db, "INSERT INTO metadata_entries (entity_id, key, data) VALUES ($1, 'k', '{}') RETURNING id", entity
+    )
+    insert = "INSERT INTO artifacts (metadata_entry_id, artifact_id, size_bytes) VALUES ($1, $2, $3)"
+    _sql(db, insert, entry, "small", 5)
+
+    _migrate(db, "upgrade", "0010_artifact_size_bigint")
+    assert _size_type(db) == [("bigint",)]
+    _sql(db, insert, entry, "large", 2**31)
+    refused = _alembic(db, "downgrade", "0009_permissions_schema")
+    assert refused.returncode != 0
+    assert "Cannot downgrade: some artifact sizes do not fit an integer" in refused.stderr
+
+    _sql(db, "DELETE FROM artifacts WHERE artifact_id = 'large'")
+    _migrate(db, "downgrade", "0009_permissions_schema")
+    assert _size_type(db) == [("integer",)]
+    assert _sql(db, "SELECT artifact_id, size_bytes FROM artifacts") == [("small", 5)]

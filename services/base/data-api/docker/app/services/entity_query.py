@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -292,6 +293,9 @@ def _build_filter_predicate(node: FilterNode) -> ColumnElement[bool]:
     if node.op in _LINK_OPS:
         return _build_link_predicate(node.op, node.value)
     field = (node.field or "").strip()
+    # str() would turn a list, number or boolean into a pattern nobody typed.
+    if node.op is QueryOp.MATCHES and not isinstance(node.value, str):
+        raise QueryTranslationError(f"Operator 'matches' on field '{field}' takes a text pattern")
     if field == "id":
         return _build_id_predicate(node.op, node.value)
     if field == "alternative_identifiers":
@@ -423,14 +427,8 @@ def _build_id_predicate(op: QueryOp, value: Any) -> ColumnElement[bool]:
 
     text_column = cast(column, Text)
     token = _string_value(value)
-    if op is QueryOp.CONTAINS:
-        return text_column.contains(token)
-    if op is QueryOp.NOT_CONTAINS:
-        return ~text_column.contains(token)
-    if op is QueryOp.STARTS_WITH:
-        return text_column.startswith(token)
-    if op is QueryOp.ENDS_WITH:
-        return text_column.endswith(token)
+    if op in _TEXT_OPS:
+        return _text_match(text_column, token, op)
     raise QueryTranslationError(f"Operator '{op}' is not supported for field 'id'")
 
 
@@ -476,6 +474,7 @@ def _build_storage_any_predicate(op: QueryOp, value: Any) -> ColumnElement[bool]
         QueryOp.NOT_CONTAINS,
         QueryOp.STARTS_WITH,
         QueryOp.ENDS_WITH,
+        QueryOp.MATCHES,
     }:
         return false()
     raise QueryTranslationError(f"Operator '{op}' is not supported for field 'storage.any'")
@@ -513,7 +512,7 @@ def _build_storage_type_predicate(op: QueryOp, value: Any) -> ColumnElement[bool
         )
         return exists(stmt)
 
-    if op is QueryOp.STARTS_WITH:
+    if op in {QueryOp.STARTS_WITH, QueryOp.ENDS_WITH, QueryOp.MATCHES}:
         tokens = [_normalize_storage_type(item) for item in _sequence_from_value(value)]
         if not tokens:
             return false()
@@ -522,21 +521,7 @@ def _build_storage_type_predicate(op: QueryOp, value: Any) -> ColumnElement[bool
             storage_alias = aliased(StorageCoordinateORM)
             stmt = select(1).where(
                 storage_alias.entity_id == DataEntityORM.id,
-                storage_alias.type.startswith(token),
-            )
-            clauses.append(exists(stmt))
-        return or_(*clauses)
-
-    if op is QueryOp.ENDS_WITH:
-        tokens = [_normalize_storage_type(item) for item in _sequence_from_value(value)]
-        if not tokens:
-            return false()
-        clauses = []
-        for token in tokens:
-            storage_alias = aliased(StorageCoordinateORM)
-            stmt = select(1).where(
-                storage_alias.entity_id == DataEntityORM.id,
-                storage_alias.type.endswith(token),
+                _text_match(storage_alias.type, token, op),
             )
             clauses.append(exists(stmt))
         return or_(*clauses)
@@ -596,7 +581,7 @@ def _apply_metadata_operator(json_expr, op: QueryOp, value: Any) -> ColumnElemen
         return _metadata_contains_expr(json_expr, value)
     if op is QueryOp.NOT_CONTAINS:
         return _metadata_not_contains_expr(json_expr, value)
-    if op in {QueryOp.STARTS_WITH, QueryOp.ENDS_WITH}:
+    if op in {QueryOp.STARTS_WITH, QueryOp.ENDS_WITH, QueryOp.MATCHES}:
         return _metadata_string_match_expr(json_expr, op, value)
     raise QueryTranslationError(f"Operator '{op}' is not supported for metadata filters")
 
@@ -668,7 +653,7 @@ def _metadata_contains_expr(json_expr, value: Any) -> ColumnElement[bool]:
         )
         string_clause = and_(
             func.jsonb_typeof(json_expr) == literal("string"),
-            json_expr.astext.contains(str(normalized)),
+            _text_match(json_expr.astext, str(normalized), QueryOp.CONTAINS),
         )
         clauses.append(or_(array_clause, string_clause))
     return or_(*clauses)
@@ -687,7 +672,7 @@ def _metadata_not_contains_expr(json_expr, value: Any) -> ColumnElement[bool]:
         )
         string_clause = and_(
             func.jsonb_typeof(json_expr) == literal("string"),
-            ~json_expr.astext.contains(str(normalized)),
+            _text_match(json_expr.astext, str(normalized), QueryOp.NOT_CONTAINS),
         )
         clauses.append(or_(array_clause, string_clause))
     return and_(*clauses)
@@ -696,10 +681,23 @@ def _metadata_not_contains_expr(json_expr, value: Any) -> ColumnElement[bool]:
 def _metadata_string_match_expr(json_expr, op: QueryOp, value: Any) -> ColumnElement[bool]:
     token = _string_value(value)
     guard = func.jsonb_typeof(json_expr) == literal("string")
-    text_expr = json_expr.astext
-    if op is QueryOp.STARTS_WITH:
-        return and_(guard, text_expr.startswith(token))
-    return and_(guard, text_expr.endswith(token))
+    return and_(guard, _text_match(json_expr.astext, token, op))
+
+
+_TEXT_OPS = {QueryOp.CONTAINS, QueryOp.NOT_CONTAINS, QueryOp.STARTS_WITH, QueryOp.ENDS_WITH, QueryOp.MATCHES}
+# A `matches` pattern: `*` is any run of characters, `\*` / `\\` a literal star / backslash.
+_PATTERN_TOKEN = re.compile(r"\\([*\\])|\*|[%_/]")
+
+
+def _text_match(expr: ColumnElement[Any], value: str, op: QueryOp) -> ColumnElement[bool]:
+    # The literal operators are patterns with every `\` and `*` escaped. `/` is the LIKE escape
+    # because its SQL literal, unlike a backslash, does not depend on standard_conforming_strings.
+    if op is not QueryOp.MATCHES:
+        value = value.replace("\\", "\\\\").replace("*", "\\*")
+        value = ("" if op is QueryOp.STARTS_WITH else "*") + value + ("" if op is QueryOp.ENDS_WITH else "*")
+    pattern = _PATTERN_TOKEN.sub(lambda m: m[1] or ("%" if m[0] == "*" else "/" + m[0]), value)
+    match = expr.like(pattern, escape="/")
+    return ~match if op is QueryOp.NOT_CONTAINS else match
 
 
 def _parse_metadata_field(field: str) -> ParsedMetadataField:

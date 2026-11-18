@@ -183,7 +183,7 @@ function isEditingChip(chipId: number): boolean {
                       hide-details
                       clearable
                       class="composer-value"
-                      placeholder="Provide a value, JSON, or comma list"
+                      :placeholder="ctx.builderValuePlaceholder.value"
                       @keydown.enter.prevent="ctx.advanceFromValue"
                       @keydown.esc.prevent="ctx.handleComposerEscape"
                     />
@@ -317,7 +317,7 @@ function isEditingChip(chipId: number): boolean {
                 hide-details
                 clearable
                 class="composer-value"
-                placeholder="Provide a value, JSON, or comma list"
+                :placeholder="ctx.builderValuePlaceholder.value"
                 @keydown.enter.prevent="ctx.advanceFromValue"
                 @keydown.esc.prevent="ctx.handleComposerEscape"
               />

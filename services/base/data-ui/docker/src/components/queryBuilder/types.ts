@@ -39,12 +39,13 @@ export interface ChipBuilderContext {
   isPresenceOp: ComputedRef<boolean>
   builderField: Ref<string>
   builderOp: Ref<QueryOp>
-  builderValue: Ref<string>
+  builderValue: Ref<string | null>
   builderArraySelections: Ref<string[]>
   builderArrayValueOptions: Ref<ArrayValueOption[]>
   builderValueSuggestions: Ref<string[]>
   builderValueLoading: Ref<boolean>
   builderValueLabel: ComputedRef<string>
+  builderValuePlaceholder: ComputedRef<string>
   builderError: Ref<string | null>
   canShowOperator: ComputedRef<boolean>
   canShowValue: ComputedRef<boolean>

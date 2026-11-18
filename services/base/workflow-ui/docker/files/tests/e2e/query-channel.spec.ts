@@ -354,6 +354,25 @@ test.describe('query channel', () => {
     await expect(form).not.toContainText('series.modality eq')
   })
 
+  test('a literal % clause is settled client-side, a matches clause is not', async ({ page }) => {
+    const modality = (op: 'contains' | 'matches', value: string): QueryNode => ({
+      type: 'filter',
+      field: 'metadata.series.modality',
+      op,
+      value,
+    })
+    const constraint: QueryNode = {
+      type: 'group',
+      op: 'and',
+      children: [modality('matches', 'C*'), modality('contains', '%')],
+    }
+    const { form } = await openQueryForm(page, { dataset: true, constraint_query: constraint })
+    await pickDataset(page, form, 'ds-a')
+    await form.getByRole('button', { name: 'Show', exact: true }).click()
+    await expect(form.getByText('series.modality contains "%"')).toHaveCount(2)
+    await expect(form).not.toContainText('series.modality matches')
+  })
+
   test('a dataset stored in the form is neither preselected nor a change', async ({ page }) => {
     // Forms stored before selected_dataset_id was dropped still carry it.
     const { form } = await openQueryForm(page, {

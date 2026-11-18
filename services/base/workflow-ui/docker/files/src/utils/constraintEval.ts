@@ -7,8 +7,8 @@ import type { DataEntity } from '@/types/dataApi'
 import { parseFieldPath } from '@/utils/entityFields'
 
 const isScalar = (v: unknown) => v != null && typeof v !== 'object'
-// The server matches strings with LIKE, unescaped.
-const likeSafe = (t: unknown): t is string => typeof t === 'string' && !/[%_\\]/.test(t)
+// The server matches strings literally but turns other operands into Python str().
+const isText = (t: unknown): t is string => typeof t === 'string'
 // Integers beyond 2^53 lost precision in JSON.parse; the server compares them
 // exactly. Decimals rounded by JSON.parse cannot be detected and are trusted.
 const exact = (v: unknown) => !Number.isInteger(v) || Number.isSafeInteger(v)
@@ -40,14 +40,14 @@ function evaluateFilter(entity: DataEntity, node: FilterNode): boolean | null {
       return actual !== undefined && items.includes(actual) === (op === 'in')
     case 'contains':
     case 'not_contains': {
-      if (!items.length || !items.every(likeSafe)) return null
+      if (!items.length || !items.every(isText)) return null
       if (typeof actual !== 'string' && !Array.isArray(actual)) return false
       const has = (t: string) => actual.includes(t)
       return op === 'contains' ? items.some(has) : !items.some(has)
     }
     case 'starts_with':
     case 'ends_with':
-      if (!likeSafe(value)) return null
+      if (!isText(value)) return null
       if (typeof actual !== 'string') return false
       return op === 'starts_with' ? actual.startsWith(value) : actual.endsWith(value)
     case 'lt':

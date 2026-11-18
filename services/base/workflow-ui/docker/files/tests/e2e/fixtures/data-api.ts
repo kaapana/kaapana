@@ -47,11 +47,17 @@ function matches(world: DataApiWorld, e: DataEntity, node: QueryNode | null): bo
   if (root === 'storage' && node.op === 'eq') {
     return e.storage_coordinates.some((s) => s.type === value)
   }
-  if (root === 'metadata' && node.op === 'eq') {
+  if (root === 'metadata') {
     const entry = e.metadata.find((m) => m.key === key)
     let actual: unknown = entry?.data
     for (const segment of path) actual = (actual as Record<string, unknown> | undefined)?.[segment]
-    return entry !== undefined && actual === value
+    if (node.op === 'eq') return entry !== undefined && actual === value
+    if (node.op === 'contains') return typeof actual === 'string' && actual.includes(value)
+    // Whole-text pattern with `*`; the `\` escapes are not mocked.
+    if (node.op === 'matches' && !value.includes('\\')) {
+      const parts = value.split('*').map((p) => p.replace(/[.+?^${}()|[\]]/g, '\\$&'))
+      return typeof actual === 'string' && new RegExp(`^${parts.join('.*')}$`, 's').test(actual)
+    }
   }
   throw new Error(`data-api mock: ${node.field} ${node.op} is not mocked`)
 }

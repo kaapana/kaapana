@@ -46,6 +46,7 @@ export type QueryOp =
   | 'not_contains'
   | 'starts_with'
   | 'ends_with'
+  | 'matches'
   | 'has_key'
   | 'has_outgoing_link'
   | 'has_incoming_link'

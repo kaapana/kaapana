@@ -19,6 +19,7 @@ class QueryOp(str, Enum):
     NOT_CONTAINS = "not_contains"
     STARTS_WITH = "starts_with"
     ENDS_WITH = "ends_with"
+    MATCHES = "matches"
     HAS_KEY = "has_key"
     HAS_OUTGOING_LINK = "has_outgoing_link"
     HAS_INCOMING_LINK = "has_incoming_link"
@@ -36,7 +37,15 @@ class FilterNode(BaseModel):
     op: QueryOp
     value: Any = Field(
         None,
-        description="Operand for the operator. Omitted for presence ops like 'has_key'.",
+        description=(
+            "Operand for the operator. Omitted for presence ops like 'has_key'. contains, not_contains, "
+            "starts_with and ends_with match text literally ('%', '_', '*' and '\\' included); matches compares "
+            "the whole text with a pattern where '*' is any run of characters and '\\*' / '\\\\' a literal star / "
+            "backslash, and takes only a string (anything else is a 400). Text matching is case-sensitive; for "
+            "storage.type the operand is lower-cased and trimmed first, and starts_with / ends_with / matches "
+            "apply to each coordinate's type. contains / not_contains compare whole elements of a metadata list "
+            "and whole storage.type names; starts_with / ends_with / matches never match a metadata list."
+        ),
     )
 
 

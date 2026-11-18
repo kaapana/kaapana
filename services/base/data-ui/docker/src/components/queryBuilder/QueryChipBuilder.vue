@@ -115,7 +115,8 @@ onMounted(() => {
 const rootGroup = ref<GroupChip>({ id: 0, kind: 'group', op: 'and', children: [] })
 const builderField = ref('')
 const builderOp = ref<QueryOp>('eq')
-const builderValue = ref('')
+// null, not '': the combobox counts '' as a selection and then hides its placeholder.
+const builderValue = ref<string | null>(null)
 const builderError = ref<string | null>(null)
 const editingChipId = ref<number | null>(null)
 const editingParentGroupId = ref<number | null>(null)
@@ -174,6 +175,7 @@ const baseOperatorItems: { title: string; value: QueryOp }[] = [
   { title: 'Starts with', value: 'starts_with' },
   { title: 'Ends with', value: 'ends_with' },
   { title: 'Not contains', value: 'not_contains' },
+  { title: 'Matches (* wildcard)', value: 'matches' },
   { title: 'Less than', value: 'lt' },
   { title: 'Less or equal', value: 'lte' },
   { title: 'Greater than', value: 'gt' },
@@ -337,7 +339,7 @@ function handleComposerEscape(event?: KeyboardEvent) {
 function resetBuilderState() {
   builderField.value = ''
   builderOp.value = 'eq'
-  builderValue.value = ''
+  builderValue.value = null
   builderArraySelections.value = []
   builderArrayValueOptions.value = []
   builderError.value = null
@@ -360,7 +362,7 @@ watch(builderField, (next) => {
   const field = (next ?? '').trim()
   if (!field) {
     builderOp.value = 'eq'
-    builderValue.value = ''
+    builderValue.value = null
     builderValueSuggestions.value = []
     builderArraySelections.value = []
     builderArrayValueOptions.value = []
@@ -379,7 +381,7 @@ watch(builderField, (next) => {
     if (!allowedOps.some((item) => item.value === builderOp.value)) {
       builderOp.value = allowedOps[0]?.value ?? 'eq'
     }
-    builderValue.value = ''
+    builderValue.value = null
     builderArraySelections.value = []
   }
   const info = builderFieldInfo.value
@@ -643,7 +645,9 @@ function commitChip(): boolean {
     builderError.value = 'Select a field'
     return false
   }
-  let value = (builderValue.value ?? '').toString().trim()
+  const typed = (builderValue.value ?? '').toString()
+  // A pattern must match the whole text, so its surrounding spaces count.
+  let value = builderOp.value === 'matches' ? typed : typed.trim()
   if (isPresenceOp.value) {
     // Presence op carries no value.
     value = ''
@@ -739,7 +743,8 @@ function buildNodeFromFilter(chip: FilterChip): QueryNode {
       value: buildLinkOpValue(chip.op, chip.value),
     }
   }
-  const rawValue = coerceValue(chip.value)
+  // A pattern goes out as typed: coercion would turn `a,b*` into a list and `true` into a boolean.
+  const rawValue = chip.op === 'matches' ? chip.value : coerceValue(chip.value)
   const coercedValue = ['in', 'not_in'].includes(chip.op)
     ? Array.isArray(rawValue)
       ? rawValue
@@ -817,6 +822,12 @@ const builderValueLabel = computed(() => {
   }
   return parts.length ? `Value (${parts.join(' · ')})` : 'Value'
 })
+
+const builderValuePlaceholder = computed(() =>
+  builderOp.value === 'matches'
+    ? 'Text; * matches anything, \\* is a literal *'
+    : 'Provide a value, JSON, or comma list',
+)
 
 function stringifyFilterValue(value: unknown): string {
   if (value === null) {
@@ -896,6 +907,7 @@ const builderContext: ChipBuilderContext = {
   builderValueSuggestions,
   builderValueLoading,
   builderValueLabel,
+  builderValuePlaceholder,
   builderError,
   canShowOperator,
   canShowValue,

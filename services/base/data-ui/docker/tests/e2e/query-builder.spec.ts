@@ -185,4 +185,54 @@ test.describe('query builder', () => {
 
     expect(await save(page)).toEqual({ type: 'filter', field: 'metadata.dataset', op: 'has_key' })
   })
+
+  test('Matches says how its wildcard works and is sent as matches', async ({ page }) => {
+    await startConstraint(page)
+    await pickField(page, 'Metadata · dataset.name')
+    const value = page.getByRole('combobox', { name: /^Value/ })
+    await chooseOperator(page, 'Contains')
+    await expect(value).toHaveAttribute('placeholder', 'Provide a value, JSON, or comma list')
+
+    await chooseOperator(page, 'Matches (* wildcard)')
+    await expect(value).toHaveAttribute(
+      'placeholder',
+      'Text; * matches anything, \\* is a literal *',
+    )
+    await value.fill('T2\\* GRE*')
+
+    expect(await save(page)).toEqual({
+      type: 'filter',
+      field: 'metadata.dataset.name',
+      op: 'matches',
+      value: 'T2\\* GRE*',
+    })
+  })
+
+  for (const typed of ['a,b*', 'true', '5', '["a*"]', ' a* ']) {
+    test(`a Matches value ${JSON.stringify(typed)} is sent as typed`, async ({ page }) => {
+      await startConstraint(page)
+      await pickField(page, 'Metadata · dataset.name')
+      await chooseOperator(page, 'Matches (* wildcard)')
+      await page.getByRole('combobox', { name: /^Value/ }).fill(typed)
+
+      expect((await save(page)).value).toBe(typed)
+    })
+  }
+
+  test('a Matches chip from a link survives editing it and adding a chip', async ({ page }) => {
+    const chip: FilterNode = {
+      type: 'filter',
+      field: 'metadata.dataset.name',
+      op: 'matches',
+      value: '*.nii,*.gz',
+    }
+    await openView(page, chip)
+    await page.getByRole('button', { name: /^metadata\.dataset\.name matches/ }).click()
+    expect(await save(page)).toEqual(chip)
+
+    await page.locator('button:has(.mdi-plus)').click()
+    await pickField(page, 'Metadata · dataset')
+    const hasKey: FilterNode = { type: 'filter', field: 'metadata.dataset', op: 'has_key' }
+    expect(await save(page)).toEqual({ type: 'group', op: 'and', children: [chip, hasKey] })
+  })
 })

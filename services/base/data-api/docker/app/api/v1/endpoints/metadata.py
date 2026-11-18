@@ -20,6 +20,7 @@ from .helpers import (
     StrictJSONRoute,
     broadcast_entity_event,
     broadcast_metadata_key_event,
+    cleanup_dropped_artifacts,
     cleanup_metadata_artifacts,
     commit_and_return_entity,
     commit_metadata_write,
@@ -224,16 +225,16 @@ async def attach_metadata(
     await validate_metadata_entries(db, [entry])
     entity = await require_entity(db, entity_id)
     existing_entry = next((m for m in entity.metadata_entries if m.key == entry.key), None)
-    replaced_existing = existing_entry is not None
-    if replaced_existing:
+    previous_artifacts = [a.artifact_id for a in existing_entry.artifacts] if existing_entry else []
+    if existing_entry is not None:
         entity.metadata_entries.remove(existing_entry)
         # A flush inserts before it deletes; the new row would collide on (entity_id, key).
         await db.flush()
 
     entity.metadata_entries.append(metadata_entry_to_orm(entry))
     updated = await commit_metadata_write(db, entity_id, entry.key)
-    if replaced_existing:
-        cleanup_metadata_artifacts(entity_id, entry.key)
+    # An edit re-sends the artifacts it keeps (data-ui does): their files must stay.
+    cleanup_dropped_artifacts(entity_id, entry.key, previous_artifacts, [a.id for a in entry.artifacts])
     await broadcast_entity_event(EventAction.UPDATED, updated)
     return updated
 

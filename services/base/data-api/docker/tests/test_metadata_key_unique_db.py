@@ -108,3 +108,74 @@ async def test_artifact_upload_losing_a_race_for_its_key_answers_409(seeded, mon
             await artifacts.upload_artifact(entity_id, key, "a1", file=upload, db=db)
     assert exc.value.status_code == 409
     assert await _stored(factory, entity_id, key) == [{"rival": True}]
+
+
+async def _upload(factory, entity_id, key, artifact_id: str) -> dict:
+    """Uploads ``<artifact_id> bytes``; returns the entry as an answer lists it."""
+    upload = UploadFile(io.BytesIO(f"{artifact_id} bytes".encode()), filename=f"{artifact_id}.html")
+    async with factory() as db:
+        entity = await artifacts.upload_artifact(entity_id, key, artifact_id, file=upload, db=db)
+    return next(entry for entry in entity.model_dump(mode="json")["metadata"] if entry["key"] == key)
+
+
+async def _downloads(factory, entity_id, key, artifact_ids) -> dict[str, bytes | int]:
+    answers = {}
+    for artifact_id in artifact_ids:
+        async with factory() as db:
+            try:
+                response = await artifacts.download_artifact(entity_id, key, artifact_id, db=db)
+            except HTTPException as exc:
+                answers[artifact_id] = exc.status_code
+                continue
+        answers[artifact_id] = b"".join([chunk async for chunk in response.body_iterator])
+    return answers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kept, downloads",
+    [
+        (["a1", "a2"], {"a1": b"a1 bytes", "a2": b"a2 bytes"}),
+        (["a2"], {"a1": 404, "a2": b"a2 bytes"}),
+        ([], {"a1": 404, "a2": 404}),
+    ],
+    ids=["same-list", "shorter-list", "empty-list"],
+)
+async def test_replacing_an_entry_deletes_only_the_files_it_no_longer_lists(seeded, kept, downloads) -> None:
+    factory, entity_id, key = seeded
+    await _upload(factory, entity_id, key, "a1")
+    listed = (await _upload(factory, entity_id, key, "a2"))["artifacts"]
+    # A dropped artifact is no longer listed, so its download is 404 whether or not a file is left.
+    entry = MetadataEntry(key=key, data={"edited": True}, artifacts=[a for a in listed if a["id"] in kept])
+    async with factory() as db:
+        await metadata.attach_metadata(entity_id, entry, db=db)
+
+    assert await _downloads(factory, entity_id, key, ["a1", "a2"]) == downloads
+    on_disk = sorted(path.name for path in (helpers.get_artifact_store().base_dir / str(entity_id) / key).glob("*"))
+    assert on_disk == sorted(kept)
+
+
+@pytest.mark.asyncio
+async def test_a_data_ui_edit_keeps_the_entry_files(seeded) -> None:
+    factory, entity_id, key = seeded
+    await _upload(factory, entity_id, key, "thumbnail")
+    original = await _upload(factory, entity_id, key, "report-validation")
+    # data-ui (MetadataEntriesAccordion.vue) re-sends the stored artifacts with edited data.
+    edit = {"key": key, "data": {**original["data"], "note": "edited"}, "artifacts": original["artifacts"]}
+    async with factory() as db:
+        await metadata.attach_metadata(entity_id, MetadataEntry.model_validate(edit), db=db)
+
+    answers = await _downloads(factory, entity_id, key, ["thumbnail", "report-validation"])
+    assert answers == {"thumbnail": b"thumbnail bytes", "report-validation": b"report-validation bytes"}
+
+
+@pytest.mark.asyncio
+async def test_dropping_an_id_that_shares_a_kept_id_s_file_keeps_the_file(seeded) -> None:
+    # The store maps "/" to "_", so "a/b" (listable through attach) and "a_b" name one file.
+    factory, entity_id, key = seeded
+    uploaded = (await _upload(factory, entity_id, key, "a_b"))["artifacts"]
+    for listed in ([{"id": "a/b"}, *uploaded], uploaded):
+        async with factory() as db:
+            await metadata.attach_metadata(entity_id, MetadataEntry(key=key, data={}, artifacts=listed), db=db)
+
+    assert await _downloads(factory, entity_id, key, ["a_b"]) == {"a_b": b"a_b bytes"}

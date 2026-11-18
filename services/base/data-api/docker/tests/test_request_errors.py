@@ -173,6 +173,14 @@ def test_index_refuses_a_sort_before_any_query(client_with_db) -> None:
     assert resp.json()["detail"].startswith("sort is not supported here")
 
 
+@pytest.mark.parametrize("key", ["%2E", "%2E%2E"], ids=["dot", "dotdot"])
+def test_dot_keys_are_refused_before_any_query(client_with_db, key: str) -> None:
+    client = client_with_db(AssertionError("the request reached the database"))
+    resp = client.post(f"/v1/metadata/keys/{key}", json={"type": "object"})
+    assert resp.status_code == 400
+    assert "is not allowed" in resp.json()["detail"]
+
+
 def test_schema_key_longer_than_its_column_is_422(client_with_db) -> None:
     client = client_with_db(AssertionError("the request reached the database"))
     resp = client.post(f"/v1/metadata/keys/{'k' * 256}", json={"type": "object"})

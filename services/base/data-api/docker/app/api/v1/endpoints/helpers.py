@@ -11,7 +11,7 @@ from uuid import UUID
 from app.db.models import DataEntityORM, MetadataSchemaORM
 from app.models.domain import DataEntity, EntityLink, MetadataEntry
 from app.models.events import EventAction, EventMessage, EventResource
-from app.services.artifact_store import get_artifact_store
+from app.services.artifact_store import UnsafeArtifactPath, check_artifact_name, get_artifact_store
 from app.services.entity_repository import entity_from_orm, fetch_entity_orm
 from app.services.event_bus import get_event_bus
 from fastapi import HTTPException, Request, Response
@@ -47,6 +47,10 @@ async def nul_in_request_handler(request: Request, exc: DBAPIError) -> JSONRespo
     if pg_sqlstate(exc) not in _NUL_SQLSTATES:
         raise exc
     return JSONResponse(status_code=400, content={"detail": "Text must not contain NUL (\\u0000) characters"})
+
+
+async def unsafe_artifact_path_handler(request: Request, exc: UnsafeArtifactPath) -> JSONResponse:
+    return JSONResponse(status_code=400, content={"detail": str(exc)})
 
 
 def _finite_float(text: str) -> float:
@@ -170,6 +174,8 @@ async def validate_metadata_entries(db: AsyncSession, entries: list[MetadataEntr
             raise HTTPException(
                 status_code=400, detail=f"Metadata entry '{entry.key}' violates schema: {exc.message}"
             ) from exc
+        for artifact in entry.artifacts:
+            check_artifact_name(artifact.id)
 
 
 def _broadcast_event(resource: EventResource, action: EventAction, **data: Any) -> None:
@@ -220,6 +226,9 @@ def cleanup_metadata_artifacts(entity_id: UUID | str, key: str) -> None:
     store = get_artifact_store()
     try:
         store.delete_metadata_key(str(entity_id), key)
+    except UnsafeArtifactPath:
+        # Such a key never had a folder of its own: routine for a valid key of over 255 bytes, so no warning.
+        logger.info("Metadata key %r of entity %s has no artifact folder to delete", key, entity_id)
     except Exception:  # pragma: no cover - filesystem best effort
         logger.warning(
             "Failed to delete artifacts for entity %s metadata key %s",

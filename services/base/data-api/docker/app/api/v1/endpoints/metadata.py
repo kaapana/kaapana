@@ -73,6 +73,11 @@ async def register_metadata_schema(
     schema: dict,
     db: AsyncSession = Depends(get_async_db),
 ) -> dict:
+    # Clients collapse them as URL path segments, and as folder names they would leave the entity's artifacts.
+    if key in (".", ".."):
+        raise HTTPException(
+            status_code=400, detail=f"Metadata key {key!r} is not allowed: '.' and '..' name other paths"
+        )
     _validate_schema_document(schema)
     # One statement, so concurrent first registrations of a key cannot collide on its unique index;
     # xmax is 0 only on a row this statement inserted, not on one it updated.

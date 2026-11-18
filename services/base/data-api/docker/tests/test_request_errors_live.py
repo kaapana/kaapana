@@ -339,3 +339,37 @@ async def test_an_artifact_size_beyond_32_bits_is_recorded(ctx) -> None:
     assert resp.status_code == 200
     stored = _entry(resp.json(), key)["artifacts"]
     assert [(a["id"], a["size_bytes"]) for a in stored] == [("big", 5 * 2**30)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "artifact_id, reason",
+    [("%2E%2E", "name other folders"), ("%2E", "name other folders"), ("a%00b", "NUL"), ("%C3%A9" * 128, "255 bytes")],
+    ids=["dotdot", "dot", "nul", "256-bytes"],
+)
+async def test_upload_refuses_an_artifact_id_that_names_no_file_of_its_own(ctx, artifact_id: str, reason: str) -> None:
+    client, key, entity, _ = ctx
+    resp = await client.post(f"/entities/{entity}/metadata/{key}/artifacts/{artifact_id}", files={"file": ("f", b"x")})
+    assert resp.status_code == 400
+    assert reason in resp.json()["detail"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["%2E%2E", "%2E"], ids=["dotdot", "dot"])
+async def test_dot_keys_cannot_be_registered(key: str) -> None:
+    async with httpx.AsyncClient(base_url=LIVE_URL, timeout=60.0) as client:
+        resp = await client.post(f"/metadata/keys/{key}", json={"type": "object"})
+    assert resp.status_code == 400
+    assert "is not allowed" in resp.json()["detail"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("artifact_id", ["report-validation", "a.b", "...", "with space", "ünïcødé", "é" * 127])
+async def test_usable_artifact_ids_upload_and_download(ctx, artifact_id: str) -> None:
+    client, key, entity, _ = ctx
+    url = f"/entities/{entity}/metadata/{key}/artifacts/{quote(artifact_id, safe='')}"
+    uploaded = await client.post(url, files={"file": ("report.html", b"<p>ok</p>", "text/html")})
+    assert uploaded.status_code == 200
+    [entry] = [m for m in uploaded.json()["metadata"] if m["key"] == key]
+    assert [a["id"] for a in entry["artifacts"]] == [artifact_id]
+    assert (await client.get(url)).content == b"<p>ok</p>"

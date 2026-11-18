@@ -138,11 +138,3 @@ class DataEntity(BaseModel):
         default_factory=list,
         description="Metadata entries attached to this data entity",
     )
-    outgoing_links: List[EntityLink] = Field(
-        default_factory=list,
-        description="Edges originating from this entity (read-only; mutated via the links endpoint)",
-    )
-    incoming_links: List[EntityLink] = Field(
-        default_factory=list,
-        description="Edges pointing at this entity (read-only; mutated via the links endpoint)",
-    )

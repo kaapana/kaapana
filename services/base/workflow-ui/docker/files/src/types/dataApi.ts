@@ -18,22 +18,11 @@ export interface StorageCoordinate {
   [key: string]: unknown
 }
 
-export interface EntityLink {
-  id: string
-  source_id: string
-  target_id: string
-  link_type: string
-  properties: Record<string, unknown>
-  created_at?: string | null
-}
-
 export interface DataEntity {
   id: string
   created_at?: string | null
   storage_coordinates: StorageCoordinate[]
   metadata: MetadataEntry[]
-  outgoing_links: EntityLink[]
-  incoming_links: EntityLink[]
 }
 
 // View model rendered by EntityCard / EntityVirtualScroll.

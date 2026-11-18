@@ -4,6 +4,7 @@ import type {
   DataEntity,
   EntityIndexSnapshot,
   EntityLink,
+  EntityLinkCounts,
   EntityLinkCreate,
   MetadataEntry,
   MetadataFieldListResponse,
@@ -81,13 +82,11 @@ export async function createEntity(payload: {
   storage_coordinates?: StorageCoordinate[]
   metadata: MetadataEntry[]
 }): Promise<DataEntity> {
-  // POST /entities is create-or-replace; it expects a full DataEntity shape.
+  // POST /entities only creates: an id that exists already answers 409.
   const body = {
     id: payload.id,
     storage_coordinates: payload.storage_coordinates ?? [],
     metadata: payload.metadata,
-    outgoing_links: [],
-    incoming_links: [],
   }
   const { data } = await api.post<DataEntity>('/v1/entities', body)
   return data
@@ -189,6 +188,52 @@ export async function createLink(sourceId: string, body: EntityLinkCreate): Prom
   const { data } = await api.post<EntityLink>(
     `/v1/entities/${encodeURIComponent(sourceId)}/links`,
     body,
+  )
+  return data
+}
+
+/** The largest page `GET /entities/{id}/links` returns. */
+export const LINK_PAGE_LIMIT = 1000
+
+export interface EntityLinkQuery {
+  direction: 'outgoing' | 'incoming'
+  link_type?: string
+  peer_id?: string
+  /** `next_cursor` of the previous page. */
+  cursor?: string | null
+  /** 1 to 1000, default 100. */
+  limit?: number
+}
+
+// Ordered by (link_type, other end); a link deleted meanwhile does not break a walk.
+export async function fetchEntityLinks(
+  entityId: string,
+  params: EntityLinkQuery,
+): Promise<PaginatedResult<EntityLink>> {
+  const { data } = await api.get<PaginatedResult<EntityLink>>(
+    `/v1/entities/${encodeURIComponent(entityId)}/links`,
+    { params },
+  )
+  return data
+}
+
+export async function fetchAllEntityLinks(
+  entityId: string,
+  params: EntityLinkQuery,
+): Promise<EntityLink[]> {
+  const links: EntityLink[] = []
+  let cursor: string | null = null
+  do {
+    const page = await fetchEntityLinks(entityId, { ...params, cursor, limit: LINK_PAGE_LIMIT })
+    links.push(...page.items)
+    cursor = page.next_cursor
+  } while (cursor)
+  return links
+}
+
+export async function fetchEntityLinkCounts(entityId: string): Promise<EntityLinkCounts> {
+  const { data } = await api.get<EntityLinkCounts>(
+    `/v1/entities/${encodeURIComponent(entityId)}/links/counts`,
   )
   return data
 }

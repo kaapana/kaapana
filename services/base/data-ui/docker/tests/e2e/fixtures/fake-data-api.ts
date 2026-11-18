@@ -3,6 +3,7 @@ import type {
   DataEntity,
   EntityIndexSnapshot,
   EntityLink,
+  EntityLinkCounts,
   EventMessage,
   PaginatedResult,
   QueryNode,
@@ -20,6 +21,7 @@ export interface ApiCall {
     cursor?: string | null
     limit?: number
     target_id?: string
+    link_type?: string
   } | null
 }
 
@@ -82,15 +84,24 @@ export async function installFakeDataApi(
   { echo = true, maxPageSize = Infinity }: FakeOptions = {},
 ) {
   await installMockBackend(page)
-  // Counts the view's requests, so `settled()` knows when all answers have landed.
+  // Counts the view's requests, so `settled()` knows when all answers have landed, and the
+  // events the view has handled (Playwright's socket mock dispatches them as `message` events).
   await page.addInitScript(() => {
     const xhr = { sent: 0, done: 0 }
+    const events = { handled: 0 }
     ;(window as unknown as { __xhr: typeof xhr }).__xhr = xhr
+    ;(window as unknown as { __events: typeof events }).__events = events
     const send = XMLHttpRequest.prototype.send
     XMLHttpRequest.prototype.send = function (this: XMLHttpRequest, ...args) {
       xhr.sent += 1
       this.addEventListener('loadend', () => (xhr.done += 1))
       return send.apply(this, args)
+    }
+    const dispatch = EventTarget.prototype.dispatchEvent
+    EventTarget.prototype.dispatchEvent = function (this: EventTarget, event: Event) {
+      const result = dispatch.call(this, event)
+      if (event.type === 'message' && 'binaryType' in this) events.handled += 1
+      return result
     }
   })
 
@@ -110,9 +121,83 @@ export async function installFakeDataApi(
         row.dataset === undefined
           ? []
           : [{ key: 'dataset', data: { name: row.dataset }, artifacts: [] }],
-      outgoing_links: links.filter((l) => l.source_id === row.id),
-      incoming_links: links.filter((l) => l.target_id === row.id),
     }
+  }
+
+  // Positions in (link_type, other end) order, opaque to the view like the backend's cursor.
+  type Position = [string, string]
+  const before = (a: Position, b: Position) => a[0] < b[0] || (a[0] === b[0] && a[1] < b[1])
+  const encodeCursor = (position: Position) =>
+    Buffer.from(JSON.stringify(position)).toString('base64url')
+  function decodeCursor(cursor: string): Position {
+    try {
+      const position: unknown = JSON.parse(Buffer.from(cursor, 'base64url').toString())
+      if (
+        Array.isArray(position) &&
+        position.length === 2 &&
+        position.every((part) => typeof part === 'string')
+      )
+        return position as Position
+    } catch {
+      // answered below
+    }
+    throw new HttpError(400, 'Invalid cursor; pass the next_cursor of a previous page unchanged')
+  }
+
+  // GET /entities/{id}/links: one direction, ordered by (link_type, other end); a cursor is a
+  // position, so links deleted meanwhile never break the walk.
+  function linkPage(id: string, params: URLSearchParams): PaginatedResult<EntityLink> {
+    const direction = params.get('direction')
+    const limit = Number(params.get('limit') ?? 100)
+    if (direction !== 'outgoing' && direction !== 'incoming')
+      throw new HttpError(422, 'direction must be outgoing or incoming')
+    if (!Number.isInteger(limit) || limit < 1 || limit > 1000)
+      throw new HttpError(422, 'limit must be 1 to 1000')
+    const cursor = params.get('cursor')
+    const after = cursor === null ? null : decodeCursor(cursor)
+    if (!find(id)) throw new HttpError(404, 'Entity not found')
+    const [own, peer] =
+      direction === 'outgoing'
+        ? (['source_id', 'target_id'] as const)
+        : (['target_id', 'source_id'] as const)
+    const typeParam = params.get('link_type')
+    const type = typeParam === null ? undefined : linkType(typeParam)
+    const peerId = params.get('peer_id')
+    const position = (link: EntityLink): Position => [link.link_type, link[peer]]
+    const rest = links
+      .filter(
+        (link) =>
+          link[own] === id &&
+          (type === undefined || link.link_type === type) &&
+          (peerId === null || link[peer] === peerId) &&
+          (after === null || before(after, position(link))),
+      )
+      .sort((a, b) => (before(position(a), position(b)) ? -1 : 1))
+    const items = rest.slice(0, Math.min(limit, maxPageSize))
+    const last = items[items.length - 1]
+    return {
+      items,
+      next_cursor: rest.length > items.length && last ? encodeCursor(position(last)) : null,
+    }
+  }
+
+  function linkCounts(id: string): EntityLinkCounts {
+    if (!find(id)) throw new HttpError(404, 'Entity not found')
+    const counts: EntityLinkCounts = { outgoing: {}, incoming: {} }
+    for (const link of links) {
+      if (link.source_id === id)
+        counts.outgoing[link.link_type] = (counts.outgoing[link.link_type] ?? 0) + 1
+      if (link.target_id === id)
+        counts.incoming[link.link_type] = (counts.incoming[link.link_type] ?? 0) + 1
+    }
+    return counts
+  }
+
+  // Like the backend: trimmed and lower-cased, never empty.
+  function linkType(value: string): string {
+    const type = value.trim().toLowerCase()
+    if (!type) throw new HttpError(400, 'link_type must not be empty')
+    return type
   }
 
   function descendants(anchor: string): Set<string> {
@@ -209,6 +294,13 @@ export async function installFakeDataApi(
       return { status: 200, json }
     }
 
+    const linkList = path.match(/^\/entities\/([^/]+)\/links(\/counts)?$/)
+    if (method === 'GET' && linkList) {
+      const id = decodeURIComponent(linkList[1]!)
+      const json = linkList[2] ? linkCounts(id) : linkPage(id, call.params)
+      return { status: 200, json }
+    }
+
     const entity = path.match(/^\/entities\/([^/]+)$/)
     if (entity) {
       const row = find(decodeURIComponent(entity[1]!))
@@ -224,12 +316,17 @@ export async function installFakeDataApi(
     if (method === 'POST' && path.match(/^\/entities\/[^/]+\/links$/)) {
       const source = decodeURIComponent(path.split('/')[2]!)
       const target = body?.target_id ?? ''
-      if (!find(source) || !find(target)) throw new HttpError(404, 'Entity not found')
+      const type = linkType(body?.link_type ?? '')
       if (source === target) throw new HttpError(400, 'Entity cannot link to itself')
-      if (descendants(target).has(source)) throw new HttpError(400, 'Link would create a cycle')
-      if (links.some((l) => l.source_id === source && l.target_id === target))
+      // Only `contains` is cycle-checked; duplicates are per (source, target, type).
+      if (type === 'contains' && descendants(target).has(source))
+        throw new HttpError(400, 'Link would create a cycle')
+      if (!find(source) || !find(target)) throw new HttpError(404, 'Entity not found')
+      if (
+        links.some((l) => l.source_id === source && l.target_id === target && l.link_type === type)
+      )
         throw new HttpError(409, 'A link with this source, target, and type already exists')
-      const created = api.link(source, target)
+      const created = api.link(source, target, type)
       broadcast(api.linkEvent('created', created))
       return { status: 200, json: created }
     }
@@ -299,13 +396,13 @@ export async function installFakeDataApi(
     dataset(id: string, name: string) {
       rows.push({ id, dataset: name })
     },
-    link(source: string, target: string): EntityLink {
+    link(source: string, target: string, linkType = 'contains'): EntityLink {
       linkSeq += 1
       const created = {
         id: `link-${linkSeq}`,
         source_id: source,
         target_id: target,
-        link_type: 'contains',
+        link_type: linkType,
         properties: {},
       }
       links.push(created)
@@ -359,14 +456,22 @@ export async function installFakeDataApi(
         },
       }
     },
-    /** Pushes an event over the view's WebSocket, as the data-api's event bus does. */
-    async sendEvent(event: EventMessage) {
+    /**
+     * Pushes an event over the view's WebSocket, as the data-api's event bus does; the bus
+     * also sends several in one `{ batch }` frame.
+     */
+    async sendEvent(event: EventMessage | { batch: EventMessage[] }) {
       ;(await socket).send(JSON.stringify(event))
     },
     linkEvent(action: 'created' | 'deleted', link: EntityLink): EventMessage {
       const { id, source_id, target_id, link_type } = link
       return { resource: 'link', action, data: { id, source_id, target_id, link_type } }
     },
+    /** Number of events the view has handled. */
+    handled: () =>
+      page.evaluate(
+        () => (window as unknown as { __events: { handled: number } }).__events.handled,
+      ),
     /** Number of the view's requests that have completed. */
     answered: () =>
       page.evaluate(() => (window as unknown as { __xhr: { done: number } }).__xhr.done),

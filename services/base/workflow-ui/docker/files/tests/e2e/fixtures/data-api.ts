@@ -20,8 +20,6 @@ export function entity(
     id,
     storage_coordinates: storage.map((type) => ({ type })),
     metadata: Object.entries(metadata).map(([key, data]) => ({ key, data, artifacts: [] })),
-    outgoing_links: [],
-    incoming_links: [],
   }
 }
 

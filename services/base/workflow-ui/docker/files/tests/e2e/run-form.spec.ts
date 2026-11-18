@@ -146,8 +146,6 @@ test.describe('unsaved changes in the run form', () => {
       id,
       storage_coordinates: [],
       metadata: [],
-      outgoing_links: [],
-      incoming_links: [],
     }))
     await openWorkflows(page, {
       data,

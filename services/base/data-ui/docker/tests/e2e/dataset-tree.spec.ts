@@ -34,12 +34,12 @@ const childDatasets = (parentId: string): QueryNode => ({
     { type: 'filter', field: 'metadata.dataset', op: 'has_key' },
   ],
 })
-const isGet = (id: string) => (call: ApiCall) =>
-  call.method === 'GET' && call.path === `/entities/${id}`
 const memberId = (index: number) => `m${String(index).padStart(3, '0')}`
 const banner = (page: Page) => page.locator('.entities-page > .v-alert')
 const isMembersIndex = (parentId: string) => (call: ApiCall) =>
   call.path === '/entities/query/index' && sameWhere(call, directChildren(parentId))
+const isMemberCount = (id: string) => (call: ApiCall) =>
+  call.path === '/entities/query' && call.body?.limit === 1 && sameWhere(call, directChildren(id))
 const isPageAfter = (id: string) => (call: ApiCall) =>
   call.path === '/entities/query' && call.body?.cursor === id
 
@@ -110,6 +110,45 @@ async function seedMembers(api: FakeDataApi, count: number) {
 }
 
 test.describe('dataset tree', () => {
+  test('shows the chevron of an unexpanded folder with nested datasets without loading links', async ({
+    page,
+  }) => {
+    const api = await installFakeDataApi(page)
+    api.dataset('lung', 'Lung CT')
+    api.dataset('brain', 'Brain MR')
+    api.dataset('chest', 'Chest XR')
+    api.link('lung', 'brain')
+    await page.goto(VIEW_PATH)
+
+    await expect(treeRow(page, 'Lung CT').locator('.tree-node__chevron')).toBeVisible()
+    await api.settled()
+    await expect(treeRow(page, 'Chest XR').locator('.tree-node__chevron')).toBeHidden()
+    expect(api.calls.filter((call) => call.path.includes('/links'))).toEqual([])
+  })
+
+  test('shows the chevron of a folder whose member count failed until a reload counts it', async ({
+    page,
+  }) => {
+    const api = await installFakeDataApi(page)
+    api.dataset('lung', 'Lung CT')
+    api.dataset('brain', 'Brain MR')
+    api.dataset('chest', 'Chest XR')
+    api.entity('scan')
+    api.link('lung', 'brain')
+    const counting = api.fail(isMemberCount('chest'), { status: 500, detail: 'Count failed' })
+    await page.goto(VIEW_PATH)
+    await api.settled()
+
+    // Without its count the tree cannot tell whether Chest XR holds datasets.
+    await expect(treeRow(page, 'Chest XR').locator('.tree-node__chevron')).toBeVisible()
+    await expect(treeRow(page, 'Chest XR').locator('.v-chip')).toHaveCount(0)
+
+    await counting.release()
+    await api.sendEvent(api.linkEvent('created', api.link('lung', 'scan')))
+    await expect(treeRow(page, 'Chest XR').locator('.v-chip')).toHaveText('0')
+    await expect(treeRow(page, 'Chest XR').locator('.tree-node__chevron')).toBeHidden()
+  })
+
   test('keeps the tree filled while it reloads after link events', async ({ page }) => {
     const api = await installFakeDataApi(page)
     api.dataset('lung', 'Lung CT')
@@ -155,13 +194,11 @@ test.describe('dataset tree', () => {
     await api.settled()
     const reloads = () => api.calls.filter(isRootsReload).length
     const before = reloads()
-    const lungFetches = () => api.calls.filter(isGet('lung')).length
-    const fetchesBefore = lungFetches()
+    const handledBefore = await api.handled()
 
     for (const [index, id] of ['a', 'b', 'c'].entries()) {
       await api.sendEvent(api.linkEvent('created', api.link('lung', id)))
-      // Handled once the view refetches the dataset.
-      await expect.poll(lungFetches).toBe(fetchesBefore + index + 1)
+      await expect.poll(api.handled).toBe(handledBefore + index + 1)
     }
     await api.settled()
     expect(reloads()).toBe(before)
@@ -174,7 +211,7 @@ test.describe('dataset tree', () => {
     await page.clock.runFor(2000)
     for (const [index, id] of ['d', 'e'].entries()) {
       await api.sendEvent(api.linkEvent('created', api.link('lung', id)))
-      await expect.poll(lungFetches).toBe(fetchesBefore + 4 + index)
+      await expect.poll(api.handled).toBe(handledBefore + 4 + index)
     }
     await page.clock.runFor(1)
     await api.settled()
@@ -194,13 +231,12 @@ test.describe('dataset tree', () => {
     await api.settled()
     const reloads = () => api.calls.filter(isRootsReload).length
     const before = reloads()
-    const lungFetches = () => api.calls.filter(isGet('lung')).length
-    const fetchesBefore = lungFetches()
+    const handledBefore = await api.handled()
 
     // One event every 200 ms, never the 400 ms gap the debounce waits for.
     for (let index = 0; index < 10; index += 1) {
       await api.sendEvent(api.linkEvent('created', api.link('lung', `s${index}`)))
-      await expect.poll(lungFetches).toBe(fetchesBefore + index + 1)
+      await expect.poll(api.handled).toBe(handledBefore + index + 1)
       expect(reloads()).toBe(before)
       await page.clock.runFor(200)
     }
@@ -347,12 +383,7 @@ test.describe('dataset tree', () => {
     const count = treeRow(page, 'Lung CT').locator('.v-chip')
     await expect(count).toHaveText('3')
 
-    const recount = api.hold(
-      (call) =>
-        call.path === '/entities/query' &&
-        call.body?.limit === 1 &&
-        sameWhere(call, directChildren('lung')),
-    )
+    const recount = api.hold(isMemberCount('lung'))
     await api.sendEvent(api.linkEvent('created', api.link('lung', 'm003')))
     await expect.poll(recount.held).toBe(1)
     await expect(count).toHaveText('3')

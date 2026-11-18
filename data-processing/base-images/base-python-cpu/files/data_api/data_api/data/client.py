@@ -102,7 +102,7 @@ class DataClient:
         return ids
 
     async def get_entity(self, entity_id: str) -> dict:
-        """Fetch a full entity record (storage_coordinates, metadata, links)."""
+        """Fetch a full entity record (storage_coordinates, metadata)."""
         response = await request_with_retries(self._client, "GET", f"{self.base_url}/entities/{entity_id}")
         response.raise_for_status()
         return response.json()

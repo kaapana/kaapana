@@ -38,8 +38,12 @@ export interface DataEntity {
   created_at?: string | null
   storage_coordinates: StorageCoordinate[]
   metadata: MetadataEntry[]
-  outgoing_links: EntityLink[]
-  incoming_links: EntityLink[]
+}
+
+/** Links per type, as `GET /entities/{id}/links/counts` answers; types without links are left out. */
+export interface EntityLinkCounts {
+  outgoing: Record<string, number>
+  incoming: Record<string, number>
 }
 
 export interface GalleryItem {

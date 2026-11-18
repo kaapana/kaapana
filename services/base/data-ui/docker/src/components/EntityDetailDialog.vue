@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import type { DataEntity, MetadataEntry } from '@/types/domain'
-import { buildArtifactUrl } from '@/services/api'
+import type { DataEntity, EntityLinkCounts, MetadataEntry } from '@/types/domain'
+import { buildArtifactUrl, fetchEntityLinkCounts } from '@/services/api'
+import { useEntityStore } from '@/stores/entityStore'
 import EntityOverviewSection from '@/components/entityDetail/EntityOverviewSection.vue'
 import MetadataTab from '@/components/entityDetail/tabs/MetadataTab.vue'
 import StorageTab from '@/components/entityDetail/tabs/StorageTab.vue'
@@ -52,6 +53,61 @@ watch(
   () => {
     activeTab.value = 'metadata'
   },
+)
+
+const store = useEntityStore()
+const linkCounts = ref<EntityLinkCounts | null>(null)
+// Only the latest request's; shown on the badge and in the Links tab.
+const countsError = ref<string | null>(null)
+const linkTotal = computed(() => {
+  const counts = linkCounts.value
+  return counts
+    ? [...Object.values(counts.outgoing), ...Object.values(counts.incoming)].reduce(
+        (sum, count) => sum + count,
+        0,
+      )
+    : null
+})
+let countsSeq = 0
+
+// Counting costs as much as the entity has links: once per opening and per coalesced
+// change (the store's link revision), never per link event.
+async function loadLinkCounts() {
+  const seq = ++countsSeq
+  const entityId = props.entity?.id
+  if (!entityId || !props.modelValue) {
+    return
+  }
+  try {
+    const counts = await fetchEntityLinkCounts(entityId)
+    if (seq === countsSeq) {
+      linkCounts.value = counts
+      countsError.value = null
+    }
+  } catch (error) {
+    if (seq === countsSeq) {
+      // Older counts would pass for current ones.
+      linkCounts.value = null
+      countsError.value = error instanceof Error ? error.message : 'Failed to count links'
+    }
+  }
+}
+
+watch(
+  [
+    () => props.entity?.id,
+    () => props.modelValue,
+    () => props.entity && store.linkRevisions[props.entity.id],
+    () => store.linkEpoch,
+  ],
+  ([id, open], previous) => {
+    if (id !== previous?.[0] || open !== previous?.[1]) {
+      linkCounts.value = null
+      countsError.value = null
+    }
+    void loadLinkCounts()
+  },
+  { immediate: true },
 )
 
 const entityStats = computed<EntityStatsSummary>(() => {
@@ -229,7 +285,7 @@ function forwardDeleteMetadata(payload: { id: string; key: string }) {
           <v-tab value="links" prepend-icon="mdi-link-variant">
             Links
             <v-chip size="x-small" class="ml-2" color="primary" variant="tonal">
-              {{ (entity.outgoing_links?.length ?? 0) + (entity.incoming_links?.length ?? 0) }}
+              {{ linkTotal ?? (countsError ? '!' : '…') }}
             </v-chip>
           </v-tab>
           <v-tab value="artifacts" prepend-icon="mdi-paperclip">
@@ -254,7 +310,12 @@ function forwardDeleteMetadata(payload: { id: string; key: string }) {
           </v-window-item>
 
           <v-window-item value="links">
-            <LinksTab :entity="entity" :navigate-to-entity="navigateToEntity" />
+            <LinksTab
+              :entity="entity"
+              :counts="linkCounts"
+              :counts-error="countsError"
+              :navigate-to-entity="navigateToEntity"
+            />
           </v-window-item>
 
           <v-window-item value="artifacts">

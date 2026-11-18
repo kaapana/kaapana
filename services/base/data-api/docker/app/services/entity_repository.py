@@ -40,8 +40,6 @@ def _entity_select() -> Select[tuple[DataEntityORM]]:
     return select(DataEntityORM).options(
         selectinload(DataEntityORM.storage_coordinates),
         selectinload(DataEntityORM.metadata_entries).selectinload(MetadataEntryORM.artifacts),
-        selectinload(DataEntityORM.outgoing_links),
-        selectinload(DataEntityORM.incoming_links),
     )
 
 
@@ -157,20 +155,6 @@ def entity_from_orm(orm: DataEntityORM) -> DataEntity:
         created_at=orm.created_at,
         storage_coordinates=[storage_from_orm(coord) for coord in orm.storage_coordinates],
         metadata=[metadata_entry_from_orm(m) for m in orm.metadata_entries],
-        outgoing_links=[
-            link_from_orm(link)
-            for link in sorted(
-                orm.outgoing_links,
-                key=lambda link: (link.link_type, link.target_id.hex),
-            )
-        ],
-        incoming_links=[
-            link_from_orm(link)
-            for link in sorted(
-                orm.incoming_links,
-                key=lambda link: (link.link_type, link.source_id.hex),
-            )
-        ],
     )
 
 

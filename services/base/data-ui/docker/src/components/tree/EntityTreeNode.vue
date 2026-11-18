@@ -19,16 +19,17 @@ const shortId = computed(() => `${props.id.slice(0, 8)}…`)
 const name = computed(() => datasetNameOf(entity.value) ?? shortId.value)
 const memberCount = computed(() => store.datasetMemberCounts[props.id])
 
+const countFailed = computed(() => store.datasetMemberCountFailedIds.includes(props.id))
+
 // Whether this dataset has nested datasets. Before its children are loaded we
-// optimistically show the chevron when it has any outgoing `contains` links.
-const hasOutgoingContains = computed(
-  () => entity.value?.outgoing_links?.some((l) => l.link_type === 'contains') ?? false,
-)
+// optimistically show the chevron when it has any `contains` children: until
+// then the member count includes the nested datasets. A count that could not
+// be loaded shows it too, so no subtree becomes unreachable.
 const hasChildren = computed(() => {
   if (childIds.value) {
     return childIds.value.length > 0
   }
-  return hasOutgoingContains.value
+  return countFailed.value || (memberCount.value ?? 0) > 0
 })
 
 const indent = computed(() => `${props.depth * 12 + 8}px`)

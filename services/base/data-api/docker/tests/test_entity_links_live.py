@@ -148,6 +148,45 @@ async def test_cursor_is_a_position_that_other_filters_continue_from(client, hub
     assert more_contains.json() == {"items": [], "next_cursor": None}
 
 
+@pytest.mark.asyncio
+async def test_no_entity_answer_carries_links(client, hub) -> None:
+    before = await _entity(client)
+    linked = await _entity(client)
+    await _link(client, linked, hub["id"], "related")
+    await _link(client, hub["members"][0], linked, "related")
+    by_id = {"type": "filter", "field": "id", "op": "eq", "value": linked}
+    identifier = f"test:{uuid4()}"
+    fresh = {
+        "where": {"type": "filter", "field": "alternative_identifiers", "op": "contains", "value": identifier},
+        "entity": {"alternative_identifiers": [identifier]},
+    }
+    path = f"/entities/{linked}"
+    coordinate = {"type": "url", "url": "https://example.org/scan"}
+    dataset = {"key": "dataset", "data": {"name": "x"}}
+
+    answers = {
+        "create": (await client.post("/entities", json={})).json(),
+        "ensure, created": (await client.post("/entities/ensure", json=fresh)).json()["entity"],
+        "ensure, found": (await client.post("/entities/ensure", json={"where": by_id, "entity": {}})).json()["entity"],
+        "get": (await client.get(path)).json(),
+        "records": (await client.get("/entities/records", params={"cursor": before, "limit": 1})).json()["items"][0],
+        "query": (await client.post("/entities/query", json={"where": by_id})).json()["results"][0],
+        "attach metadata": (await client.post(f"{path}/metadata", json=dataset)).json(),
+        "upload artifact": (await client.post(f"{path}/metadata/dataset/artifacts/a", files={"file": b"x"})).json(),
+        "delete metadata": (await client.delete(f"{path}/metadata/dataset")).json(),
+        "add storage": (await client.post(f"{path}/storage-coordinates", json=coordinate)).json(),
+        "remove storage": (await client.delete(f"{path}/storage-coordinates", params={"index": 0})).json(),
+    }
+
+    assert {label: sorted(body.keys() & {"outgoing_links", "incoming_links"}) for label, body in answers.items()} == {
+        label: [] for label in answers
+    }
+    assert {label for label, body in answers.items() if body["id"] == linked} == set(answers) - {
+        "create",
+        "ensure, created",
+    }
+
+
 def _b64(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 

@@ -20,11 +20,14 @@ import {
   deleteLink as deleteLinkRequest,
   deleteMetadata,
   executeQuery,
+  fetchAllEntityLinks,
   fetchEntity,
+  fetchEntityLinks,
   fetchEntityRecordsPage,
   fetchEntityIdPage,
   fetchEntityIdIndex,
   fetchQueryIdIndex,
+  LINK_PAGE_LIMIT,
   saveMetadata,
 } from '@/services/api'
 import { createEventStream, type EventStreamHandle } from '@/services/events'
@@ -40,6 +43,10 @@ let treeRefreshHandle: number | null = null
 let treeRefreshDeadline: number | null = null
 // Folder loads asked for while one is in flight; they run again once it lands.
 const reloadAfterLoad = new Set<string>()
+const pendingLinkIds = new Set<string>()
+let linkRefreshHandle: number | null = null
+let linkRefreshDeadline: number | null = null
+let reloadEveryLink = false
 let treeRootsSeq = 0
 // Bumped by every query run and reset; answers carrying an older value are dropped.
 let querySeq = 0
@@ -82,9 +89,15 @@ interface State {
   datasetMembersById: Record<string, string[]>
   datasetMembersLoadingIds: string[]
   datasetMemberCounts: Record<string, number>
+  // Datasets whose count query failed; the tree shows their chevron and asks again.
+  datasetMemberCountFailedIds: string[]
   // Member multi-selection across the entities pane: memberId → the dataset it
   // is shown under (its parent), so removal deletes the right `contains` link.
   selectedMembers: Record<string, string>
+  // Bumped when an entity's links changed; views showing its links reload on it.
+  linkRevisions: Record<string, number>
+  // Bumped when any entity's links may have changed; every view showing links reloads on it.
+  linkEpoch: number
 }
 
 // --- Dataset model filters -------------------------------------------------
@@ -226,7 +239,10 @@ export const useEntityStore = defineStore('entities', {
     datasetMembersById: {},
     datasetMembersLoadingIds: [],
     datasetMemberCounts: {},
+    datasetMemberCountFailedIds: [],
     selectedMembers: {},
+    linkRevisions: {},
+    linkEpoch: 0,
   }),
   getters: {
     treeFilterNode(state): QueryNode | null {
@@ -746,12 +762,7 @@ export const useEntityStore = defineStore('entities', {
       const targetId = typeof data.target_id === 'string' ? data.target_id : null
       const linkType = typeof data.link_type === 'string' ? data.link_type : null
 
-      if (sourceId && this.entities[sourceId]) {
-        void this.fetchEntityById(sourceId)
-      }
-      if (targetId && this.entities[targetId]) {
-        void this.fetchEntityById(targetId)
-      }
+      this.scheduleLinkRefresh([sourceId, targetId])
 
       if (linkType === CONTAINS_LINK_TYPE) {
         this.scheduleTreeRefresh(sourceId ? [sourceId] : [])
@@ -769,6 +780,8 @@ export const useEntityStore = defineStore('entities', {
       }
       this.removeEntityState(entityId)
       this.removeEntityFromTreeState(entityId)
+      // Its links went with it, also without link events; an open Links tab may list one.
+      this.scheduleLinkRefresh([], true)
       if (this.isFilterActive) {
         this.scheduleQueryRefresh({ immediate: true })
       }
@@ -788,6 +801,9 @@ export const useEntityStore = defineStore('entities', {
       this.treeExpandedIds = this.treeExpandedIds.filter((id) => id !== entityId)
       delete this.datasetMembersById[entityId]
       delete this.datasetMemberCounts[entityId]
+      this.datasetMemberCountFailedIds = this.datasetMemberCountFailedIds.filter(
+        (id) => id !== entityId,
+      )
       delete this.selectedMembers[entityId]
       if (this.treeSelectedId === entityId) {
         void this.selectTreeNode(null)
@@ -813,17 +829,50 @@ export const useEntityStore = defineStore('entities', {
         Math.min(QUERY_REFRESH_DEBOUNCE_MS, treeRefreshDeadline - now),
       )
     },
+    // Coalesced like the tree reload: counting an entity's links costs as much as it has links.
+    // Only entities the view holds can be shown, which bounds the revisions an ingest leaves.
+    // `everyEntity` reloads whatever links are shown, at a cost independent of the cached entities.
+    scheduleLinkRefresh(ids: (string | null)[], everyEntity = false) {
+      const shown = ids.filter((id): id is string => id !== null && id in this.entities)
+      if (!shown.length && !everyEntity) {
+        return
+      }
+      shown.forEach((id) => pendingLinkIds.add(id))
+      reloadEveryLink ||= everyEntity
+      if (linkRefreshHandle !== null) {
+        window.clearTimeout(linkRefreshHandle)
+      }
+      const now = Date.now()
+      linkRefreshDeadline ??= now + TREE_REFRESH_MAX_WAIT_MS
+      linkRefreshHandle = window.setTimeout(
+        () => {
+          linkRefreshHandle = null
+          linkRefreshDeadline = null
+          for (const id of pendingLinkIds) {
+            this.linkRevisions[id] = (this.linkRevisions[id] ?? 0) + 1
+          }
+          pendingLinkIds.clear()
+          if (reloadEveryLink) {
+            this.linkEpoch += 1
+            reloadEveryLink = false
+          }
+        },
+        Math.min(QUERY_REFRESH_DEBOUNCE_MS, linkRefreshDeadline - now),
+      )
+    },
     // Reloads in place, so nodes keep their content until the new lists arrive.
     // Parents nothing has loaded yet are skipped; they load fresh once shown.
     async refreshTree(parentIds: string[]) {
       const shown = parentIds.filter(
         (id) => id in this.treeChildrenById || id in this.datasetMemberCounts,
       )
+      const recount = this.datasetMemberCountFailedIds.filter((id) => !shown.includes(id))
       await Promise.all([
         this.loadTreeRoots(),
         ...shown.map((id) =>
           id in this.datasetMembersById ? this.loadDatasetMembers(id) : this.loadTreeChildren(id),
         ),
+        ...recount.map((id) => this.ensureDatasetMemberCount(id, true)),
       ])
     },
     scheduleQueryRefresh(options?: { immediate?: boolean }) {
@@ -1098,8 +1147,14 @@ export const useEntityStore = defineStore('entities', {
         const response = await executeQuery({ where: directChildrenFilter(datasetId), limit: 1 })
         const childDatasets = this.treeChildrenById[datasetId]?.length ?? 0
         this.datasetMemberCounts[datasetId] = Math.max(0, response.total_count - childDatasets)
+        this.datasetMemberCountFailedIds = this.datasetMemberCountFailedIds.filter(
+          (id) => id !== datasetId,
+        )
       } catch (error) {
         console.warn('Failed to count dataset members', datasetId, error)
+        if (!this.datasetMemberCountFailedIds.includes(datasetId)) {
+          this.datasetMemberCountFailedIds = [...this.datasetMemberCountFailedIds, datasetId]
+        }
       }
     },
     // --- Dataset mutations --------------------------------------------------
@@ -1139,13 +1194,15 @@ export const useEntityStore = defineStore('entities', {
       this.error = null
       const affectedParents = new Set(targetId ? [targetId] : [])
       try {
-        // Refresh to get current parent links. A dataset's incoming `contains`
-        // links come only from parent datasets, so all of them are reparented.
-        const fresh = await fetchEntity(datasetId)
-        this.updateEntityState(fresh)
-        const parentLinks = (fresh.incoming_links ?? []).filter(
-          (link) => link.link_type === CONTAINS_LINK_TYPE,
-        )
+        // A dataset's incoming `contains` links come only from parent datasets,
+        // so all of them are reparented. Checked again here: a wrong answer must
+        // never delete another link.
+        const parentLinks = (
+          await fetchAllEntityLinks(datasetId, {
+            direction: 'incoming',
+            link_type: CONTAINS_LINK_TYPE,
+          })
+        ).filter((link) => link.link_type === CONTAINS_LINK_TYPE && link.target_id === datasetId)
         parentLinks.forEach((link) => affectedParents.add(link.source_id))
         // Link the new parent before unlinking the old ones: a failure in between
         // leaves the dataset under both parents instead of dropping it to the top.
@@ -1164,10 +1221,7 @@ export const useEntityStore = defineStore('entities', {
         this.error = error instanceof Error ? error.message : 'Failed to move dataset'
         throw error
       } finally {
-        await Promise.all([
-          this.refreshAfterMembershipChange([...affectedParents]),
-          this.fetchEntityById(datasetId),
-        ])
+        await this.refreshAfterMembershipChange([...affectedParents])
       }
     },
     async addMembers(datasetId: string, memberIds: string[]) {
@@ -1199,7 +1253,7 @@ export const useEntityStore = defineStore('entities', {
     },
     async removeMembers(pairs: { parentId: string; memberId: string }[]) {
       this.error = null
-      // Group by parent dataset; fetch each parent fresh to resolve link IDs.
+      // Group by parent dataset; resolve each parent's link IDs with its links endpoint.
       const byParent = new Map<string, string[]>()
       for (const { parentId, memberId } of pairs) {
         byParent.set(parentId, [...(byParent.get(parentId) ?? []), memberId])
@@ -1208,11 +1262,29 @@ export const useEntityStore = defineStore('entities', {
       let reason = ''
       for (const [parentId, memberIds] of byParent) {
         try {
-          const parent = await fetchEntity(parentId)
-          this.updateEntityState(parent)
+          const contains = { direction: 'outgoing', link_type: CONTAINS_LINK_TYPE } as const
+          // One lookup per member, or the dataset's whole `contains` list when that
+          // takes fewer pages (unknown size: per member).
+          const pages = Math.ceil(
+            ((this.datasetMemberCounts[parentId] ?? Infinity) +
+              (this.treeChildrenById[parentId]?.length ?? 0)) /
+              LINK_PAGE_LIMIT,
+          )
+          const found =
+            memberIds.length > pages
+              ? await fetchAllEntityLinks(parentId, contains)
+              : (
+                  await Promise.all(
+                    memberIds.map((id) => fetchEntityLinks(parentId, { ...contains, peer_id: id })),
+                  )
+                ).flatMap((page) => page.items)
+          // Checked again here: a wrong answer must never delete another link.
           const memberSet = new Set(memberIds)
-          const links = (parent.outgoing_links ?? []).filter(
-            (link) => link.link_type === CONTAINS_LINK_TYPE && memberSet.has(link.target_id),
+          const links = found.filter(
+            (link) =>
+              link.source_id === parentId &&
+              link.link_type === CONTAINS_LINK_TYPE &&
+              memberSet.has(link.target_id),
           )
           for (const link of links) {
             try {
@@ -1251,11 +1323,7 @@ export const useEntityStore = defineStore('entities', {
       }))
     },
     async refreshAfterMembershipChange(parentIds: string[]) {
-      // The records are refetched too: the Links tab reads their embedded links.
-      await Promise.all([
-        this.refreshTree(parentIds),
-        ...parentIds.map((id) => this.fetchEntityById(id)),
-      ])
+      await this.refreshTree(parentIds)
       if (this.treeSelectedId && parentIds.includes(this.treeSelectedId)) {
         await this.runEffectiveQuery({ silent: true })
       }
@@ -1264,11 +1332,8 @@ export const useEntityStore = defineStore('entities', {
       this.error = null
       try {
         const link = await createLinkRequest(sourceId, body)
-        // Refetch both endpoints so their incoming/outgoing arrays update.
-        await Promise.all([
-          this.fetchEntityById(sourceId),
-          this.fetchEntityById(link.target_id),
-        ])
+        // The link event does the same; this covers a closed socket.
+        this.scheduleLinkRefresh([sourceId, link.target_id])
         if (link.link_type === CONTAINS_LINK_TYPE) {
           this.scheduleTreeRefresh([sourceId])
         }
@@ -1282,10 +1347,7 @@ export const useEntityStore = defineStore('entities', {
       this.error = null
       try {
         await deleteLinkRequest(sourceId, link.id)
-        await Promise.all([
-          this.fetchEntityById(sourceId),
-          this.fetchEntityById(link.target_id),
-        ])
+        this.scheduleLinkRefresh([sourceId, link.target_id])
         if (link.link_type === CONTAINS_LINK_TYPE) {
           this.scheduleTreeRefresh([sourceId])
         }

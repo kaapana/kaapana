@@ -191,12 +191,14 @@ async def test_deleting_an_entry_whose_key_names_no_folder_is_routine(ctx, caplo
     factory, _, entity_id, _, _ = ctx
     long_key = "é" * 128
     async with factory() as session:
-        session.add(MetadataEntryORM(entity_id=entity_id, key=long_key, data={}))
+        session.add(
+            MetadataEntryORM(entity_id=entity_id, key=long_key, data={}, artifacts=[ArtifactORM(artifact_id="x")])
+        )
         await session.commit()
     with caplog.at_level(logging.INFO, logger=helpers.logger.name):
         async with factory() as db:
             await metadata.delete_metadata_entry(entity_id, long_key, db=db)
-    assert [record.levelname for record in caplog.records if record.name == helpers.logger.name] == ["INFO"]
+    assert [record.levelname for record in caplog.records if record.name == helpers.logger.name] == []
     assert long_key not in await _keys(factory, entity_id)
 
 

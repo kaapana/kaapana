@@ -101,7 +101,7 @@ async def test_deleting_a_hub_cascades_its_links_in_the_database_and_broadcasts_
     monkeypatch.setattr(
         helpers, "_broadcast_event", lambda resource, action, **data: events.append((resource, action, data))
     )
-    monkeypatch.setattr(entities, "cleanup_entity_artifacts", lambda entity_id: None)
+    monkeypatch.setattr(entities, "delete_artifact_files", lambda files: None)
 
     async with _session_with_hub() as (session, hub, statements):
         await entities.delete_entity(hub, db=session)

@@ -1,20 +1,24 @@
 from __future__ import annotations
 
 import os
-import shutil
+import re
 import stat
 from pathlib import Path
 from typing import BinaryIO, Iterator
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from app.config import get_settings
 
 # The longest file or folder name Linux file systems take.
 _MAX_NAME_BYTES = 255
 
+# The form of the names new_stored_name generates.
+_STORED_NAME = re.compile("[0-9a-f]{32}")
+
 
 class UnsafeArtifactPath(Exception):
-    """A metadata key or artifact id that cannot be a file or folder name of its own in the store."""
+    """A metadata key or artifact id that cannot be a file or folder name of its own in the store,
+    or a stored file name the service did not generate."""
 
 
 def check_artifact_name(value: str) -> str:
@@ -31,6 +35,21 @@ def check_artifact_name(value: str) -> str:
         return name
     shown = value if len(value) <= 64 else value[:64] + "…"
     raise UnsafeArtifactPath(f"Metadata key or artifact id {shown!r} cannot name an artifact file: {reason}")
+
+
+def new_stored_name() -> str:
+    """A name for a new artifact file: random, so an upload never writes where a record points."""
+    return uuid4().hex
+
+
+def artifact_file_name(artifact_id: str, stored_name: str | None) -> str:
+    """The name of an artifact's file in its key's folder, as the store's methods take it."""
+    if stored_name is None:
+        return artifact_id  # uploaded before stored names: the file is named after the artifact
+    if _STORED_NAME.fullmatch(stored_name) is None:
+        # Only an edit of the record leads here. The answer leaves the name out: it is no client's input.
+        raise UnsafeArtifactPath("The stored file name of the artifact is not one the service generates")
+    return stored_name
 
 
 class ArtifactStore:
@@ -66,31 +85,39 @@ class ArtifactStore:
         self,
         entity_id: str | UUID,
         metadata_key: str,
-        artifact_id: str,
+        file_name: str,
         fileobj: BinaryIO,
     ) -> Path:
-        path = self._path_for(entity_id, metadata_key, artifact_id)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("wb") as f:
-            f.write(fileobj.read())
-        return path
+        """Writes a new file, never over an existing one; leaves no partial file."""
+        path = self._path_for(entity_id, metadata_key, file_name)
+        for attempt in range(3):
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                f = path.open("xb")
+            except FileNotFoundError:
+                # A delete removed the folder, found empty, before the file was created in it.
+                if attempt == 2:
+                    raise
+            else:
+                try:
+                    with f:
+                        f.write(fileobj.read())
+                except BaseException:
+                    # A partial file would hold its space until prune, and a full disk is the likely cause.
+                    path.unlink(missing_ok=True)
+                    self._cleanup_empty(path.parent)
+                    raise
+                return path
 
-    def open(self, entity_id: str | UUID, metadata_key: str, artifact_id: str) -> BinaryIO:
-        path = self._path_for(entity_id, metadata_key, artifact_id)
+    def open(self, entity_id: str | UUID, metadata_key: str, file_name: str) -> BinaryIO:
+        path = self._path_for(entity_id, metadata_key, file_name)
         return path.open("rb")
 
-    def delete_artifact(self, entity_id: str | UUID, metadata_key: str, artifact_id: str) -> None:
-        path = self._path_for(entity_id, metadata_key, artifact_id)
+    def delete_artifact(self, entity_id: str | UUID, metadata_key: str, file_name: str) -> None:
+        """Deletes the file, then its folders while they are empty."""
+        path = self._path_for(entity_id, metadata_key, file_name)
         path.unlink(missing_ok=True)
         self._cleanup_empty(path.parent)
-
-    def delete_metadata_key(self, entity_id: str | UUID, metadata_key: str) -> None:
-        key_dir = self._path_for(entity_id, metadata_key)
-        shutil.rmtree(key_dir, ignore_errors=True)
-        self._cleanup_empty(key_dir.parent)
-
-    def delete_entity(self, entity_id: str | UUID) -> None:
-        shutil.rmtree(self._path_for(entity_id), ignore_errors=True)
 
     def iter_artifact_files(self) -> Iterator[tuple[str, str, str, float]]:
         """(entity id, key, artifact file name, modification time) of every file in the store."""
@@ -113,10 +140,11 @@ class ArtifactStore:
 
     def _cleanup_empty(self, path: Path) -> None:
         current = path
-        while current != self.base_dir and current.exists():
-            if any(current.iterdir()):
-                break
-            current.rmdir()
+        while current != self.base_dir:
+            try:
+                current.rmdir()
+            except OSError:
+                break  # not empty, or already gone; an upload may be writing into it
             current = current.parent
 
 

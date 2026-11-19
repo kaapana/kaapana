@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import math
@@ -11,14 +12,19 @@ from uuid import UUID
 from app.db.models import DataEntityORM, MetadataSchemaORM
 from app.models.domain import DataEntity, EntityLink, MetadataEntry
 from app.models.events import EventAction, EventMessage, EventResource
-from app.services.artifact_store import UnsafeArtifactPath, check_artifact_name, get_artifact_store
+from app.services.artifact_store import (
+    UnsafeArtifactPath,
+    artifact_file_name,
+    check_artifact_name,
+    get_artifact_store,
+)
 from app.services.entity_repository import entity_from_orm, fetch_entity_orm
 from app.services.event_bus import get_event_bus
 from fastapi import HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from jsonschema import Draft7Validator, ValidationError
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -104,6 +110,20 @@ class StrictJSONRoute(APIRoute):
         return strict_handler
 
 
+async def lock_entity(db: AsyncSession, entity_id: UUID) -> None:
+    """Waits until no other request writes the entity's metadata entries or artifacts, and keeps them waiting
+    until this transaction ends.
+
+    Taken before the entity is read: each statement reads what was committed when it started, so the request
+    reads what the writer before it committed, and two writes of one entity cannot deadlock each other.
+    Writes of other entities do not wait, unless the 64-bit hashes of the ids match; nor does the lock order
+    them, so writes of two entities that share rows (their links) can still deadlock.
+    """
+    # Hashed, not cut: clients choose entity ids, and ids that share half their bits must not share a lock.
+    key = int.from_bytes(hashlib.blake2b(entity_id.bytes, digest_size=8).digest(), "big", signed=True)
+    await db.execute(select(func.pg_advisory_xact_lock(key)))
+
+
 async def require_entity(db: AsyncSession, entity_id: UUID) -> DataEntityORM:
     entity = await fetch_entity_orm(db, entity_id)
     if entity is None:
@@ -128,11 +148,11 @@ async def commit_and_return_entity(db: AsyncSession, entity_id: UUID) -> DataEnt
     return await require_entity_response(db, entity_id)
 
 
-async def commit_metadata_write(db: AsyncSession, entity_id: UUID, key: str) -> DataEntity:
-    """Commit a write that may insert the entity's ``key`` entry or an artifact of it;
-    a concurrent writer of the key or a concurrent delete makes it fail."""
+async def flush_metadata_write(db: AsyncSession, entity_id: UUID, key: str) -> None:
+    """Flush a write that may insert the entity's ``key`` entry or an artifact of it;
+    a concurrent writer of the key or a concurrent delete makes it fail, if it skipped ``lock_entity``."""
     try:
-        return await commit_and_return_entity(db, entity_id)
+        await db.flush()
     except IntegrityError as exc:
         await db.rollback()
         if pg_sqlstate(exc) == UNIQUE_VIOLATION:
@@ -148,6 +168,11 @@ async def commit_metadata_write(db: AsyncSession, entity_id: UUID, key: str) -> 
                 status_code=409, detail=f"Metadata key '{key}' was deleted or replaced concurrently; retry"
             ) from exc
         raise
+
+
+async def commit_metadata_write(db: AsyncSession, entity_id: UUID, key: str) -> DataEntity:
+    await flush_metadata_write(db, entity_id, key)
+    return await commit_and_return_entity(db, entity_id)
 
 
 async def get_metadata_schema_optional(db: AsyncSession, key: str) -> MetadataSchemaORM | None:
@@ -214,49 +239,35 @@ async def broadcast_link_event(action: EventAction, link: EntityLink) -> None:
     )
 
 
-def cleanup_entity_artifacts(entity_id: UUID | str) -> None:
+def artifact_files(entity: DataEntityORM) -> set[tuple[str, str, str]]:
+    """The store's (entity, key, file name) of every file the entity's artifacts point at, whether it exists or not.
+
+    Names, not artifacts: two keys or ids that differ only in '/' and '_' share the folder or file of an
+    artifact uploaded before stored names.
+    """
     store = get_artifact_store()
-    try:
-        store.delete_entity(str(entity_id))
-    except Exception:  # pragma: no cover - filesystem best effort
-        logger.warning("Failed to delete artifacts for entity %s", entity_id, exc_info=True)
+    files = set()
+    for entry in entity.metadata_entries:
+        for artifact in entry.artifacts:
+            try:
+                name = artifact_file_name(artifact.artifact_id, artifact.stored_name)
+            except UnsafeArtifactPath:
+                continue  # an edited record, pointing at no file the service touches
+            files.add(store.normalize_components(str(entity.id), entry.key, name))
+    return files
 
 
-def cleanup_metadata_artifacts(entity_id: UUID | str, key: str) -> None:
+def delete_artifact_files(files: set[tuple[str, str, str]]) -> None:
+    """Deletes exactly these files and the folders they leave empty, never a folder with what it holds:
+    an upload may be writing into it."""
     store = get_artifact_store()
-    try:
-        store.delete_metadata_key(str(entity_id), key)
-    except UnsafeArtifactPath:
-        # Such a key never had a folder of its own: routine for a valid key of over 255 bytes, so no warning.
-        logger.info("Metadata key %r of entity %s has no artifact folder to delete", key, entity_id)
-    except Exception:  # pragma: no cover - filesystem best effort
-        logger.warning(
-            "Failed to delete artifacts for entity %s metadata key %s",
-            entity_id,
-            key,
-            exc_info=True,
-        )
-
-
-def cleanup_dropped_artifacts(entity_id: UUID | str, key: str, previous: list[str], kept: list[str]) -> None:
-    """Deletes the files of the artifacts ``previous`` lists and ``kept`` does not."""
-    store = get_artifact_store()
-
-    def file_name(artifact_id: str) -> str:
-        return store.normalize_components(str(entity_id), key, artifact_id)[2]
-
-    kept_files = {file_name(artifact_id) for artifact_id in kept}
-    for artifact_id in previous:
-        if file_name(artifact_id) in kept_files:
-            continue
+    for entity_id, key, name in files:
         try:
-            store.delete_artifact(str(entity_id), key, artifact_id)
+            store.delete_artifact(entity_id, key, name)
         except UnsafeArtifactPath:
             pass  # such a name never had a file of its own
-        except Exception:  # pragma: no cover - filesystem best effort
-            logger.warning(
-                "Failed to delete artifact %s of entity %s key %s", artifact_id, entity_id, key, exc_info=True
-            )
+        except Exception:  # pragma: no cover - filesystem best effort; prune takes what is left
+            logger.warning("Failed to delete artifact file %s of entity %s key %s", name, entity_id, key, exc_info=True)
 
 
 async def validate_no_cycle(db: AsyncSession, source_id: UUID, target_id: UUID, link_type: str) -> None:

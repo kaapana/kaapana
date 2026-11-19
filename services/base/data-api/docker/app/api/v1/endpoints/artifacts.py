@@ -3,23 +3,28 @@ from __future__ import annotations
 from urllib.parse import quote
 from uuid import UUID
 
-from app.db.models import MetadataEntryORM
+from app.db.models import ArtifactORM, MetadataEntryORM
 from app.db.session import get_async_db
 from app.models.domain import Artifact, DataEntity
 from app.models.events import EventAction
-from app.services.artifact_store import get_artifact_store
+from app.services.artifact_store import artifact_file_name, check_artifact_name, get_artifact_store
 from app.services.entity_repository import artifact_to_orm
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .helpers import (
+    artifact_files,
     broadcast_entity_event,
-    commit_metadata_write,
+    delete_artifact_files,
+    flush_metadata_write,
     get_metadata_schema,
+    lock_entity,
     require_entity,
+    require_entity_response,
 )
 
 router = APIRouter(tags=["artifacts"])
@@ -42,7 +47,9 @@ async def upload_artifact(
         artifact = Artifact(id=artifact_id, filename=file.filename, content_type=file.content_type)
     except ValidationError as exc:
         raise RequestValidationError(exc.errors(include_url=False)) from exc
+    await lock_entity(db, entity_id)
     entity = await require_entity(db, entity_id)
+    before = artifact_files(entity)
 
     metadata_entry = next((m for m in entity.metadata_entries if m.key == key), None)
     if metadata_entry is None:
@@ -54,13 +61,24 @@ async def upload_artifact(
     if existing_artifact is not None:
         metadata_entry.artifacts.remove(existing_artifact)
 
+    # Refused as attach refuses it, although the file is no longer named after it.
+    check_artifact_name(artifact_id)
     store = get_artifact_store()
-    path = store.save(str(entity_id), key, artifact_id, file.file)
-
-    artifact.size_bytes = path.stat().st_size
-    metadata_entry.artifacts.append(artifact_to_orm(artifact))
-
-    updated = await commit_metadata_write(db, entity_id, key)
+    stored = artifact_to_orm(artifact)
+    path = store.save(str(entity_id), key, stored.stored_name, file.file)
+    try:
+        stored.size_bytes = path.stat().st_size
+        metadata_entry.artifacts.append(stored)
+        replaced = before - artifact_files(entity)
+        await flush_metadata_write(db, entity_id, key)
+    except BaseException:
+        # Nothing was committed, so nothing points at the new file.
+        store.delete_artifact(str(entity_id), key, stored.stored_name)
+        raise
+    # A commit that fails may still have happened, so the new file stays; prune takes it if nothing points at it.
+    await db.commit()
+    delete_artifact_files(replaced)
+    updated = await require_entity_response(db, entity_id)
     await broadcast_entity_event(EventAction.UPDATED, updated)
     return updated
 
@@ -87,11 +105,29 @@ async def download_artifact(
         raise HTTPException(status_code=404, detail="Artifact not found")
 
     store = get_artifact_store()
-    try:
-        fileobj = store.open(str(entity_id), key, artifact_id)
-    except FileNotFoundError as exc:
+    fileobj = None
+    for _ in range(3):
+        try:
+            fileobj = store.open(str(entity_id), key, artifact_file_name(artifact.artifact_id, artifact.stored_name))
+            break
+        except FileNotFoundError:
+            # A re-upload deletes the file it replaces right after its commit; the record then names the new file.
+            tried = artifact.stored_name
+            artifact = await db.scalar(
+                select(ArtifactORM)
+                .join(MetadataEntryORM)
+                .where(
+                    MetadataEntryORM.entity_id == entity_id,
+                    MetadataEntryORM.key == key,
+                    ArtifactORM.artifact_id == artifact_id,
+                )
+                .execution_options(populate_existing=True)
+            )
+            if artifact is None or artifact.stored_name == tried:
+                break
+    if fileobj is None:
         # Listed without ever being uploaded, or its file is gone.
-        raise HTTPException(status_code=404, detail="Artifact file is missing") from exc
+        raise HTTPException(status_code=404, detail="Artifact file is missing")
 
     dispo = "inline" if disposition == "inline" else "attachment"
     filename = artifact.filename or artifact.artifact_id

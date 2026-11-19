@@ -223,3 +223,35 @@ def test_artifact_sizes_widen_to_bigint_and_narrow_back_while_they_fit(db) -> No
     _migrate(db, "downgrade", "0009_permissions_schema")
     assert _size_type(db) == [("integer",)]
     assert _sql(db, "SELECT artifact_id, size_bytes FROM artifacts") == [("small", 5)]
+
+
+def test_stored_names_leave_existing_artifacts_and_block_a_downgrade_while_any_is_set(db) -> None:
+    _migrate(db, "upgrade", "0010_artifact_size_bigint")
+    (entity,) = _entities(db, 1)
+    [(entry,)] = _sql(
+        db, "INSERT INTO metadata_entries (entity_id, key, data) VALUES ($1, 'k', '{}') RETURNING id", entity
+    )
+    _sql(db, "INSERT INTO artifacts (metadata_entry_id, artifact_id) VALUES ($1, 'before')", entry)
+    table_file = "SELECT relfilenode FROM pg_class WHERE relname = 'artifacts'"
+    before = _sql(db, table_file)
+
+    _migrate(db, "upgrade", "0011_artifact_stored_name")
+    # The same file: the table was not rewritten.
+    assert _sql(db, table_file) == before
+    assert _sql(db, "SELECT artifact_id, stored_name FROM artifacts") == [("before", None)]
+    insert = "INSERT INTO artifacts (metadata_entry_id, artifact_id, stored_name) VALUES ($1, 'after', $2)"
+    _sql(db, insert, entry, "0" * 32)
+    refused = _alembic(db, "downgrade", "0010_artifact_size_bigint")
+    assert refused.returncode != 0
+    assert "Cannot downgrade: artifacts written since the upgrade are stored under generated file names" in (
+        refused.stderr
+    )
+    assert _version(db) == [("0011_artifact_stored_name",)]
+    listing = refused.stderr[refused.stderr.index("SELECT") : refused.stderr.index(";", refused.stderr.index("SELECT"))]
+    assert [tuple(map(str, row)) for row in _sql(db, listing)] == [(entity, "k", "after", "0" * 32)]
+
+    _sql(db, "DELETE FROM artifacts WHERE artifact_id = 'after'")
+    _migrate(db, "downgrade", "0010_artifact_size_bigint")
+    assert _sql(db, "SELECT artifact_id, size_bytes FROM artifacts") == [("before", None)]
+    column = "SELECT 1 FROM information_schema.columns WHERE table_name = 'artifacts' AND column_name = 'stored_name'"
+    assert _sql(db, column) == []

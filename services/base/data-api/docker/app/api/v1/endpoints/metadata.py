@@ -18,14 +18,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .helpers import (
     StrictJSONRoute,
+    artifact_files,
     broadcast_entity_event,
     broadcast_metadata_key_event,
-    cleanup_dropped_artifacts,
-    cleanup_metadata_artifacts,
     commit_and_return_entity,
     commit_metadata_write,
+    delete_artifact_files,
     get_metadata_schema,
     get_metadata_schema_optional,
+    lock_entity,
     require_entity,
     validate_metadata_entries,
 )
@@ -223,18 +224,25 @@ async def attach_metadata(
     db: AsyncSession = Depends(get_async_db),
 ) -> DataEntity:
     await validate_metadata_entries(db, [entry])
+    await lock_entity(db, entity_id)
     entity = await require_entity(db, entity_id)
+    before = artifact_files(entity)
     existing_entry = next((m for m in entity.metadata_entries if m.key == entry.key), None)
-    previous_artifacts = [a.artifact_id for a in existing_entry.artifacts] if existing_entry else []
+    new_entry = metadata_entry_to_orm(entry)
     if existing_entry is not None:
+        # An edit re-sends the artifacts it keeps (data-ui does): they keep their files.
+        stored_names = {a.artifact_id: a.stored_name for a in existing_entry.artifacts}
+        for artifact in new_entry.artifacts:
+            if artifact.artifact_id in stored_names:
+                artifact.stored_name = stored_names[artifact.artifact_id]
         entity.metadata_entries.remove(existing_entry)
         # A flush inserts before it deletes; the new row would collide on (entity_id, key).
         await db.flush()
 
-    entity.metadata_entries.append(metadata_entry_to_orm(entry))
+    entity.metadata_entries.append(new_entry)
+    dropped = before - artifact_files(entity)
     updated = await commit_metadata_write(db, entity_id, entry.key)
-    # An edit re-sends the artifacts it keeps (data-ui does): their files must stay.
-    cleanup_dropped_artifacts(entity_id, entry.key, previous_artifacts, [a.id for a in entry.artifacts])
+    delete_artifact_files(dropped)
     await broadcast_entity_event(EventAction.UPDATED, updated)
     return updated
 
@@ -245,14 +253,17 @@ async def attach_metadata(
     summary="Delete a metadata entry for an entity",
 )
 async def delete_metadata_entry(entity_id: UUID, key: str, db: AsyncSession = Depends(get_async_db)) -> DataEntity:
+    await lock_entity(db, entity_id)
     entity = await require_entity(db, entity_id)
     metadata_entry = next((m for m in entity.metadata_entries if m.key == key), None)
     if metadata_entry is None:
         raise HTTPException(status_code=404, detail="Metadata entry not found")
 
+    before = artifact_files(entity)
     entity.metadata_entries.remove(metadata_entry)
+    dropped = before - artifact_files(entity)
     updated = await commit_and_return_entity(db, entity_id)
-    cleanup_metadata_artifacts(entity_id, key)
+    delete_artifact_files(dropped)
     await broadcast_entity_event(EventAction.UPDATED, updated)
     return updated
 

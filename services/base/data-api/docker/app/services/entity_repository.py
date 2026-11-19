@@ -24,6 +24,7 @@ from app.models.domain import (
     StoreType,
     UrlStorageCoordinate,
 )
+from app.services.artifact_store import new_stored_name
 from sqlalchemy import Select, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -118,6 +119,8 @@ def artifact_to_orm(artifact: Artifact) -> ArtifactORM:
         filename=artifact.filename,
         content_type=artifact.content_type,
         size_bytes=artifact.size_bytes,
+        # Also before its first upload: a name derived from the id could be an old file's.
+        stored_name=new_stored_name(),
     )
 
 

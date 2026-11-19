@@ -27,9 +27,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .helpers import (
     StrictJSONRoute,
+    artifact_files,
     broadcast_entity_event,
-    cleanup_entity_artifacts,
     commit_and_return_entity,
+    delete_artifact_files,
+    lock_entity,
     pg_sqlstate,
     require_entity,
     require_entity_response,
@@ -288,9 +290,11 @@ async def remove_storage_coordinate(
 
 @router.delete("/{entity_id}", status_code=204, summary="Delete a data entity")
 async def delete_entity(entity_id: UUID, db: AsyncSession = Depends(get_async_db)) -> Response:
+    await lock_entity(db, entity_id)
     entity = await require_entity(db, entity_id)
+    files = artifact_files(entity)
     await db.delete(entity)
     await db.commit()
-    cleanup_entity_artifacts(entity_id)
+    delete_artifact_files(files)
     await broadcast_entity_event(EventAction.DELETED, entity_id)
     return Response(status_code=204)

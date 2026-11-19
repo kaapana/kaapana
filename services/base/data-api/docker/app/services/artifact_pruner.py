@@ -4,7 +4,7 @@ import time
 from dataclasses import dataclass
 
 from app.db.models import ArtifactORM, DataEntityORM, MetadataEntryORM
-from app.services.artifact_store import ArtifactStore, UnsafeArtifactPath
+from app.services.artifact_store import ArtifactStore, UnsafeArtifactPath, artifact_file_name
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,14 +26,18 @@ class ArtifactPruneStats:
 
 async def prune_orphan_artifacts(db: AsyncSession, store: ArtifactStore) -> ArtifactPruneStats:
     stmt = (
-        select(DataEntityORM.id, MetadataEntryORM.key, ArtifactORM.artifact_id)
+        select(DataEntityORM.id, MetadataEntryORM.key, ArtifactORM.artifact_id, ArtifactORM.stored_name)
         .join(MetadataEntryORM, MetadataEntryORM.entity_id == DataEntityORM.id)
         .join(ArtifactORM, ArtifactORM.metadata_entry_id == MetadataEntryORM.id)
     )
     result = await db.execute(stmt)
-    valid = {
-        store.normalize_components(str(entity_id), key, artifact_id) for entity_id, key, artifact_id in result.all()
-    }
+    valid = set()
+    for entity_id, key, artifact_id, stored_name in result.all():
+        try:
+            name = artifact_file_name(artifact_id, stored_name)
+        except UnsafeArtifactPath:
+            continue  # an edited record, pointing at no file the service touches
+        valid.add(store.normalize_components(str(entity_id), key, name))
 
     written_before = time.time() - PRUNE_GRACE_SECONDS
     scanned = deleted = 0

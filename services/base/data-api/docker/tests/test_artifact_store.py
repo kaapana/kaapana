@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import io
 from pathlib import Path
 from uuid import uuid4
@@ -69,9 +70,6 @@ def _operations(name: str) -> dict:
         "delete-artifact-entity": lambda s: s.delete_artifact(name, "k", "mine"),
         "delete-artifact-key": lambda s: s.delete_artifact(ENTITY, name, "mine"),
         "delete-artifact-artifact": lambda s: s.delete_artifact(ENTITY, "k", name),
-        "delete-key-entity": lambda s: s.delete_metadata_key(name, "k"),
-        "delete-key-key": lambda s: s.delete_metadata_key(ENTITY, name),
-        "delete-entity": lambda s: s.delete_entity(name),
     }
 
 
@@ -95,7 +93,7 @@ def test_usable_names_stay_in_their_own_folder(store, tmp_path, name) -> None:
         assert f.read() == b"payload"
     assert (tmp_path / "store" / ENTITY / name / name).read_bytes() == b"payload"
 
-    store.delete_metadata_key(ENTITY, name)
+    store.delete_artifact(ENTITY, name, name)
 
     assert not (tmp_path / "store" / ENTITY / name).exists()
     assert (tmp_path / "store" / ENTITY / "k" / "mine").read_bytes() == b"mine"
@@ -110,7 +108,7 @@ def test_a_slash_keeps_mapping_to_an_underscore(store, tmp_path) -> None:
         assert f.read() == b"payload"
 
 
-@pytest.mark.parametrize("operation", ["save", "open", "delete-artifact", "delete-key", "delete-entity"])
+@pytest.mark.parametrize("operation", ["save", "open", "delete-artifact"])
 def test_nothing_is_reached_through_a_linked_entity_folder(store, tmp_path, operation) -> None:
     elsewhere = tmp_path / "elsewhere"
     (elsewhere / "k").mkdir(parents=True)
@@ -122,8 +120,6 @@ def test_nothing_is_reached_through_a_linked_entity_folder(store, tmp_path, oper
         "save": lambda: store.save(linked, "k", "f", io.BytesIO(b"new")),
         "open": lambda: store.open(linked, "k", "f"),
         "delete-artifact": lambda: store.delete_artifact(linked, "k", "f"),
-        "delete-key": lambda: store.delete_metadata_key(linked, "k"),
-        "delete-entity": lambda: store.delete_entity(linked),
     }[operation]
     raised = _raised(call)
     assert _tree(elsewhere) == before
@@ -168,5 +164,72 @@ def test_the_store_works_below_a_relative_or_linked_base(tmp_path, monkeypatch, 
         assert f.read() == b"payload"
     assert (root / ENTITY / "k" / "a1").read_bytes() == b"payload"
     assert [listed[:3] for listed in store.iter_artifact_files()] == [(ENTITY, "k", "a1")]
-    store.delete_metadata_key(ENTITY, "k")
+    store.delete_artifact(ENTITY, "k", "a1")
     assert list(root.iterdir()) == []
+
+
+def test_a_file_is_never_written_over(store, tmp_path) -> None:
+    raised = _raised(lambda: store.save(ENTITY, "k", "mine", io.BytesIO(b"new")))
+    assert (tmp_path / "store" / ENTITY / "k" / "mine").read_bytes() == b"mine"
+    assert raised is FileExistsError
+
+
+def test_a_save_writes_into_a_folder_a_delete_removed_meanwhile(store, tmp_path, monkeypatch) -> None:
+    # A delete removes the folders it leaves empty; an upload may have just created one of them.
+    mkdir, removed = Path.mkdir, []
+
+    def mkdir_then_removed(self, *args, **kwargs) -> None:
+        mkdir(self, *args, **kwargs)
+        if not removed:
+            removed.append(self)
+            self.rmdir()
+
+    monkeypatch.setattr(Path, "mkdir", mkdir_then_removed)
+    store.save(ENTITY, "new", "a1", io.BytesIO(b"payload"))
+    assert removed == [tmp_path / "store" / ENTITY / "new"]
+    assert (tmp_path / "store" / ENTITY / "new" / "a1").read_bytes() == b"payload"
+
+
+def test_a_delete_keeps_a_folder_an_upload_writes_into_meanwhile(store, tmp_path, monkeypatch) -> None:
+    store.save(ENTITY, "k2", "old", io.BytesIO(b"old"))
+    rmdir = Path.rmdir
+
+    def upload_then_rmdir(self) -> None:
+        if self.name == "k2":
+            (self / "new").write_bytes(b"new")
+        rmdir(self)
+
+    monkeypatch.setattr(Path, "rmdir", upload_then_rmdir)
+    store.delete_artifact(ENTITY, "k2", "old")
+    assert [p.name for p in (tmp_path / "store" / ENTITY / "k2").iterdir()] == ["new"]
+
+
+@pytest.mark.parametrize("folder", ["k", "new-key"], ids=["existing-folder", "new-folder"])
+def test_a_save_that_fails_midway_leaves_nothing_behind(store, tmp_path, monkeypatch, folder: str) -> None:
+    open_ = Path.open
+
+    class FullDisk:
+        def __init__(self, f) -> None:
+            self.f = f
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc) -> None:
+            self.f.close()
+
+        def write(self, data: bytes) -> None:
+            self.f.write(data[:3])
+            self.f.flush()
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    def open_on_a_full_disk(self, mode="r", *args, **kwargs):
+        f = open_(self, mode, *args, **kwargs)
+        return FullDisk(f) if mode == "xb" else f
+
+    before = _tree(tmp_path)
+    monkeypatch.setattr(Path, "open", open_on_a_full_disk)
+    raised = _raised(lambda: store.save(ENTITY, folder, "a1", io.BytesIO(b"payload")))
+    monkeypatch.undo()
+    assert _tree(tmp_path) == before
+    assert raised is OSError

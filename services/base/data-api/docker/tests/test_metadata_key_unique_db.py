@@ -151,8 +151,8 @@ async def test_replacing_an_entry_deletes_only_the_files_it_no_longer_lists(seed
         await metadata.attach_metadata(entity_id, entry, db=db)
 
     assert await _downloads(factory, entity_id, key, ["a1", "a2"]) == downloads
-    on_disk = sorted(path.name for path in (helpers.get_artifact_store().base_dir / str(entity_id) / key).glob("*"))
-    assert on_disk == sorted(kept)
+    on_disk = list((helpers.get_artifact_store().base_dir / str(entity_id) / key).glob("*"))
+    assert len(on_disk) == len(kept)
 
 
 @pytest.mark.asyncio

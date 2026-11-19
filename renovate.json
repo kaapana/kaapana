@@ -213,7 +213,8 @@
         "services/base/workflow-list-ui/**",
         "services/base/extension-manager-ui/**",
         "services/data-separation/project-management-ui/**",
-        "services/applications/collabora/docker/wopi/files/ui/**"
+        "services/applications/collabora/docker/wopi/files/ui/**",
+        "services/base/data-ui/**"
       ],
       "matchManagers": ["npm"],
       "addLabels": ["Coverage: e2e"],

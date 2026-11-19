@@ -121,6 +121,20 @@ data_api_tests:
       junit:
         - data_api_report.xml
 
+# The finetune demo's processing-container scripts: in base-python-cpu their
+# only dependency besides the stdlib is the client, so its install is all the
+# suite needs.
+data_api_finetune_demo_tests:
+  extends: .pytest_template
+  script:
+    - pip install -e "$KAAPANA_DIR/data-processing/base-images/base-python-cpu/files/data_api[test]" pytest-cov
+    - pytest $KAAPANA_DIR/data-processing/workflows/data-api-finetune-demo/processing-containers --junitxml=data_api_finetune_demo_report.xml
+        --cov=data-processing/workflows/data-api-finetune-demo/processing-containers --cov-report=term --cov-report=xml:coverage.xml
+  artifacts:
+    reports:
+      junit:
+        - data_api_finetune_demo_report.xml
+
 kaapana_extensions_tests:
   extends: .pytest_template
   # One shared registry service for all xdist workers (KAAPANA_TEST_REGISTRY
@@ -205,6 +219,10 @@ service_tests:
       when: on_success
       variables:
         SERVICE_ROOT: services/applications/collabora/docker/wopi/files
+    - if: '"$[[ inputs.exec_unit_tests ]]" == "true" && $SERVICE == "storage-api"'
+      when: on_success
+      variables:
+        SERVICE_ROOT: services/base/storage-api/docker
     - when: never
   parallel:
     matrix:
@@ -214,6 +232,7 @@ service_tests:
           - dicom-web-filter
           - kaapana-backend
           - collabora-wopi
+          - storage-api
   script:
     - pip install -r $KAAPANA_DIR/$SERVICE_ROOT/tests/requirements.txt
     - pytest $KAAPANA_DIR/$SERVICE_ROOT/tests --junitxml=service_report.xml
@@ -235,6 +254,45 @@ workflow_api_tests:
     reports:
       junit:
         - workflow_api_report.xml
+
+##############################################
+# Data API Service Tests
+##############################################
+# Own job: the suite needs a real Postgres, the platform's version. The
+# *_live.py files need a running API on that database. They get a second pass
+# whose server starts only after the first pass ends, because tests in the
+# first pass may need the database to themselves.
+data_api_service_tests:
+  extends: .pytest_template
+  services:
+    # Must stay in step with services/kaapana-admin/postgres/docker/base-image/Dockerfile: Renovate bumps them in different groups
+    - name: docker.io/library/postgres:18.4-alpine
+      alias: postgres
+      variables:
+        POSTGRES_USER: kaapanauser
+        POSTGRES_PASSWORD: kaapanapassword
+  variables:
+    DATA_API_TEST_DATABASE_URL: "postgresql://kaapanauser:kaapanapassword@postgres:5432/kaapanauser"
+    # both casings: the service must not hairpin through the DKFZ proxy
+    NO_PROXY: "localhost,127.0.0.1,postgres,.dkfz.de,.dkfz-heidelberg.de"
+    no_proxy: "localhost,127.0.0.1,postgres,.dkfz.de,.dkfz-heidelberg.de"
+  script:
+    - pip install -r $KAAPANA_DIR/services/base/data-api/docker/tests/requirements.txt
+    - (cd $KAAPANA_DIR/services/base/data-api/docker && DATABASE_URL=$DATA_API_TEST_DATABASE_URL python -m alembic upgrade head)
+    # -ra names each skipped or failed test; in CI the suite's conftest fails
+    # the run on any skip
+    - pytest -ra $KAAPANA_DIR/services/base/data-api/docker/tests --ignore-glob='*_live.py' --junitxml=data_api_service_report.xml
+        --cov=services/base/data-api/docker/app --cov-report=term --cov-report=xml:coverage.xml
+    - (cd $KAAPANA_DIR/services/base/data-api/docker && DATABASE_URL=$DATA_API_TEST_DATABASE_URL python -m uvicorn app.main:app --port 8093 > $CI_PROJECT_DIR/data_api_live_server.log 2>&1 &)
+    - curl -sf --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:8093/v1/health
+    - DATA_API_LIVE_URL=http://127.0.0.1:8093/v1 pytest -ra $KAAPANA_DIR/services/base/data-api/docker/tests -o python_files='*_live.py' --junitxml=data_api_live_report.xml
+  artifacts:
+    paths:
+      - data_api_live_server.log
+    reports:
+      junit:
+        - data_api_service_report.xml
+        - data_api_live_report.xml
 
 ##############################################
 # Extension API Tests

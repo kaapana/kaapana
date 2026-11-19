@@ -112,7 +112,13 @@ export function createEventStream(
       try {
         const payload = JSON.parse(event.data) as unknown
         if (isBatchPayload(payload)) {
-          payload.batch.forEach((item) => onEvent(item))
+          payload.batch.forEach((item) => {
+            if (isEventMessage(item)) {
+              onEvent(item)
+            } else {
+              console.warn('WS: unknown event shape in batch', item)
+            }
+          })
         } else if (isEventMessage(payload)) {
           onEvent(payload)
         } else {

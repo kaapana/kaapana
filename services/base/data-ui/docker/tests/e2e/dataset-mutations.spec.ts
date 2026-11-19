@@ -1,6 +1,6 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
 import { VIEW_PATH } from './fixtures/mock-backend'
-import type { EntityLink } from '../../src/types/domain'
+import type { EntityLink, QueryNode } from '../../src/types/domain'
 import { installFakeDataApi, type ApiCall, type FakeDataApi } from './fixtures/fake-data-api'
 
 const rootNames = (page: Page) =>
@@ -40,6 +40,38 @@ const isNextLinkPageOf = (id: string) => (call: ApiCall) =>
   isLinkPage(id)(call) && call.params.has('cursor')
 const isLinkCounts = (id: string) => (call: ApiCall) =>
   call.method === 'GET' && call.path === `/entities/${id}/links/counts`
+
+function filters(node: QueryNode | null | undefined): string[] {
+  if (!node) return []
+  if (node.type === 'group') return node.children.flatMap(filters)
+  const anchor = (node.value as { entity_id?: string } | undefined)?.entity_id
+  return [anchor ? `${node.op}:${anchor}` : node.op]
+}
+// The view's requests after the first `since`, sorted,
+// e.g. `POST /entities/query has_incoming_link:lung limit=1`.
+const requestsAfter = (api: FakeDataApi, since: number) =>
+  api.calls
+    .slice(since)
+    .map((call) =>
+      call.method === 'GET'
+        ? `GET ${call.path}?${call.params}`
+        : `${call.method} ${call.path} ${filters(call.body?.where).sort().join('+')}` +
+          (call.body?.limit ? ` limit=${call.body.limit}` : ''),
+    )
+    .sort()
+// Ids of the cells inside the list's viewport; '' for a placeholder still waiting for its entity.
+const onScreenIds = (page: Page) =>
+  page.locator('.entity-virtual-scroll__scroller').evaluate((scroller) => {
+    const box = scroller.getBoundingClientRect()
+    return [...scroller.querySelectorAll('.entity-cell')]
+      .filter((el) => {
+        const rect = el.getBoundingClientRect()
+        return rect.bottom > box.top && rect.top < box.bottom
+      })
+      .map((el) => el.querySelector('.entity-id')?.textContent?.trim() ?? '')
+  })
+const rootReads = (api: FakeDataApi) =>
+  requestsAfter(api, 0).filter((call) => call.endsWith('has_key+no_incoming_link')).length
 
 // The first `count` calls `match` matches.
 function firstCalls(match: (call: ApiCall) => boolean, count: number) {
@@ -790,5 +822,339 @@ test.describe('links tab', () => {
 
     await expect(detail.locator('.link-row')).toHaveCount(0)
     await expect(linkBadge(detail)).toHaveText('0')
+  })
+})
+
+test.describe('reopened event socket', () => {
+  test('resyncs once, keeping the selection and the open dialog', async ({ page }) => {
+    await page.clock.install()
+    const api = await installFakeDataApi(page)
+    api.dataset('lung', 'Lung CT')
+    api.dataset('chest', 'Chest XR')
+    for (const id of ['m1', 'm2']) {
+      api.entity(id)
+      api.link('lung', id)
+    }
+    await page.goto(VIEW_PATH)
+    await treeRow(page, 'Lung CT').click()
+    const detail = await openLinksTab(page, 'm1')
+    await expect(detail.locator('.link-row .link-id')).toHaveText(['lung'])
+    await page.clock.pauseAt(Date.now() + 1000)
+    await page.clock.runFor(1000)
+    await api.settled()
+    // The first connection resyncs nothing.
+    expect(rootReads(api)).toBe(1)
+
+    await api.closeSocket()
+    // Changes no event told the view about.
+    api.entity('m3')
+    api.link('lung', 'm3')
+    api.link('chest', 'm1', 'related')
+    const before = api.calls.length
+    await page.clock.runFor(2000)
+    await expect.poll(api.connections).toBe(2)
+    // Its random delay, then the reloads' debounce.
+    await page.clock.runFor(3400)
+    await api.settled()
+
+    // The dropped dataset labels and the dialog's entity load again; the page on screen reloads.
+    expect(requestsAfter(api, before)).toEqual([
+      'GET /entities/chest?',
+      'GET /entities/lung?',
+      'GET /entities/m1/links/counts?',
+      'GET /entities/m1/links?direction=incoming&limit=200',
+      'GET /entities/m1/links?direction=outgoing&limit=200',
+      'GET /entities/m1?',
+      'POST /entities/query has_incoming_link:chest limit=1',
+      'POST /entities/query has_incoming_link:lung limit=1',
+      'POST /entities/query has_incoming_link:lung limit=100',
+      'POST /entities/query has_incoming_link:lung limit=100',
+      'POST /entities/query/index has_incoming_link:chest+has_key',
+      'POST /entities/query/index has_incoming_link:lung',
+      'POST /entities/query/index has_incoming_link:lung+has_key',
+      'POST /entities/query/index has_key+no_incoming_link',
+    ])
+    await expect(detail.locator('.link-row .link-id')).toHaveText(['lung', 'chest'])
+    await expect(linkBadge(detail)).toHaveText('2')
+    await expect(detail.getByRole('tab', { name: /Links/ })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
+    await expect(page.getByText('3 entities in current query')).toBeVisible()
+    await expect(treeRow(page, 'Lung CT')).toHaveClass(/tree-node__row--selected/)
+    await page.clock.runFor(10_000)
+    await api.settled()
+    expect(api.calls).toHaveLength(before + 14)
+  })
+
+  test('resyncs at most once per 10 s while the socket keeps reopening', async ({ page }) => {
+    await page.clock.install()
+    const api = await installFakeDataApi(page)
+    for (let index = 0; index < 300; index += 1) api.entity(memberId(index))
+    await page.goto(VIEW_PATH)
+    const scroller = page.locator('.entity-virtual-scroll__scroller')
+    // Retried: the list may still be growing.
+    await expect(async () => {
+      const top = await scroller.evaluate((el) => {
+        el.scrollTo(0, (el.scrollHeight - el.clientHeight) / 2)
+        return el.scrollTop
+      })
+      expect(top).toBeGreaterThan(1000)
+    }).toPass()
+    await page.clock.pauseAt(Date.now() + 1000)
+    await api.settled()
+    const scrollTop = await scroller.evaluate((el) => el.scrollTop)
+    const indexReads = () => reads(api, '/entities/index/full')
+    expect(indexReads()).toBe(1)
+
+    for (let connection = 2; connection <= 5; connection += 1) {
+      await api.closeSocket()
+      await page.clock.runFor(2000)
+      await expect.poll(api.connections).toBe(connection)
+    }
+    api.entity('late')
+    await page.clock.runFor(400)
+    await api.settled()
+    // At the first reopen; the later ones wait for the interval to end.
+    expect(indexReads()).toBe(2)
+    await expect(page.getByText('300 entities')).toBeVisible()
+    await page.clock.runFor(13_000)
+    await api.settled()
+
+    expect(indexReads()).toBe(3)
+    await expect(page.getByText('301 entities')).toBeVisible()
+    expect(await scroller.evaluate((el) => el.scrollTop)).toBe(scrollTop)
+  })
+
+  test('leaves nothing stale on screen or where the list is scrolled to', async ({ page }) => {
+    await page.clock.install()
+    const api = await installFakeDataApi(page)
+    for (let index = 0; index < 300; index += 1) api.entity(memberId(index))
+    await page.goto(VIEW_PATH)
+    const scroller = page.locator('.entity-virtual-scroll__scroller')
+    await expect(card(page, memberId(0))).toBeVisible()
+    // Beyond the first page, so a page reloaded from the top would not cover it.
+    await expect(async () => {
+      await scroller.evaluate((el) => el.scrollTo(0, (el.scrollHeight - el.clientHeight) / 2))
+      expect(await scroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(1000)
+    }).toPass()
+    await expect
+      .poll(async () => (await onScreenIds(page)).some((id) => id >= memberId(120)))
+      .toBe(true)
+    await page.clock.pauseAt(Date.now() + 1000)
+    await api.settled()
+    const onScreen = (await onScreenIds(page)).filter(Boolean)
+    const shown = onScreen.find((id) => id >= memberId(120))!
+    const lastShown = onScreen[onScreen.length - 1]!
+
+    await api.closeSocket()
+    api.touch(shown)
+    api.touch(lastShown)
+    api.touch(memberId(0))
+    await page.clock.runFor(2000)
+    await expect.poll(api.connections).toBe(2)
+    await page.clock.runFor(3400)
+    await api.settled()
+
+    // Nothing on screen waits for an entity the resync dropped, and none is older than it.
+    expect(await onScreenIds(page)).not.toContain('')
+    await expect(card(page, shown).locator('.meta-count')).toContainText('1 metadata')
+    await expect(card(page, lastShown).locator('.meta-count')).toContainText('1 metadata')
+    // Off screen at the resync, so it loads again once shown.
+    await expect(async () => {
+      await scroller.evaluate((el) => el.scrollTo(0, 0))
+      await page.clock.runFor(200)
+      await expect(card(page, memberId(0))).toBeVisible({ timeout: 100 })
+    }).toPass()
+    await api.settled()
+    await expect(card(page, memberId(0)).locator('.meta-count')).toContainText('1 metadata')
+  })
+
+  test('reloads every page of a screen that shows more than one', async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 5000 })
+    await page.clock.install()
+    const api = await installFakeDataApi(page)
+    for (let index = 0; index < 600; index += 1) api.entity(memberId(index))
+    await page.goto(VIEW_PATH)
+    await expect(card(page, memberId(0))).toBeVisible()
+    const more = page.locator('button:has(.mdi-magnify-plus-outline)')
+    while (await more.isEnabled()) await more.click()
+    await expect
+      .poll(async () => (await onScreenIds(page)).filter(Boolean).length)
+      .toBeGreaterThan(100)
+    await page.clock.pauseAt(Date.now() + 1000)
+    await api.settled()
+    const onScreen = (await onScreenIds(page)).filter(Boolean)
+    const last = onScreen[onScreen.length - 1]!
+
+    await api.closeSocket()
+    api.touch(last)
+    await page.clock.runFor(2000)
+    await expect.poll(api.connections).toBe(2)
+    await page.clock.runFor(3400)
+    await api.settled()
+
+    await expect(card(page, last).locator('.meta-count')).toContainText('1 metadata')
+  })
+
+  test('keeps an unsaved metadata draft and its open panel', async ({ page }) => {
+    await page.clock.install()
+    const api = await installFakeDataApi(page)
+    api.dataset('lung', 'Lung CT')
+    for (let index = 0; index < 5; index += 1) api.entity(memberId(index))
+    await page.goto(VIEW_PATH)
+    await card(page, 'lung').getByRole('button', { name: 'View details' }).click()
+    const detail = page.getByRole('dialog')
+    await detail.getByRole('tab', { name: /Metadata/ }).click()
+    await detail.locator('.v-expansion-panel-title').filter({ hasText: 'dataset' }).first().click()
+    const draft = detail.getByLabel('Metadata JSON')
+    await draft.fill('{"name": "UNSAVED EDIT"}')
+    await page.clock.pauseAt(Date.now() + 1000)
+    await api.settled()
+    const lungReads = () => reads(api, '/entities/lung')
+    const readsBefore = lungReads()
+
+    await api.closeSocket()
+    await page.clock.runFor(2000)
+    await expect.poll(api.connections).toBe(2)
+    await page.clock.runFor(3400)
+    await api.settled()
+
+    // Reloaded, but unchanged, so the editor keeps its state.
+    expect(lungReads()).toBeGreaterThan(readsBefore)
+    await expect(draft).toBeVisible()
+    await expect(draft).toHaveValue('{"name": "UNSAVED EDIT"}')
+  })
+
+  test('waits a random moment before it resyncs', async ({ page }) => {
+    await page.addInitScript(() => {
+      Math.random = () => 0.5
+    })
+    await page.clock.install()
+    const api = await installFakeDataApi(page)
+    for (let index = 0; index < 5; index += 1) api.entity(memberId(index))
+    await page.goto(VIEW_PATH)
+    await expect(card(page, memberId(0))).toBeVisible()
+    await page.clock.pauseAt(Date.now() + 1000)
+    await api.settled()
+    const indexReads = () => reads(api, '/entities/index/full')
+
+    await api.closeSocket()
+    await page.clock.runFor(2000)
+    await expect.poll(api.connections).toBe(2)
+    await page.clock.runFor(1000)
+    await api.settled()
+    expect(indexReads()).toBe(1)
+    await page.clock.runFor(1000)
+    await api.settled()
+
+    expect(indexReads()).toBe(2)
+  })
+
+  async function openFarEntity(page: Page, api: FakeDataApi) {
+    for (let index = 0; index < 300; index += 1) api.entity(memberId(index))
+    api.link(memberId(0), memberId(250), 'related')
+    await page.goto(VIEW_PATH)
+    const detail = await openLinksTab(page, memberId(0))
+    await detail.locator('.link-id', { hasText: memberId(250) }).click()
+    await expect(detail.locator('.toolbar-title__value')).toHaveText(memberId(250))
+    await page.clock.pauseAt(Date.now() + 1000)
+    await api.settled()
+    return detail
+  }
+
+  async function reopenSocket(page: Page, api: FakeDataApi) {
+    const opened = api.connections()
+    await api.closeSocket()
+    await page.clock.runFor(2000)
+    await expect.poll(api.connections).toBe(opened + 1)
+    await page.clock.runFor(3400)
+    await api.settled()
+  }
+
+  test('keeps the open entity off screen and shows what changed', async ({ page }) => {
+    await page.clock.install()
+    const api = await installFakeDataApi(page)
+    const detail = await openFarEntity(page, api)
+    const linksTab = detail.getByRole('tab', { name: /Links/ })
+    await linksTab.click()
+
+    api.touch(memberId(250))
+    await reopenSocket(page, api)
+
+    // Kept throughout: a dialog that lost its entity for a moment would be back on its first tab.
+    await expect(detail.locator('.toolbar-title__value')).toHaveText(memberId(250))
+    await expect(linksTab).toHaveAttribute('aria-selected', 'true')
+    await detail.getByRole('tab', { name: /Metadata/ }).click()
+    await expect(
+      detail.locator('.v-expansion-panel-title').filter({ hasText: 'note' }),
+    ).toBeVisible()
+  })
+
+  test('closes the open entity deleted meanwhile, as its delete event would', async ({ page }) => {
+    await page.clock.install()
+    const api = await installFakeDataApi(page)
+    await openFarEntity(page, api)
+
+    api.remove(memberId(250))
+    await reopenSocket(page, api)
+
+    await expect(page.locator('.entity-dialog')).toHaveCount(0)
+    await expect(page.getByText('299 entities')).toBeVisible()
+  })
+})
+
+test.describe('event stream', () => {
+  test('fetches updated entities only while they are on screen, also after jumps', async ({
+    page,
+  }) => {
+    const api = await installFakeDataApi(page)
+    for (let index = 0; index < 600; index += 1) api.entity(memberId(index))
+    await page.goto(VIEW_PATH)
+    const scroller = page.locator('.entity-virtual-scroll__scroller')
+    await expect(card(page, memberId(0))).toBeVisible()
+    // Jumps unmount rows without a last intersection callback.
+    for (const fraction of [1, 0.5, 1, 0.25, 0]) {
+      await scroller.evaluate(
+        (el, f) => el.scrollTo(0, (el.scrollHeight - el.clientHeight) * f),
+        fraction,
+      )
+      await expect
+        .poll(async () => {
+          const ids = await onScreenIds(page)
+          return ids.length > 0 && !ids.includes('')
+        })
+        .toBe(true)
+      await api.settled()
+    }
+    await expect(card(page, memberId(0))).toBeVisible()
+    const before = api.calls.length
+    const handled = await api.handled()
+
+    await api.sendEvent({
+      batch: [300, 400, 500, 599, 0].map((index) => ({
+        resource: 'data_entity' as const,
+        action: 'updated' as const,
+        data: { id: memberId(index) },
+      })),
+    })
+    await expect.poll(api.handled).toBe(handled + 1)
+    await api.settled()
+
+    expect(api.calls.slice(before).map((call) => call.path)).toEqual([`/entities/${memberId(0)}`])
+  })
+
+  test('handles the events of a batch that also holds an item it cannot read', async ({ page }) => {
+    const api = await installFakeDataApi(page)
+    for (let index = 0; index < 5; index += 1) api.entity(memberId(index))
+    await page.goto(VIEW_PATH)
+    await expect(page.getByText('5 entities')).toBeVisible()
+
+    api.entity('legit')
+    await api.sendEvent({
+      batch: [null as never, { resource: 'data_entity', action: 'created', data: { id: 'legit' } }],
+    })
+
+    await expect(page.getByText('6 entities')).toBeVisible()
   })
 })

@@ -402,6 +402,10 @@ function handleDetailDeleteRequest(id: string) {
   requestDeleteEntity(id, 'detail')
 }
 
+watch([selectedId, detailDialog], ([id, open]) => {
+  store.openEntityId = open ? id : null
+})
+
 // If detail dialog is closed manually, clear selection
 watch(
   () => detailDialog.value,
@@ -576,6 +580,7 @@ onBeforeUnmount(() => {
             @view="openEntity"
             @delete="requestDeleteEntity"
             @need-range="handleRangeRequest"
+            @visible-range="store.setVisibleRange($event.start, $event.end)"
             @toggle-select="onFlatToggleSelect"
           />
         </div>

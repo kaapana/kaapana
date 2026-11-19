@@ -42,6 +42,7 @@ export interface FakeOptions {
 interface Row {
   id: string
   dataset?: string
+  notes?: number
 }
 
 interface HeldRequests {
@@ -117,10 +118,12 @@ export async function installFakeDataApi(
     return {
       id: row.id,
       storage_coordinates: [],
-      metadata:
-        row.dataset === undefined
+      metadata: [
+        ...(row.dataset === undefined
           ? []
-          : [{ key: 'dataset', data: { name: row.dataset }, artifacts: [] }],
+          : [{ key: 'dataset', data: { name: row.dataset }, artifacts: [] }]),
+        ...(row.notes ? [{ key: 'note', data: { n: row.notes }, artifacts: [] }] : []),
+      ],
     }
   }
 
@@ -344,8 +347,13 @@ export async function installFakeDataApi(
   }
 
   let connect!: (socket: WebSocketRoute) => void
-  const socket = new Promise<WebSocketRoute>((resolve) => (connect = resolve))
-  await page.routeWebSocket(/\/data-api\/v1\/ws\/events$/, (ws) => connect(ws))
+  let socket = new Promise<WebSocketRoute>((resolve) => (connect = resolve))
+  let connections = 0
+  await page.routeWebSocket(/\/data-api\/v1\/ws\/events$/, (ws) => {
+    connections += 1
+    connect(ws)
+    socket = Promise.resolve(ws)
+  })
   const broadcast = (event: EventMessage) => {
     if (echo) void api.sendEvent(event)
   }
@@ -412,6 +420,11 @@ export async function installFakeDataApi(
       const index = links.findIndex((l) => l.source_id === source && l.target_id === target)
       return links.splice(index, 1)[0]!
     },
+    /** Changes an entity's metadata, without an event. */
+    touch(id: string) {
+      const row = find(id)!
+      row.notes = (row.notes ?? 0) + 1
+    },
     /** Deletes an entity and its links, like `DELETE /entities/{id}` (which sends no link events). */
     remove(id: string) {
       rows.splice(
@@ -463,6 +476,12 @@ export async function installFakeDataApi(
     async sendEvent(event: EventMessage | { batch: EventMessage[] }) {
       ;(await socket).send(JSON.stringify(event))
     },
+    /** Closes the view's event socket, as the data-api does when it may have missed events. */
+    async closeSocket() {
+      await (await socket).close()
+    },
+    /** Number of times the view has opened its event socket. */
+    connections: () => connections,
     linkEvent(action: 'created' | 'deleted', link: EntityLink): EventMessage {
       const { id, source_id, target_id, link_type } = link
       return { resource: 'link', action, data: { id, source_id, target_id, link_type } }

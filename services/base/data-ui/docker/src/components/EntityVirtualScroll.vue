@@ -27,6 +27,7 @@
           (e: 'view', id: string): void
           (e: 'delete', id: string): void
           (e: 'need-range', payload: { start: number; end: number }): void
+          (e: 'visible-range', payload: { start: number; end: number }): void
           (e: 'toggle-select', id: string): void
         }>()
 
@@ -94,7 +95,32 @@
           return row.cells.some((cell) => !cell.card)
         }
 
+        const visibleRows = new Set<number>()
+
+        function reportVisibleRows() {
+          if (visibleRows.size) {
+            const end = (Math.max(...visibleRows) + 1) * columns.value
+            emit('visible-range', {
+              start: Math.min(...visibleRows) * columns.value,
+              end: Math.min(end, props.length) - 1,
+            })
+          }
+        }
+
+        // A row the virtual scroll unmounts gets no last intersection callback.
+        function handleRowUnmounted(rowIndex: number) {
+          if (visibleRows.delete(rowIndex)) {
+            reportVisibleRows()
+          }
+        }
+
         function handleRowIntersect(rowIndex: number, isIntersecting: boolean) {
+          if (isIntersecting) {
+            visibleRows.add(rowIndex)
+          } else {
+            visibleRows.delete(rowIndex)
+          }
+          reportVisibleRows()
           if (!isIntersecting) {
             return
           }
@@ -390,10 +416,11 @@
             <template v-if="typeof rowIndex === 'number' && rowIndex < rowCount">
               <div
                 v-for="row in [getRowCells(rowIndex)]"
-                :key="`row-${rowIndex}`"
+                :key="`row-${row.start}`"
                 class="entity-row"
                 :style="rowGridTemplateStyle"
                 v-intersect="createRowObserver(rowIndex)"
+                @vue:unmounted="handleRowUnmounted(rowIndex)"
               >
                 <div v-for="cell in row.cells" :key="cell.id" class="entity-cell">
                   <EntityCard

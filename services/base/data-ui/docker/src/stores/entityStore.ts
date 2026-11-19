@@ -47,12 +47,17 @@ const pendingLinkIds = new Set<string>()
 let linkRefreshHandle: number | null = null
 let linkRefreshDeadline: number | null = null
 let reloadEveryLink = false
+let resyncHandle: number | null = null
+let lastResyncAt = -Infinity
 let treeRootsSeq = 0
 // Bumped by every query run and reset; answers carrying an older value are dropped.
 let querySeq = 0
 const QUERY_REFRESH_DEBOUNCE_MS = 400
 const TREE_REFRESH_MAX_WAIT_MS = 2000
 const QUERY_PERIODIC_SYNC_MS = 30000
+const RESYNC_MIN_INTERVAL_MS = 10000
+// Spreads the resyncs of clients the server closed at once.
+const RESYNC_JITTER_MS = 3000
 const CONTAINS_LINK_TYPE = 'contains'
 const DATASET_METADATA_KEY = 'dataset'
 
@@ -98,6 +103,8 @@ interface State {
   linkRevisions: Record<string, number>
   // Bumped when any entity's links may have changed; every view showing links reloads on it.
   linkEpoch: number
+  // The entity the detail dialog shows, if it is open.
+  openEntityId: string | null
 }
 
 // --- Dataset model filters -------------------------------------------------
@@ -243,6 +250,7 @@ export const useEntityStore = defineStore('entities', {
     selectedMembers: {},
     linkRevisions: {},
     linkEpoch: 0,
+    openEntityId: null,
   }),
   getters: {
     treeFilterNode(state): QueryNode | null {
@@ -386,8 +394,6 @@ export const useEntityStore = defineStore('entities', {
     async ensureEntitiesForRange(startIndex: number, endIndex: number) {
       const clampedStart = Math.max(0, startIndex)
       const clampedEnd = Math.max(clampedStart, endIndex)
-      this.visibleRangeStart = clampedStart
-      this.visibleRangeEnd = clampedEnd
 
       if (this.queryIdList) {
         await this.ensureQueryRange(clampedStart, clampedEnd)
@@ -509,7 +515,7 @@ export const useEntityStore = defineStore('entities', {
           limit: this.pageSize,
         })
         response.results.forEach((entity) => {
-          this.entities[entity.id] = entity
+          this.setEntity(entity)
           vanishedIds.delete(entity.id)
         })
         return true
@@ -528,8 +534,20 @@ export const useEntityStore = defineStore('entities', {
       }
     },
     updateEntityState(entity: DataEntity) {
-      this.entities[entity.id] = entity
+      this.setEntity(entity)
       this.insertId(entity.id)
+    },
+    // Keeps an unchanged entity's object, so a view holding it (an open editor) keeps its state.
+    setEntity(entity: DataEntity) {
+      const current = this.entities[entity.id]
+      if (!current || JSON.stringify(current) !== JSON.stringify(entity)) {
+        this.entities[entity.id] = entity
+      }
+    },
+    // What the list shows on screen, as the scroller reports it.
+    setVisibleRange(start: number, end: number) {
+      this.visibleRangeStart = start
+      this.visibleRangeEnd = end
     },
     insertId(id: string) {
       if (this.allIds.includes(id)) {
@@ -617,7 +635,7 @@ export const useEntityStore = defineStore('entities', {
           this.queryNextCursor = response.next_cursor ?? null
         }
         response.results.forEach((entity) => {
-          this.entities[entity.id] = entity
+          this.setEntity(entity)
           vanishedIds.delete(entity.id)
         })
         await this.ensureQueryRange(0, this.pageSize - 1)
@@ -689,7 +707,7 @@ export const useEntityStore = defineStore('entities', {
         const newIds = response.results.map((entity) => entity.id)
         this.queryIdList?.push(...newIds)
         response.results.forEach((entity) => {
-          this.entities[entity.id] = entity
+          this.setEntity(entity)
         })
         this.queryNextCursor = response.next_cursor ?? null
         this.queryTotalCount = response.total_count
@@ -714,7 +732,13 @@ export const useEntityStore = defineStore('entities', {
       if (eventStreamHandle) {
         return
       }
+      let opened = false
       const handleStatusChange = (connected: boolean) => {
+        // Events sent while the socket was closed are lost, so a reopened one resyncs.
+        if (connected && opened) {
+          this.scheduleResync()
+        }
+        opened ||= connected
         this.eventConnected = connected
       }
       eventStreamHandle = createEventStream((event) => {
@@ -768,6 +792,75 @@ export const useEntityStore = defineStore('entities', {
         this.scheduleTreeRefresh(sourceId ? [sourceId] : [])
         if (this.treeSelectedId) {
           this.scheduleQueryRefresh()
+        }
+      }
+    },
+    // At most one resync per interval, so a flapping socket cannot flood the backend; a reopen
+    // inside the interval resyncs when it ends.
+    scheduleResync() {
+      if (resyncHandle !== null) {
+        return
+      }
+      resyncHandle = window.setTimeout(
+        () => {
+          resyncHandle = null
+          lastResyncAt = Date.now()
+          this.resync()
+        },
+        Math.max(0, lastResyncAt + RESYNC_MIN_INTERVAL_MS - Date.now()) +
+          Math.random() * RESYNC_JITTER_MS,
+      )
+    },
+    // Reloads the tree, the links shown, the list and the entities on screen and in the open dialog.
+    // Other cached entities are dropped and load again when shown, so none stays stale.
+    resync() {
+      // Not debounced: the tree's labels are dropped below and load again with it.
+      void this.refreshTree([
+        ...new Set([
+          ...Object.keys(this.treeChildrenById),
+          ...Object.keys(this.datasetMemberCounts),
+        ]),
+      ])
+      this.scheduleLinkRefresh([], true)
+      const start = this.visibleRangeStart ?? 0
+      const end = this.visibleRangeEnd ?? this.pageSize - 1
+      const keep = new Set(this.displayIdList.slice(start, end + 1))
+      for (const id of Object.keys(this.entities)) {
+        if (!keep.has(id) && id !== this.openEntityId) {
+          delete this.entities[id]
+        }
+      }
+      if (this.openEntityId) {
+        void this.reloadOpenEntity(this.openEntityId)
+      }
+      const list = this.isFilterActive
+        ? this.runEffectiveQuery({ silent: true })
+        : this.loadIdIndex()
+      void list
+        .then(() => this.reloadRange(start, end))
+        .catch(() => {
+          // The loads set the error.
+        })
+    },
+    async reloadOpenEntity(id: string) {
+      try {
+        this.updateEntityState(await fetchEntity(id))
+      } catch (error) {
+        // Deleted while the socket was closed: as its delete event would have.
+        if (isAxiosError(error) && error.response?.status === 404) {
+          this.forgetEntity(id)
+        } else {
+          console.error('Failed to reload the open entity', error)
+        }
+      }
+    },
+    async reloadRange(start: number, end: number) {
+      for (let index = start; index <= end; index += this.pageSize) {
+        const cursor = index === 0 ? null : (this.displayIdList[index - 1] ?? null)
+        if (this.isFilterActive) {
+          await this.loadQueryPageAfterCursor(cursor)
+        } else {
+          await this.loadPageAfterCursor(cursor)
         }
       }
     },
@@ -1044,7 +1137,7 @@ export const useEntityStore = defineStore('entities', {
               cursor: cursor ?? undefined,
             })
             response.results.forEach((entity) => {
-              this.entities[entity.id] = entity
+              this.setEntity(entity)
               all.push(entity.id)
             })
             cursor = response.next_cursor ?? null

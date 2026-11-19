@@ -1,0 +1,13 @@
+fastapi==0.124.2
+uvicorn[standard]==0.38.0
+pydantic==2.8.2
+pydantic-settings==2.4.0
+python-multipart==0.0.31
+requests==2.33.0
+requests-toolbelt==1.0.0
+pydicom==3.0.2
+boto3==1.44.5
+botocore==1.44.5
+pytest==8.3.3
+httpx==0.27.2
+pytest-cov==7.1.0

@@ -4,7 +4,7 @@ The HTTP smoke test (``test_ensure_atomicity_live``) fires many concurrent ensur
 calls, but the find-then-create window is microseconds, so the first inserter
 usually commits before the others read — the race rarely fires and a green run is
 weak evidence. This test instead **interleaves two transactions by hand** through
-the exact code path the endpoint uses (``execute_entity_query`` for the "no match"
+the exact code path the endpoint uses (``find_one_matching`` for the "no match"
 read, then an insert), and asserts the property the endpoint's retry loop depends
 on: under SERIALIZABLE, Postgres SSI aborts the second committer with
 serialization_failure (SQLSTATE 40001), leaving exactly one row. A sibling
@@ -20,13 +20,15 @@ the migrations applied, e.g.::
 
 from __future__ import annotations
 
+import asyncio
 import os
 from uuid import uuid4
 
 import pytest
+from app.api.v1.endpoints import entities
 from app.models.domain import DataEntity
-from app.models.query import QueryRequest
-from app.services.entity_query import execute_entity_query
+from app.models.query import EnsureEntityRequest, QueryRequest
+from app.services.entity_query import execute_entity_query, find_one_matching
 from app.services.entity_repository import entity_to_orm
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -93,9 +95,9 @@ async def _interleave(isolation: str) -> tuple[bool, str | None, int]:
         for session in (s1, s2):
             await session.connection(execution_options={"isolation_level": isolation})
         # Both observe "no match" — under SERIALIZABLE this predicate-locks the read.
-        m1, _, _ = await execute_entity_query(s1, query)
-        m2, _, _ = await execute_entity_query(s2, query)
-        assert not m1 and not m2, "precondition: nothing matches yet"
+        m1 = await find_one_matching(s1, query.where)
+        m2 = await find_one_matching(s2, query.where)
+        assert m1 is None and m2 is None, "precondition: nothing matches yet"
 
         s1.add(entity_to_orm(_entity(name, project)))
         s2.add(entity_to_orm(_entity(name, project)))
@@ -137,3 +139,31 @@ async def test_read_committed_would_duplicate() -> None:
     committed, _sqlstate, rows = await _interleave("READ COMMITTED")
     assert committed is True
     assert rows == 2
+
+
+@pytest.mark.asyncio
+async def test_concurrent_ensures_create_exactly_one(monkeypatch) -> None:
+    """24 concurrent callers of the endpoint itself converge on one entity.
+
+    The interleaved pair above sets its own isolation level, so it cannot tell
+    whether the endpoint asks for SERIALIZABLE or retries the loser; this burst can.
+    """
+    engine = create_async_engine(DB_URL.replace("postgresql://", "postgresql+asyncpg://"))
+    session_factory = async_sessionmaker(bind=engine, expire_on_commit=False)
+    monkeypatch.setattr(entities, "AsyncSessionLocal", session_factory)
+    name, project = f"burst-{uuid4()}", str(uuid4())
+    try:
+        # Same project, other name: a lookup that ignored the filter would return it even on an empty database.
+        async with session_factory() as session:
+            session.add(entity_to_orm(_entity(f"decoy-{uuid4()}", project)))
+            await session.commit()
+        results = await asyncio.gather(
+            *(
+                entities.ensure_entity(EnsureEntityRequest(where=_where(name, project), entity=_entity(name, project)))
+                for _ in range(24)
+            )
+        )
+    finally:
+        await engine.dispose()
+    assert sum(result.created for result in results) == 1
+    assert len({result.entity.id for result in results}) == 1

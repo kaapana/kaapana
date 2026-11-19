@@ -38,6 +38,9 @@ spec:
           value: /data-api
         - name: PORT
           value: "8080"
+        # Workers pass change events to each other through Postgres LISTEN/NOTIFY, one extra database connection each.
+        # An event over about 8 KB reaches only the handling worker's clients, as do a worker's events while its relay
+        # is down; when the relay is back, that worker closes its own clients so they reload.
         - name: WORKERS
           value: "4"
         - name: DATABASE_URL

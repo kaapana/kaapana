@@ -110,6 +110,8 @@ async def test_deleting_a_hub_cascades_its_links_in_the_database_and_broadcasts_
             text("SELECT count(*) FROM entity_links WHERE source_id = :hub OR target_id = :hub"), {"hub": hub}
         )
 
-    assert [sql for sql in sent if "entity_links" in sql] == []
+    # One statement locks the links (it answers a count, not the links); the database deletes them.
+    [locks] = [sql for sql in sent if "entity_links" in sql]
+    assert locks.startswith("SELECT count(*)") and "FOR UPDATE" in locks
     assert left == 0
     assert events == [(EventResource.DATA_ENTITY, EventAction.DELETED, {"id": str(hub)})]

@@ -91,7 +91,7 @@ async def create_link(
     )
     db.add(orm)
     try:
-        await db.commit()
+        await db.flush()
     except IntegrityError as exc:
         await db.rollback()
         # The foreign keys, not a lookup beforehand, decide existence: an entity
@@ -105,8 +105,10 @@ async def create_link(
             ) from exc
         raise
 
+    # Read back before the commit: right after it, deleting either end may already have deleted the link.
     await db.refresh(orm)
     link = link_from_orm(orm)
+    await db.commit()
     await broadcast_link_event(EventAction.CREATED, link)
     return link
 

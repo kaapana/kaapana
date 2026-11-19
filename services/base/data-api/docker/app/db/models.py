@@ -50,9 +50,12 @@ class DataEntityORM(Base):
     alternative_identifiers: Mapped[list[str]] = mapped_column(
         ARRAY(Text), nullable=False, server_default=text("'{}'::text[]")
     )
+    # Insertion order: a coordinate's index addresses it in the remove endpoint. The ids grow with each insert, and
+    # the entity's lock keeps its writers from inserting at once.
     storage_coordinates: Mapped[list[StorageCoordinateORM]] = relationship(
         back_populates="entity",
         cascade="all, delete-orphan",
+        order_by="StorageCoordinateORM.id",
     )
     metadata_entries: Mapped[list[MetadataEntryORM]] = relationship(
         back_populates="entity",
@@ -151,9 +154,11 @@ class MetadataEntryORM(Base):
     data: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
 
     entity: Mapped[DataEntityORM] = relationship(back_populates="metadata_entries")
+    # Insertion order, so every answer lists them alike.
     artifacts: Mapped[list[ArtifactORM]] = relationship(
         back_populates="metadata_entry",
         cascade="all, delete-orphan",
+        order_by="ArtifactORM.id",
     )
 
 

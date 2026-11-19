@@ -5,7 +5,7 @@ import random
 from collections.abc import AsyncIterator
 from uuid import UUID
 
-from app.db.models import DataEntityORM
+from app.db.models import DataEntityORM, EntityLinkORM
 from app.db.session import AsyncSessionLocal, get_async_db
 from app.models.domain import DataEntity, StorageCoordinate
 from app.models.events import EventAction
@@ -21,7 +21,7 @@ from app.services.entity_repository import (
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select, tuple_
+from sqlalchemy import func, or_, select, tuple_
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -263,6 +263,7 @@ async def add_storage_coordinate(
     coord: StorageCoordinate,
     db: AsyncSession = Depends(get_async_db),
 ) -> DataEntity:
+    await lock_entity(db, entity_id)
     entity = await require_entity(db, entity_id)
     entity.storage_coordinates.append(storage_to_orm(coord))
     updated = await commit_and_return_entity(db, entity_id)
@@ -278,6 +279,7 @@ async def add_storage_coordinate(
 async def remove_storage_coordinate(
     entity_id: UUID, index: int, db: AsyncSession = Depends(get_async_db)
 ) -> DataEntity:
+    await lock_entity(db, entity_id)
     entity = await require_entity(db, entity_id)
     try:
         entity.storage_coordinates.pop(index)
@@ -293,6 +295,14 @@ async def delete_entity(entity_id: UUID, db: AsyncSession = Depends(get_async_db
     await lock_entity(db, entity_id)
     entity = await require_entity(db, entity_id)
     files = artifact_files(entity)
+    # The delete cascades to the entity's links; deletes that meet shared links in different orders deadlock.
+    # So every delete locks them here in one order, after the entity's row: a link to or from the entity
+    # added from then on waits for this delete, and none escapes the order.
+    await db.execute(select(DataEntityORM.id).where(DataEntityORM.id == entity_id).with_for_update())
+    links = select(EntityLinkORM.id).where(
+        or_(EntityLinkORM.source_id == entity_id, EntityLinkORM.target_id == entity_id)
+    )
+    await db.execute(select(func.count()).select_from(links.order_by(EntityLinkORM.id).with_for_update().subquery()))
     await db.delete(entity)
     await db.commit()
     delete_artifact_files(files)

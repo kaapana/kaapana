@@ -171,7 +171,9 @@ import-dicoms-from-data-upload
 This workflow expectes a zip file containing DICOM files as input.
 The zip file must first be uploaded via the :ref:`Data Upload<data_upload>`.
 
-The DAG will extract the zip file and send all DICOM files to the internal ctp server with selected project and the specified dataset name attached as :code:`--aetitle kp-<dataset-name> --call kp-<project-short-id>`.
+The DAG will extract the zip file and send all DICOM files to the internal ctp server.
+Before sending, it writes the selected project's external ID (or its short ID) into :code:`ClinicalTrialProtocolID (0012,0020)` and :code:`kp-<dataset-name>` into :code:`ClinicalTrialSponsorName (0012,0010)`.
+The series are assigned to the selected project and added to the dataset with the entered name.
 
 The ctp server will trigger DAGs :ref:`service-process-incoming-dcm<service_process_incoming_dcm>`.
 

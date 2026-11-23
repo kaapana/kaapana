@@ -49,6 +49,12 @@ def resolve_project(identifier: str) -> Dict:
 TARGET_PROJECT = resolve_project(TARGET_PROJECT_ID)
 # The value written into (0012,0020): the study shortcode if the project has one.
 PROTOCOL_ID = TARGET_PROJECT.get("external_id") or TARGET_PROJECT["short_id"]
+# Only the upload workflows have this form field, the dataset name the user entered.
+# Sent as kp-<name> in (0012,0010), it names the dataset the incoming DAG adds the
+# series to, in place of the study shortcode.
+DATASET_NAME = (
+    (WORKFLOW_CONFIG.get("workflow_form") or {}).get("aetitle") if IS_LOCAL_PACS else None
+)
 
 print(f"PACS_HOST: {PACS_HOST}")
 print(f"PACS_PORT: {PACS_PORT}")
@@ -56,6 +62,7 @@ print(f"CALLED_AE_TITLE_SCP: {CALLED_AE_TITLE_SCP}")
 print(f"CALLING_AE_TITLE_SCU: {CALLING_AE_TITLE_SCU}")
 print(f"LEVEL: {LEVEL}")
 print(f"TARGET_PROJECT: {TARGET_PROJECT.get('name')} -> (0012,0020)={PROTOCOL_ID}")
+print(f"DATASET_NAME: {DATASET_NAME}")
 
 dicom_sent_count = 0
 
@@ -97,7 +104,9 @@ def stamp_routing_tags(dicom_files: List[Path], cs_tags: str) -> None:
         dcm_file.add_new("0x00120020", "LO", PROTOCOL_ID)
         # The receiving Kaapana derives project and dataset from its own rules; stale
         # sponsor/protocol names from a previous hop must not leak into them.
-        dcm_file.add_new("0x00120010", "LO", "")
+        dcm_file.add_new(
+            "0x00120010", "LO", f"kp-{DATASET_NAME}" if DATASET_NAME else ""
+        )
         dcm_file.add_new("0x00120021", "LO", "")
         # Carry the Kaapana tags along in a private block:
         # (0029,0010) LO private creator, (0029,1001) CS tag list.

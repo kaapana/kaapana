@@ -75,7 +75,7 @@ add_to_dataset = LocalAddToDatasetOperator(
     input_operator=extract_metadata,
     # Group incoming series by the study shortcode the sender wrote into
     # ClinicalTrialProtocolID, even when it matched no project and the series
-    # was assigned to the admin project instead.
+    # was assigned to the admin project instead; an upload's dataset name wins.
     tags_to_add_from_file=["RequestedClinicalTrialProtocolID_keyword"],
 )
 

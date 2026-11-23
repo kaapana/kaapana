@@ -140,48 +140,6 @@ classification-training
 | **Input data:**  
 | A dataset with DICOM images and tags that represent the labels for classification. The tags should be added to the dataset in the Datasets view.
 
-.. _extensions_export_airflow_logs:
-
-export-airflow-logs
--------------------
-
-| **Workflow Overview**
-| Exports Airflow log files from previous workflow runs into a static HTML report in MinIO.
-| If the selected filters match :code:`export-airflow-logs` runs, those logs are included as well.
-| The filtering is intentionally simple and applied in this order:
-| 1) Select run folders by :code:`target_dag_id_filter` (**required**).
-| 2) Optionally narrow to one run via :code:`target_run_id_filter`.
-| 3) Optionally narrow to one operator via :code:`target_task_id_filter`.
-| 4) Optionally filter remaining files by logfile modification date/time:
-|    :code:`log_date_from_filter` / :code:`log_date_to_filter` (UTC).
-|    Date-only values are interpreted as midnight (00:00:00) UTC.
-| 5) Run text matching on the remaining files using:
-|    :code:`target_workflow_name_filter`, :code:`series_instance_uids_filter`,
-|    and :code:`workflow_config_filter`.
-|    All configured text terms must match (AND semantics).
-|    A fast sample search is done first; full logfile scans are only used if needed.
-| If no run matches, the workflow still succeeds and writes an HTML report with manifest and no run sections.
-
-| **Output**
-| Files are uploaded to MinIO under :code:`staticwebsiteresults` and can be viewed under "Workflows" --> "Workflow Results".
-| The Workflow Results browser loads folders on demand, so large result trees may require expanding folders or loading more entries per directory.
-| Each export run writes one timestamped HTML file containing all matched runs.
-| The HTML report contains collapsible sections (run -> operator -> logfile),
-| run numbering, per-run operator counts, error highlighting (run/operator),
-| and line-based log highlighting for common severities.
-| A collapsed **Export Manifest** section is embedded at the top of the HTML.
-| No separate :code:`export_manifest.json` file is written.
-
-| **Main Parameters**
-| :code:`target_dag_id_filter` (required): target DAG name/folder to inspect.
-| :code:`target_run_id_filter` (optional): exact target run ID filter.
-| :code:`target_task_id_filter` (optional): restrict to one task/operator.
-| :code:`target_workflow_name_filter` (optional): workflow ID term (Workflow List value).
-| :code:`series_instance_uids_filter` (optional): comma/newline separated UID terms.
-| :code:`workflow_config_filter` (optional): comma/newline separated additional terms.
-| :code:`log_date_from_filter`, :code:`log_date_to_filter` (optional):
-| UTC bounds based on logfile modification time.
-
 body-and-organ-analysis
 -----------------------
 | **Method:** "BOA: Body and Organ Analysis"

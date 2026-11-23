@@ -178,7 +178,6 @@ data:
       { "software_uuid": "uids-to-dataset"},
       { "software_uuid": "total-segmentator-v2-subtask"},
       { "software_uuid": "export-series-uids"},
-      { "software_uuid": "export-airflow-logs"},
       { "software_uuid": "print-dataset-series-uids"},
       { "software_uuid": "uids-to-dataset-missing-seg"}
     ]

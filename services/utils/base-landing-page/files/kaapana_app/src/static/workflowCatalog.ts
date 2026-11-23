@@ -266,11 +266,6 @@ export const WORKFLOW_CATALOG: Record<string, WorkflowMeta> = {
     category: "Import & Export",
     description: "Writes all series UIDs from the search index to a text file in object storage.",
   },
-  "export-airflow-logs": {
-    title: "Export Workflow Logs",
-    category: "Import & Export",
-    description: "Exports the task logs of a workflow run to object storage.",
-  },
 
   // --- Quality & Metadata -----------------------------------------------
   "validate-dicoms": {

@@ -242,7 +242,10 @@ class LocalDcm2JsonOperator(KaapanaPythonBaseOperator):
         Set ClinicalTrialProtocolID to the short_id of the project the sender addressed
         and keep the addressed value in RequestedClinicalTrialProtocolID_keyword, so the
         incoming DAG can name the dataset after it even if the series falls back to the
-        default project.
+        default project. A dataset name the sender set as kp-<name> in
+        ClinicalTrialSponsorName (the upload workflows do) takes its place: such data is
+        assigned to its project already, and the shortcode dataset only serves to find
+        data of projects that do not exist on this platform yet.
         """
         default_project_short_id = (
             default_project_short_id
@@ -257,7 +260,9 @@ class LocalDcm2JsonOperator(KaapanaPythonBaseOperator):
         if (
             dataset := metadata.get("00120010 ClinicalTrialSponsorName_keyword")
         ) and dataset.startswith("kp-"):
-            sanitized_dataset = dataset[3:]  # Remove "kp-" prefix
+            named_dataset = sanitized_dataset = dataset[3:]  # Remove "kp-" prefix
+        else:
+            named_dataset = ""
 
         requested_project = metadata.get("00120020 ClinicalTrialProtocolID_keyword")
         if isinstance(requested_project, list):
@@ -277,7 +282,7 @@ class LocalDcm2JsonOperator(KaapanaPythonBaseOperator):
                 )
 
         metadata["RequestedClinicalTrialProtocolID_keyword"] = (
-            requested_project or sanitized_dataset
+            named_dataset or requested_project or sanitized_dataset
         )
         metadata["00120010 ClinicalTrialSponsorName_keyword"] = sanitized_dataset
         metadata["00120020 ClinicalTrialProtocolID_keyword"] = sanitized_project_id

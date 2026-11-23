@@ -88,6 +88,29 @@ def op(request):
         return op
 
 
+@pytest.mark.parametrize(
+    "sponsor, protocol, dataset, project",
+    [
+        # Data from a PACS is grouped by the study shortcode it addresses.
+        (None, "STUDY1", "STUDY1", "abc123"),
+        (None, "UNKNOWN", "UNKNOWN", "admin"),
+        # An upload's dataset name replaces the shortcode; the project stays.
+        ("kp-mydata", "STUDY1", "mydata", "abc123"),
+        ("kp-mydata", None, "mydata", "admin"),
+    ],
+)
+def test_upload_dataset_name_replaces_shortcode(op, sponsor, protocol, dataset, project):
+    op._projects = [{"short_id": "abc123", "external_id": "STUDY1", "name": "study"}]
+    metadata = {}
+    if sponsor:
+        metadata["00120010 ClinicalTrialSponsorName_keyword"] = sponsor
+    if protocol:
+        metadata["00120020 ClinicalTrialProtocolID_keyword"] = protocol
+    result = op._sanitize_project_and_dataset(metadata)
+    assert result["RequestedClinicalTrialProtocolID_keyword"] == dataset
+    assert result["00120020 ClinicalTrialProtocolID_keyword"] == project
+
+
 def read_ct():
     ct_path = RUN_DIR / BATCH_NAME / "ct" / OPERATOR_OUT_DIR / "ct.json"
     with open(ct_path, "r") as fp:

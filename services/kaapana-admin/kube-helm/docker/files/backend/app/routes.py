@@ -13,7 +13,13 @@ from fastapi.templating import Jinja2Templates
 from kaapanapy.logger import get_logger
 
 from . import file_handler, helm_helper, schemas, utils, validation
-from .auth_utils import is_admin_request
+from .auth_utils import (
+    has_access_token,
+    is_admin_request,
+    may_complete_app,
+    may_see_app,
+    public_values,
+)
 from .config import settings
 
 # TODO: add endpoint for /helm-delete-file
@@ -70,15 +76,21 @@ async def _fetch_project_whitelist(project_id: str) -> Optional[list[str]]:
 def _reject_admin_only_fields(payload: dict, fields) -> None:
     present = [field for field in fields if field in payload]
     if present:
-        raise HTTPException(status_code=403, detail=f"Only admins can set {', '.join(present)}.")
+        raise HTTPException(
+            status_code=403, detail=f"Only admins can set {', '.join(present)}."
+        )
 
 
 def _reject_undeclared_extension_params(payload: dict) -> None:
     # Each extension parameter becomes a global helm value, so other keys could change any platform setting.
     extension_params = payload.get("extension_params", {})
     if not isinstance(extension_params, dict):
-        raise HTTPException(status_code=400, detail="extension_params must be an object.")
-    values = helm_helper.helm_show_values(name=payload["name"], version=payload["version"])
+        raise HTTPException(
+            status_code=400, detail="extension_params must be an object."
+        )
+    values = helm_helper.helm_show_values(
+        name=payload["name"], version=payload["version"]
+    )
     declared = (values or {}).get("extension_params") or {}
     undeclared = sorted(key for key in extension_params if key not in declared)
     if undeclared:
@@ -286,7 +298,9 @@ async def helm_delete_chart(request: Request):
         if "release_version" in payload:
             release_version = payload["release_version"]
         if "helm_command_addons" in payload:
-            helm_command_addons = validation.check_delete_addons(payload["helm_command_addons"])
+            helm_command_addons = validation.check_delete_addons(
+                payload["helm_command_addons"]
+            )
         if "helm_namespace" in payload:
             helm_namespace = payload["helm_namespace"]
         if ("multiinstallable" in payload) and payload["multiinstallable"].lower() in [
@@ -315,7 +329,9 @@ async def helm_delete_chart(request: Request):
                     detail="Could not verify application whitelist. Please try again later.",
                 )
             release = payload["release_name"]
-            is_whitelisted = any(release == e or release.startswith(e + "-") for e in whitelist)
+            is_whitelisted = any(
+                release == e or release.startswith(e + "-") for e in whitelist
+            )
             if whitelist and not is_whitelisted:
                 raise HTTPException(
                     status_code=403,
@@ -385,7 +401,9 @@ async def helm_install_chart(request: Request):
         if ("blocking" in payload) and (str(payload["blocking"]).lower() == "true"):
             blocking = True
         # The keywords control the whitelist check and the release labels, so only the chart may set them.
-        chart = helm_helper.helm_show_chart(name=payload["name"], version=payload["version"], platforms=platforms)
+        chart = helm_helper.helm_show_chart(
+            name=payload["name"], version=payload["version"], platforms=platforms
+        )
         keywords = chart.get("keywords", [])
         payload["keywords"] = keywords
         if project_member_request and "kaapanamultiinstallable" not in keywords:
@@ -407,7 +425,9 @@ async def helm_install_chart(request: Request):
                 project_id = project_form.get("id")
                 if project_member_request:
                     if not project_id:
-                        raise HTTPException(status_code=400, detail="Invalid Project header")
+                        raise HTTPException(
+                            status_code=400, detail="Invalid Project header"
+                        )
                     app_name = payload["name"]
                     project_whitelist = await _fetch_project_whitelist(project_id)
                     if project_whitelist is None:
@@ -514,7 +534,24 @@ async def complete_active_application(request: Request):
                 "Payload does not have mandatory key: 'release_name'", status_code=400
             )
         if not validation.is_release_name(release_name):
-            return Response("Payload contains an invalid 'release_name'", status_code=400)
+            return Response(
+                "Payload contains an invalid 'release_name'", status_code=400
+            )
+        if has_access_token(request) and not is_admin_request(request):
+            workflow_apps = [
+                app
+                for app in utils.get_active_apps_from_ingresses(
+                    [{"kaapana.ai/type": "triggered"}]
+                )
+                if app["release_name"] == release_name
+            ]
+            if not workflow_apps or not all(
+                may_complete_app(request, app) for app in workflow_apps
+            ):
+                return Response(
+                    f"Not allowed to complete active application: {release_name}",
+                    status_code=403,
+                )
         # check if the deployed release contains label: kaapanaint
         # helm reads the filter as an unanchored regular expression, which also matches longer release names.
         releases = utils.helm_ls(
@@ -549,10 +586,15 @@ async def complete_active_application(request: Request):
 
 
 @router.get("/active-applications", response_model=List[schemas.ActiveApplication])
-async def get_active_applications() -> List[schemas.ActiveApplication]:
+async def get_active_applications(
+    request: Request,
+) -> List[schemas.ActiveApplication]:
     """
     Returns a list of all active applications (i.e. applications that have an ingress) that match the annotation filter:
         `'kaapana.ai/type' == 'application'` OR `'kaapana.ai/type' == 'triggered'`
+    Admins and in-cluster callers without a token get every app; other users only
+    the apps of the projects in their token's `projects` claim.
+    `values` holds only the app's `extension_params`.
     """
     try:
         ingress_annotation_filters = [
@@ -560,7 +602,11 @@ async def get_active_applications() -> List[schemas.ActiveApplication]:
             {"kaapana.ai/type": "triggered"},
         ]
         # get all ingress objects
-        active_apps = utils.get_active_apps_from_ingresses(ingress_annotation_filters)
+        active_apps = [
+            app
+            for app in utils.get_active_apps_from_ingresses(ingress_annotation_filters)
+            if may_see_app(request, app["project"])
+        ]
         logger.info(
             f"Found {active_apps=} ingresses with filter {ingress_annotation_filters}"
         )
@@ -591,7 +637,8 @@ async def get_active_applications() -> List[schemas.ActiveApplication]:
             ]
 
             try:
-                values = helm_helper.helm_get_values(release_name)
+                # every release carries the platform's global values, secrets included
+                values = public_values(helm_helper.helm_get_values(release_name))
                 if values:
                     active_app["values"] = values
             except Exception as values_error:

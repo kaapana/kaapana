@@ -51,14 +51,13 @@ router.beforeEach((to, from, next) => {
   Promise.all([store.dispatch(CHECK_AUTH)]).then(() => {
     next()
   }).catch((err: any) => {
-    // None of the option works! :/
-    //next()
-    //location.reload()
-    //window.location.replace('https://vm-129-41.cloud.dkfz-heidelberg.de/#' + to.fullPath)
-    // location.href = '/#' + to.fullPath
-    // href also reloads, might be that reload is enough to refresh token then the next url will be successfully entered,
-    // otherwise the user is redirected to the login page
-    // location.reload() // works but the user is not redirected to the correct site
+    // A lost session (userinfo answers 401) would leave this navigation pending and the menu
+    // empty. A full load of the target lets oauth2-proxy show the login and return to that page.
+    // Not on the first navigation, which follows a full load already, and not for other errors,
+    // so a backend that is down cannot make the page reload in a loop.
+    if (err?.response?.status === 401 && from.matched.length > 0) {
+      window.location.assign(router.resolve(to.fullPath).href)
+    }
   });
 })
 

@@ -40,7 +40,7 @@ const actions = {
         console.log(err)
         context.commit(SET_ERROR, err)
         context.commit(PURGE_AUTH)
-        reject('logging out')
+        reject(err)
       })
     })
   },

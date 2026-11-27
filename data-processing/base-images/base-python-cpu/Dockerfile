@@ -85,6 +85,6 @@ RUN python3 -m pip install -c /constraints.txt dist/kaapanapy-0.0.1.tar.gz
 
 # Install data_api pip package
 COPY files/data_api /app/data_api
-RUN python3 -m pip install -c /constraints.txt /app/data_api
+RUN python3 -m pip install -c /constraints.txt "/app/data_api[auth]"
 
 WORKDIR /kaapana/app

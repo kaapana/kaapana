@@ -113,9 +113,12 @@ data_api_tests:
   extends: .pytest_template
   script:
     # pytest-cov is not in the package's [test] extra: the coverage report is a CI concern.
-    - pip install -e "$KAAPANA_DIR/data-processing/base-images/base-python-cpu/files/data_api[test]" pytest-cov
-    - pytest $KAAPANA_DIR/data-processing/base-images/base-python-cpu/files/data_api/data_api --junitxml=data_api_report.xml
-        --cov=data-processing/base-images/base-python-cpu/files/data_api/data_api --cov-report=term --cov-report=xml:coverage.xml
+    - pip install -e "$KAAPANA_DIR/data-processing/base-images/base-python-cpu/files/data_api[test,auth]" pytest-cov
+    - pytest $KAAPANA_DIR/data-processing/base-images/base-python-cpu/files/data_api/data_api
+        $KAAPANA_DIR/data-processing/base-images/base-python-cpu/files/data_api/data_api_auth --junitxml=data_api_report.xml
+        --cov=data-processing/base-images/base-python-cpu/files/data_api/data_api
+        --cov=data-processing/base-images/base-python-cpu/files/data_api/data_api_auth
+        --cov-report=term --cov-report=xml:coverage.xml
   artifacts:
     reports:
       junit:

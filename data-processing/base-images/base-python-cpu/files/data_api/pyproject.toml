@@ -17,6 +17,10 @@ test = [
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
 ]
+# RS256 verification in data_api_auth.verify needs PyJWT's cryptography backend.
+auth = [
+    "pyjwt[crypto]>=2.8",
+]
 
 [tool.setuptools.packages.find]
 include = ["data_api*"]

@@ -71,6 +71,30 @@ data:
         "description": "User can view active applications in a project",
         "claim_key": "kaapana.ai/active_apps",
         "claim_value": "view"
+      },
+      {
+        "name": "metadata_read",
+        "description": "User can read data-api entities, metadata, links and artifacts in this project",
+        "claim_key": "kaapana.ai/metadata",
+        "claim_value": "read"
+      },
+      {
+        "name": "metadata_write",
+        "description": "User can create, change and delete data-api entities, metadata, links and artifacts in this project",
+        "claim_key": "kaapana.ai/metadata",
+        "claim_value": "write"
+      },
+      {
+        "name": "data_read",
+        "description": "User can download the stored files of this project's data-api entities",
+        "claim_key": "kaapana.ai/data",
+        "claim_value": "read"
+      },
+      {
+        "name": "data_write",
+        "description": "User can upload files to this project's data-api entities",
+        "claim_key": "kaapana.ai/data",
+        "claim_value": "write"
       }
     ]
   initial_roles.json: | # This is the initial roles that will be created
@@ -82,6 +106,10 @@ data:
       {
         "name": "principal-investigator",
         "description": "This role grants access to all data and grants permissions to change the role of users in this project."
+      },
+      {
+        "name": "viewer",
+        "description": "This role grants read-only access to the data in the project"
       }
     ]
   initial_projects.json: | # This is the initial admin project that will be created
@@ -105,7 +133,11 @@ data:
           "opensearch_access",
           "minio_access",
           "kaapana_backend",
-          "open_applications"
+          "open_applications",
+          "metadata_read",
+          "metadata_write",
+          "data_read",
+          "data_write"
         ]
       },
       {
@@ -119,7 +151,18 @@ data:
           "view_applications",
           "launch_application",
           "delete_active_apps",
-          "view_active_apps"
+          "view_active_apps",
+          "metadata_read",
+          "metadata_write",
+          "data_read",
+          "data_write"
+        ]
+      },
+      {
+        "role": "viewer",
+        "rights": [
+          "metadata_read",
+          "data_read"
         ]
       }
     ]

@@ -60,9 +60,32 @@ async with DataClient() as data:
 Sync callers (Airflow PythonOperator tasks, CLIs) wrap the async entry point with
 `asyncio.run(...)`.
 
+## `data_api_auth` — token verification and project scope for the services
+
+A separate top-level package in the same distribution, used by data-api and
+storage-api to authenticate and authorize requests; it never imports `data_api`.
+`data_api_auth` maps verified Keycloak claims to a `Caller` and decides project
+scope (`Project` header, AII rights `kaapana.ai/metadata` and
+`kaapana.ai/data`); `data_api_auth.verify` checks the token itself and needs
+the `auth` extra (`pip install "data-api[auth]"`).
+
+```python
+from data_api_auth import Right, caller_from_claims, extract_token, parse_project_header, require
+from data_api_auth.verify import TokenVerifier
+
+verifier = TokenVerifier.from_openid_configuration(
+    "https://<host>/auth/realms/kaapana/.well-known/openid-configuration",
+    audience="kaapana",
+    ca_file="/etc/certs/kaapana.pem",
+)
+token = extract_token(headers.get("Authorization"), headers.get("x-forwarded-access-token"))
+caller = caller_from_claims(verifier.verify(token))  # InvalidToken / ValueError -> 401
+require(caller, Right.METADATA_WRITE, project_id, parse_project_header(headers.get("Project")))  # Forbidden -> 403
+```
+
 ## Tests
 
 ```bash
-pip install -e ".[test]"
-pytest data_api
+pip install -e ".[test,auth]"
+pytest data_api data_api_auth
 ```

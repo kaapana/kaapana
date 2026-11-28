@@ -15,7 +15,7 @@ from app.api.v1 import download
 from app.main import app
 from app.models import DownloadRequest
 from app.services.backends.base import StorageError
-from conftest import ENTITY, PROJECT, ScriptedBackend
+from conftest import ENTITY, MINIO, PROJECT, ScriptedBackend
 from fastapi.testclient import TestClient
 
 pytestmark = pytest.mark.usefixtures("stores", "data_api", "locations")
@@ -101,6 +101,70 @@ def test_download_takes_a_name_from_the_newest_location_that_has_it(s3, location
         assert archive.namelist() == list(expected)
         assert {name: archive.read(name) for name in archive.namelist()} == expected
     assert set(s3.closed) == {"p/e/x", "p/e/y", "q/e/x"}  # the skipped duplicate's GET is released too
+
+
+def _ranked(install_stores, **precedences) -> list:
+    """S3 stores of these ids and download precedences on the one fake S3; returns the ids of the stores whose
+    ``fetch`` is called, in call order."""
+    ranked = [{**MINIO, "id": store_id, "download_precedence": rank} for store_id, rank in precedences.items()]
+    stores = install_stores({"default_upload_store": "minio", "stores": [MINIO, *ranked]})
+    fetched: list = []
+    for store_id in precedences:
+        backend = stores.backends[store_id]
+
+        def fetch(locator, store_id=store_id, fetch=backend.fetch):
+            fetched.append(store_id)
+            return fetch(locator)
+
+        backend.fetch = fetch
+    return fetched
+
+
+def _members(resp) -> dict:
+    with tarfile.open(fileobj=io.BytesIO(resp.content), mode="r") as tar:
+        return {name: tar.extractfile(name).read() for name in tar.getnames()}
+
+
+_IN_A_AND_B = {"a/1/x": b"a", "a/1/w": b"a", "b/1/x": b"b", "b/1/y": b"b"}
+
+
+@pytest.mark.parametrize("newer", ["a", "b"])
+def test_download_reads_only_the_stores_of_the_highest_precedence(s3, install_stores, locations, newer) -> None:
+    fetched = _ranked(install_stores, a=10, b=0)
+    s3.objects = _IN_A_AND_B
+    for store in ("a", "b") if newer == "b" else ("b", "a"):
+        _located(locations, store=store, key=f"{store}/1/", is_prefix=True)
+
+    resp = TestClient(app).post("/v1/download", json=_BODY)
+
+    assert _members(resp) == {f"{ENTITY}/x": b"a", f"{ENTITY}/w": b"a"}
+    assert fetched == ["a"]
+
+
+def test_download_merges_stores_of_equal_precedence_newest_location_first(s3, install_stores, locations) -> None:
+    fetched = _ranked(install_stores, a=5, b=5)
+    s3.objects = _IN_A_AND_B
+    _located(locations, store="a", key="a/1/", is_prefix=True)
+    _located(locations, store="b", key="b/1/", is_prefix=True)
+
+    resp = TestClient(app).post("/v1/download", json=_BODY)
+
+    assert _members(resp) == {f"{ENTITY}/x": b"b", f"{ENTITY}/y": b"b", f"{ENTITY}/w": b"a"}
+    assert fetched == ["b", "a"]
+
+
+def test_download_takes_the_top_stores_of_each_entity_on_its_own(s3, install_stores, data_api, locations) -> None:
+    fetched = _ranked(install_stores, a=10, b=0)
+    other = data_api.add()
+    s3.objects = {"a/1/x": b"a", "b/1/x": b"b", "b/2/y": b"b"}
+    _located(locations, store="a", key="a/1/", is_prefix=True)
+    _located(locations, store="b", key="b/1/", is_prefix=True)
+    _located(locations, other, store="b", key="b/2/", is_prefix=True)
+
+    resp = TestClient(app).post("/v1/download", json={"entity_ids": [ENTITY, other]})
+
+    assert _members(resp) == {f"{ENTITY}/x": b"a", f"{other}/y": b"b"}
+    assert fetched == ["a", "b"]
 
 
 def test_download_releases_the_database_session_before_streaming(stores, locations) -> None:

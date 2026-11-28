@@ -136,6 +136,15 @@ def test_pacs_store_takes_uploads_only_when_its_entry_says_so(entry, accepts) ->
     assert registry.stores[1].accepts_uploads is accepts
 
 
+@pytest.mark.parametrize("entry, precedence", [({}, 0), ({"download_precedence": 10}, 10)])
+@pytest.mark.parametrize("index", [0, 1], ids=["s3", "pacs"])
+def test_store_download_precedence_is_0_unless_its_entry_gives_one(entry, precedence, index) -> None:
+    stores = [{**MINIO, **entry}, {**DCM4CHEE, **entry}]
+    store = StoreRegistry.model_validate({**REGISTRY, "stores": stores}).stores[index]
+
+    assert store.download_precedence == precedence
+
+
 @pytest.mark.parametrize(
     "projects, project, served",
     [

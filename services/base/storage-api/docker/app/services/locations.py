@@ -13,8 +13,8 @@ from app.db.models import LocationORM
 
 async def add_location(session: AsyncSession, entity_id: UUID, store_id: str, locator: Dict[str, Any]) -> None:
     """Record a location of the entity's bytes; recording one that is already there makes it the newest again."""
-    # A download takes a name from the newest location: a prefix written again after another one (the entity
-    # moved to another project and back) must win over that other one.
+    # Of an entity's top stores, a download takes a name from the newest location: a prefix written again after
+    # another one (the entity moved to another project and back) must win over that other one.
     await session.execute(
         insert(LocationORM)
         .values(entity_id=entity_id, store_id=store_id, locator=locator)

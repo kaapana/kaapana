@@ -16,11 +16,13 @@ mounted from a Secret as it holds the stores' credentials::
         layout: "{project_id}/{entity_id}/{path}"   # without a layout the store is read-only
         immutability: optional                   # optional | always | never
         projects: "*"                            # or a list of project ids; governs uploads only
+        download_precedence: 10                  # default 0; of an entity's stores, only the highest serve a download
       - id: dcm4chee
         type: pacs
         dicomweb_url: http://dcm4chee-service.services.svc:8080/dcm4chee-arc/aets/KAAPANA/rs
         uploads: true                            # false (default): read-only; an upload is one DICOM series
         projects: "*"                            # as for an S3 store
+        download_precedence: 0                   # as for an S3 store
 
 A layout renders the object key of an uploaded file from ``entity_id``, ``project_id``, ``project_short_id``,
 ``metadata.<key>.<field>`` and, as its last component, the file's relative ``path``. Every layout contains
@@ -77,10 +79,12 @@ def render_prefix(layout: str, values: Mapping[str, str]) -> str:
     return _VARIABLE.sub(lambda match: values[match.group(1)], layout.removesuffix("{path}"))
 
 
-class _UploadTarget(BaseModel):
-    """The projects whose entities' uploads a store takes."""
+class _BaseStore(BaseModel):
+    """What both store types have: the projects whose entities' uploads the store takes, and its rank among the
+    stores of an entity on download."""
 
     projects: Union[Literal["*"], List[UUID]] = "*"
+    download_precedence: int = 0
 
     def serves(self, project: Optional[str]) -> bool:
         if self.projects == "*":
@@ -91,7 +95,7 @@ class _UploadTarget(BaseModel):
             return False
 
 
-class S3Store(_UploadTarget):
+class S3Store(_BaseStore):
     # Without it, str() of a validation error quotes the input, credentials included; exc.errors() still holds
     # the input, so only the message may be logged or answered.
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
@@ -122,7 +126,7 @@ class S3Store(_UploadTarget):
         return self.layout is not None
 
 
-class PacsStore(_UploadTarget):
+class PacsStore(_BaseStore):
     model_config = ConfigDict(extra="forbid")
     # What an S3 store sets in fields is fixed here: one upload is one series, which the PACS files by its UIDs,
     # and the PACS itself decides whether a stored instance is replaced.

@@ -102,10 +102,14 @@ class _ClosingStreamingResponse(StreamingResponse):
 def _iter_files(
     plan: List[Tuple[UUID, List[Tuple[StorageBackend, BaseModel]]]],
 ) -> Iterator[Tuple[str, int, Iterator[bytes]]]:
-    """The members of each entity's locations, newest location first; a name already taken is skipped."""
+    """The members of each entity's locations in its top stores (see ``download``), newest location first; a name
+    already taken is skipped."""
     for entity_id, locations in plan:
+        top = max((backend.config.download_precedence for backend, _ in locations), default=0)
         names = set()
         for backend, locator in locations:
+            if backend.config.download_precedence < top:
+                continue
             for relpath, size, chunks in backend.fetch(locator):
                 name = _check_member_name(f"{entity_id}/{relpath}")
                 if name in names:
@@ -124,7 +128,11 @@ async def download(
     session: AsyncSession = Depends(get_async_db, scope="function"),
     stores: Stores = Depends(get_stores),
 ) -> StreamingResponse:
-    """Stream the bytes at every location of the entities as one archive of ``<entity_id>/<relpath>`` members."""
+    """Stream the bytes of the entities as one archive of ``<entity_id>/<relpath>`` members.
+
+    Of an entity's locations only those in its stores of the highest ``download_precedence`` are read: a file that
+    only a lower store holds is left out, and a failing top store fails the download.
+    """
     entity_ids = list(dict.fromkeys(request.entity_ids))
     # StreamingResponse sends 200 before pulling the body, so only failures raised here can set the status:
     # resolve every entity and its locations up front and pull the first member before answering.

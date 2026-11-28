@@ -383,7 +383,9 @@ access_information_interface_tests:
   extends: .pytest_template
   script:
     - pip install -r $KAAPANA_DIR/services/data-separation/access-information-interface/docker/backend/files/tests/requirements.txt
-    - pytest $KAAPANA_DIR/services/data-separation/access-information-interface/docker/backend/files/tests/test_keycloak_helper.py --junitxml=aii_report.xml
+    - pytest $KAAPANA_DIR/services/data-separation/access-information-interface/docker/backend/files/tests/test_keycloak_helper.py
+        $KAAPANA_DIR/services/data-separation/access-information-interface/docker/backend/files/tests/test_aii_user_rights.py
+        --junitxml=aii_report.xml
         --cov=services/data-separation/access-information-interface/docker/backend/files/app
         --cov-report=term --cov-report=xml:coverage.xml
   artifacts:

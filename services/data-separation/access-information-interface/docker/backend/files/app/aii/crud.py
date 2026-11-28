@@ -1,4 +1,4 @@
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import Projects, Rights, Roles, RolesRights, UsersProjectsRoles
@@ -31,7 +31,9 @@ async def get_user_rights(session: AsyncSession, keycloak_id: str):
         )
         .join(RolesRights, Rights.id == RolesRights.right_id)
         .join(UsersProjectsRoles, RolesRights.role_id == UsersProjectsRoles.role_id)
+        .join(Projects, UsersProjectsRoles.project_id == Projects.id)
         .filter(UsersProjectsRoles.keycloak_id == keycloak_id)
+        .filter(or_(~Projects.is_archived, Rights.claim_value != "write"))
     )
 
     return result.all()

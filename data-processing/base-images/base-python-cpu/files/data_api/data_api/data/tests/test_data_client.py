@@ -71,6 +71,40 @@ async def test_resolve_dataset_members_builds_descendant_query():
     }
 
 
+async def test_query_sends_metadata_keys_only_when_given():
+    bodies = []
+
+    def handler(request):
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={"results": [], "next_cursor": None, "total_count": 0})
+
+    async with _client(handler) as client:
+        await client.query({"type": "filter", "field": "id", "op": "in", "value": ["e1"]})
+        await client.query(None, metadata_keys=["permissions", "dicom-series"])
+        await client.query(None, metadata_keys=[])
+
+    assert [body.get("metadata_keys", "absent") for body in bodies] == ["absent", ["permissions", "dicom-series"], []]
+
+
+async def test_get_entity_sends_metadata_keys_only_when_given():
+    urls = []
+
+    def handler(request):
+        urls.append(request.url)
+        return httpx.Response(200, json={"id": "e1", "metadata": []})
+
+    async with _client(handler) as client:
+        await client.get_entity("e1")
+        await client.get_entity("e1", metadata_keys=["permissions", "dicom-series"])
+        await client.get_entity("e1", metadata_keys=[])
+
+    assert {url.path for url in urls} == {"/v1/entities/e1"}
+    assert urls[0].query == b""
+    assert urls[1].params.get_list("metadata_keys") == ["permissions", "dicom-series"]
+    # httpx would drop an empty list; the server matches no metadata entry to "".
+    assert urls[2].params.get_list("metadata_keys") == [""]
+
+
 def test_get_storage_coordinates_reads_field():
     assert DataClient.get_storage_coordinates({"storage_coordinates": [{"type": "s3"}]}) == [{"type": "s3"}]
     assert DataClient.get_storage_coordinates({}) == []

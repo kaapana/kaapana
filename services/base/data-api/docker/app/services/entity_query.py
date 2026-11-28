@@ -68,7 +68,7 @@ async def execute_entity_query(
     total_count = await _count_entities(session, predicate)
 
     limit = request.limit or 100
-    stmt = entity_repository._entity_select()
+    stmt = entity_repository._entity_select(request.metadata_keys)
     if predicate is not None:
         stmt = stmt.where(predicate)
 

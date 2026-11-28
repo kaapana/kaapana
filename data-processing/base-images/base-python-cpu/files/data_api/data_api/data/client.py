@@ -66,11 +66,17 @@ class DataClient:
         where: Optional[dict] = None,
         cursor: Optional[str] = None,
         limit: int = 100,
+        metadata_keys: Optional[List[str]] = None,
     ) -> dict:
-        """Run a paged query, returning the raw QueryResponse dict."""
+        """Run a paged query, returning the raw QueryResponse dict.
+
+        ``metadata_keys`` limits each result's metadata to the entries with those keys (``[]``: none).
+        """
         payload: Dict[str, Any] = {"where": where, "limit": limit}
         if cursor:
             payload["cursor"] = cursor
+        if metadata_keys is not None:
+            payload["metadata_keys"] = metadata_keys
         response = await request_with_retries(self._client, "POST", f"{self.base_url}/entities/query", json=payload)
         response.raise_for_status()
         return response.json()
@@ -101,9 +107,18 @@ class DataClient:
                 break
         return ids
 
-    async def get_entity(self, entity_id: str) -> dict:
-        """Fetch a full entity record (storage_coordinates, metadata)."""
-        response = await request_with_retries(self._client, "GET", f"{self.base_url}/entities/{entity_id}")
+    async def get_entity(self, entity_id: str, metadata_keys: Optional[List[str]] = None) -> dict:
+        """Fetch an entity record (storage_coordinates, metadata).
+
+        ``metadata_keys`` limits its metadata to the entries with those keys (``[]``: none).
+        """
+        params = None
+        if metadata_keys is not None:
+            # httpx sends no parameter for an empty list, which would ask for all metadata; "" is no key.
+            params = {"metadata_keys": metadata_keys or [""]}
+        response = await request_with_retries(
+            self._client, "GET", f"{self.base_url}/entities/{entity_id}", params=params
+        )
         response.raise_for_status()
         return response.json()
 

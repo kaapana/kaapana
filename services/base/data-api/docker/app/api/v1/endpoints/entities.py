@@ -3,11 +3,12 @@ from __future__ import annotations
 import asyncio
 import random
 from collections.abc import AsyncIterator
+from typing import Annotated
 from uuid import UUID
 
 from app.db.models import DataEntityORM, EntityLinkORM
 from app.db.session import AsyncSessionLocal, get_async_db
-from app.models.domain import DataEntity, StorageCoordinate
+from app.models.domain import METADATA_KEY_MAX_LENGTH, DataEntity, StorageCoordinate
 from app.models.events import EventAction
 from app.models.query import EnsureEntityRequest, EnsureEntityResponse
 from app.services.entity_query import QueryTranslationError, find_one_matching
@@ -249,8 +250,15 @@ async def list_entity_records(
 
 
 @router.get("/{entity_id}", response_model=DataEntity, summary="Get a data entity by ID")
-async def get_entity(entity_id: UUID, db: AsyncSession = Depends(get_async_db)) -> DataEntity:
-    return await require_entity_response(db, entity_id)
+async def get_entity(
+    entity_id: UUID,
+    metadata_keys: Annotated[
+        list[Annotated[str, Field(max_length=METADATA_KEY_MAX_LENGTH)]] | None,
+        Query(description="Return only the metadata entries with these keys; repeat it for several. Omitted: all."),
+    ] = None,
+    db: AsyncSession = Depends(get_async_db),
+) -> DataEntity:
+    return await require_entity_response(db, entity_id, metadata_keys)
 
 
 @router.post(

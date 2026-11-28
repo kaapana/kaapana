@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any, List, Literal, Optional, Union
+from typing import Annotated, Any, List, Literal, Optional, Union
 from uuid import UUID
 
+from app.models.domain import METADATA_KEY_MAX_LENGTH
 from pydantic import BaseModel, Field
 
 
@@ -93,6 +94,10 @@ class QueryRequest(BaseModel):
         ge=1,
         le=10000,
         description="Maximum number of entities to return.",
+    )
+    metadata_keys: Optional[List[Annotated[str, Field(max_length=METADATA_KEY_MAX_LENGTH)]]] = Field(
+        None,
+        description="Return only the metadata entries with these keys; [] returns none. Omitted ⇒ all of them.",
     )
 
 

@@ -25,9 +25,10 @@ from app.models.domain import (
     UrlStorageCoordinate,
 )
 from app.services.artifact_store import new_stored_name
-from sqlalchemy import Select, select, tuple_
+from sqlalchemy import Select, String, any_, bindparam, select, tuple_
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import noload, selectinload
 
 _STORAGE_TYPE_MAP: dict[StoreType, type[BaseStorageCoordinate]] = {
     StoreType.PACS: PacsStorageCoordinate,
@@ -37,15 +38,27 @@ _STORAGE_TYPE_MAP: dict[StoreType, type[BaseStorageCoordinate]] = {
 }
 
 
-def _entity_select() -> Select[tuple[DataEntityORM]]:
-    return select(DataEntityORM).options(
-        selectinload(DataEntityORM.storage_coordinates),
-        selectinload(DataEntityORM.metadata_entries).selectinload(MetadataEntryORM.artifacts),
-    )
+def _entity_select(metadata_keys: list[str] | None = None) -> Select[tuple[DataEntityORM]]:
+    """``metadata_keys``: load only the metadata entries with these keys; None loads all of them."""
+    # The session takes a partial collection for the whole one, and no later load refreshes it: only reads whose
+    # session then neither writes nor loads the entity again may pass keys. A request's dependencies share its
+    # session, so one that needs the entity there must read what it needs with a column query.
+    if metadata_keys is not None and len(metadata_keys) == 0:
+        metadata = noload(DataEntityORM.metadata_entries)
+    else:
+        entries = DataEntityORM.metadata_entries
+        if metadata_keys is not None:
+            # One array parameter: asyncpg takes at most 32767 per statement, the parent ids included.
+            keys = bindparam("metadata_keys", metadata_keys, ARRAY(String))
+            entries = entries.and_(MetadataEntryORM.key == any_(keys))
+        metadata = selectinload(entries).selectinload(MetadataEntryORM.artifacts)
+    return select(DataEntityORM).options(selectinload(DataEntityORM.storage_coordinates), metadata)
 
 
-async def fetch_entity_orm(session: AsyncSession, entity_id: UUID) -> DataEntityORM | None:
-    stmt = _entity_select().where(DataEntityORM.id == entity_id)
+async def fetch_entity_orm(
+    session: AsyncSession, entity_id: UUID, metadata_keys: list[str] | None = None
+) -> DataEntityORM | None:
+    stmt = _entity_select(metadata_keys).where(DataEntityORM.id == entity_id)
     result = await session.execute(stmt)
     return result.scalar_one_or_none()
 

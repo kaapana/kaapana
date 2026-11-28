@@ -136,8 +136,10 @@ async def require_entity_exists(db: AsyncSession, entity_id: UUID) -> None:
         raise HTTPException(status_code=404, detail="Entity not found")
 
 
-async def require_entity_response(db: AsyncSession, entity_id: UUID) -> DataEntity:
-    entity = await fetch_entity_orm(db, entity_id)
+async def require_entity_response(
+    db: AsyncSession, entity_id: UUID, metadata_keys: list[str] | None = None
+) -> DataEntity:
+    entity = await fetch_entity_orm(db, entity_id, metadata_keys)
     if entity is None:
         raise HTTPException(status_code=404, detail="Entity not found")
     return entity_from_orm(entity)

@@ -1,28 +1,33 @@
 from __future__ import annotations
 
 import itertools
-import json
 import logging
+from collections import defaultdict
 from contextlib import contextmanager
-from typing import Iterator, Optional, Tuple
+from typing import Iterator, List, Optional, Tuple
+from uuid import UUID
 
-from fastapi import APIRouter, Header, HTTPException, Request, Response
+import anyio.to_thread
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
-from pydantic import TypeAdapter, ValidationError
+from pydantic import BaseModel, ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import ClientDisconnect
 
 from app.config import get_settings
-from app.models import DownloadItem, DownloadRequest, UploadResponse, UploadTarget
+from app.db.session import get_async_db
+from app.models import DownloadRequest, Location, UploadDescriptor
+from app.registry import render_prefix
 from app.services.archive import stream_tar, stream_zip
-from app.services.backends import get_backend
-from app.services.backends.base import StorageError
+from app.services.backends import Stores, get_stores
+from app.services.backends.base import StorageBackend, StorageError
+from app.services.entities import get_entity, home_project, home_projects, layout_values, upload_metadata_keys
+from app.services.locations import add_location, list_locations
 from app.services.upload import SLOT_WAIT_SECONDS, MultipartUpload, UploadsBusy
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-
-_upload_target_adapter: TypeAdapter = TypeAdapter(UploadTarget)
 
 
 def _resolve_token(x_forwarded_access_token: Optional[str], authorization: Optional[str]) -> Optional[str]:
@@ -55,8 +60,8 @@ def health() -> dict:
 def _check_member_name(name: str) -> str:
     """Raise ValueError unless ``name`` is a relative path without a NUL or empty, ``.`` or ``..`` segments.
 
-    Member names come from the caller's item id, stored object keys and PACS UIDs; whoever can write a
-    coordinate chooses them, and the receiving side extracts the archive onto disk. Tar and zip cut a name
+    Member names come from stored object keys and PACS UIDs; whoever can upload or register a location
+    chooses them, and the receiving side extracts the archive onto disk. Tar and zip cut a name
     at its first NUL, which would hide a ``..`` segment from the split below. Windows extractors also split
     at backslashes and read a leading backslash or drive (``\\x``, ``C:x``) as absolute, so those are refused
     and ``..`` counts between backslashes; other backslashes and colons are legal in object keys and stay.
@@ -94,37 +99,47 @@ class _ClosingStreamingResponse(StreamingResponse):
             self._closables = ()
 
 
-def _iter_files(items: list[DownloadItem], access_token: Optional[str]) -> Iterator[Tuple[str, int, Iterator[bytes]]]:
-    for item in items:
-        for coordinate in item.coordinates:
-            backend = get_backend(coordinate.type)
-            for relpath, size, chunks in backend.fetch(coordinate, access_token):
-                yield _check_member_name(f"{item.id}/{relpath}"), size, chunks
+def _iter_files(
+    plan: List[Tuple[UUID, List[Tuple[StorageBackend, BaseModel]]]],
+) -> Iterator[Tuple[str, int, Iterator[bytes]]]:
+    """The members of each entity's locations, newest location first; a name already taken is skipped."""
+    for entity_id, locations in plan:
+        names = set()
+        for backend, locator in locations:
+            for relpath, size, chunks in backend.fetch(locator):
+                name = _check_member_name(f"{entity_id}/{relpath}")
+                if name in names:
+                    getattr(chunks, "close", lambda: None)()
+                    continue
+                names.add(name)
+                yield name, size, chunks
 
 
 @router.post("/download")
-def download(
+async def download(
     request: DownloadRequest,
     x_forwarded_access_token: Optional[str] = Header(default=None),
     authorization: Optional[str] = Header(default=None),
+    # Function scope: the session and its connection are released before the archive streams, not after it.
+    session: AsyncSession = Depends(get_async_db, scope="function"),
+    stores: Stores = Depends(get_stores),
 ) -> StreamingResponse:
+    """Stream the bytes at every location of the entities as one archive of ``<entity_id>/<relpath>`` members."""
+    entity_ids = list(dict.fromkeys(request.entity_ids))
     # StreamingResponse sends 200 before pulling the body, so only failures raised here can set the status:
-    # validate every item id and coordinate type up front and pull the first member before answering.
-    for item in request.items:
-        with _storage_errors():
-            _check_member_name(item.id)
-        for coordinate in item.coordinates:
-            if get_backend(coordinate.type) is None:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"No storage backend for coordinate type '{coordinate.type}'",
-                )
-
-    token = _resolve_token(x_forwarded_access_token, authorization)
-
-    files = _iter_files(request.items, token)
+    # resolve every entity and its locations up front and pull the first member before answering.
     with _storage_errors():
-        first = next(files, None)
+        await home_projects(entity_ids, _resolve_token(x_forwarded_access_token, authorization))
+    by_entity = defaultdict(list)
+    for row in reversed(await list_locations(session, entity_ids)):
+        backend = stores.backends.get(row.store_id)
+        if backend is None:
+            raise HTTPException(status_code=500, detail=f"Store '{row.store_id}' of a location is not configured")
+        by_entity[row.entity_id].append((backend, backend.locator_model.model_validate(row.locator)))
+
+    files = _iter_files([(entity_id, by_entity[entity_id]) for entity_id in entity_ids])
+    with _storage_errors():
+        first = await anyio.to_thread.run_sync(next, files, None)
     members = files if first is None else itertools.chain([first], files)
     # A client that leaves before the first byte leaves the archive unstarted, with the first member open.
     closables = (files,) if first is None else (first[2], files)
@@ -154,7 +169,7 @@ _UPLOAD_BODY = {
                 "properties": {
                     "descriptor": {
                         "type": "string",
-                        "description": 'JSON UploadTarget, e.g. {"store":"s3","bucket":"b","key_prefix":"p/"}; '
+                        "description": 'JSON UploadDescriptor, e.g. {"store":"minio","unit":"folder"}; '
                         "must precede the files",
                     },
                     "files": {
@@ -169,23 +184,26 @@ _UPLOAD_BODY = {
 }
 
 
-@router.post("/upload", response_model=UploadResponse, openapi_extra={"requestBody": _UPLOAD_BODY})
+@router.post("/entities/{entity_id}/upload", response_model=Location, openapi_extra={"requestBody": _UPLOAD_BODY})
 async def upload(
+    entity_id: UUID,
     request: Request,
     x_forwarded_access_token: Optional[str] = Header(default=None),
     authorization: Optional[str] = Header(default=None),
-) -> UploadResponse | Response:
-    """Stream the multipart ``files`` parts into the target store while they arrive; return their coordinates.
+    session: AsyncSession = Depends(get_async_db),
+    stores: Stores = Depends(get_stores),
+) -> Location | Response:
+    """Stream the multipart ``files`` parts into a store, an S3 store under the key its layout renders for the
+    entity, a PACS store as the instances of one DICOM series; record and return the location written.
 
     The ``descriptor`` field must precede the files; the body is capped at ``MAX_UPLOAD_BYTES``.
-    If the upload fails, the files stored so far remain; repeat the upload to the same prefix to complete
-    or overwrite them. Only a few uploads write at once: one that gets no turn within a minute is answered
-    503 with ``Retry-After`` before any of its files is read.
-
-    The mirror image of ``/download``: the storage-api moves bytes only; the
-    caller records the returned coordinates on a new Data API entity. Bytes are
-    written first, so a later failure to create the entity merely orphans an
-    object rather than leaving a dangling coordinate.
+    If the upload fails, the files stored so far remain; repeat the upload to complete it. The repeat overwrites
+    the mutable ones; an immutable one counts as written if the repeat sends the same bytes, again immutable, and
+    is refused with 409 otherwise. A PACS store takes unit ``folder`` only, no ``immutable``, and refuses with 422
+    a file that is no DICOM instance or of another series than the first; the PACS keeps the instances sent before,
+    and decides itself what a repeat that sends them again does (dcm4chee keeps the first). Only a few uploads
+    write at once: one that gets no turn within a minute is answered 503 with ``Retry-After`` before any of its
+    files is read.
     """
     try:
         with _storage_errors():
@@ -196,20 +214,32 @@ async def upload(
         if not has_files:
             raise HTTPException(status_code=422, detail="No files to upload")
         try:
-            target = _upload_target_adapter.validate_python(json.loads(body.descriptor))
-        except (json.JSONDecodeError, ValidationError) as exc:
+            descriptor = UploadDescriptor.model_validate_json(body.descriptor)
+        except ValidationError as exc:
             raise HTTPException(status_code=422, detail=f"Invalid descriptor: {exc}")
 
-        backend = get_backend(target.store)
+        store_id = descriptor.store or stores.default_upload_store
+        backend = stores.backends.get(store_id)
         if backend is None:
+            raise HTTPException(status_code=400, detail=f"Unknown store '{store_id}'")
+        store = backend.config
+        if not store.accepts_uploads:
+            raise HTTPException(status_code=400, detail=f"Store '{store_id}' is read-only")
+        if descriptor.unit not in store.upload_units:
             raise HTTPException(
-                status_code=400,
-                detail=f"No storage backend for store '{target.store}'",
+                status_code=400, detail=f"Store '{store_id}' takes no uploads of unit '{descriptor.unit}'"
             )
+        if descriptor.immutable and store.immutability == "never":
+            raise HTTPException(status_code=400, detail=f"Store '{store_id}' keeps no immutable objects")
+        immutable = store.immutability == "always" or (store.immutability == "optional" and descriptor.immutable)
 
-        token = _resolve_token(x_forwarded_access_token, authorization)
         with _storage_errors():
-            coordinates = await body.stream_files(lambda files: backend.store(target, files, token))
+            token = _resolve_token(x_forwarded_access_token, authorization)
+            entity = await get_entity(entity_id, token, upload_metadata_keys(store))
+            if not store.serves(home_project(entity)):
+                raise StorageError(403, f"Store '{store_id}' does not serve the entity's project")
+            prefix = None if store.layout is None else render_prefix(store.layout, await layout_values(store, entity))
+            locator = await body.stream_files(lambda files: backend.store(prefix, descriptor.unit, immutable, files))
     except UploadsBusy:
         raise HTTPException(
             status_code=503, detail="All upload slots are busy", headers={"Retry-After": str(SLOT_WAIT_SECONDS)}
@@ -218,4 +248,43 @@ async def upload(
         logger.info("Client disconnected during an upload; the store write was aborted")
         return Response(status_code=499)
 
-    return UploadResponse(coordinates=coordinates)
+    location = Location(store=store_id, locator=locator.model_dump())
+    # The session's first use: it takes a database connection only once the bytes are written.
+    await add_location(session, entity_id, location.store, location.locator)
+    return location
+
+
+@router.post("/entities/{entity_id}/locations", response_model=Location, tags=["admin"])
+async def register_location(
+    entity_id: UUID,
+    location: Location,
+    x_forwarded_access_token: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
+    session: AsyncSession = Depends(get_async_db),
+    stores: Stores = Depends(get_stores),
+) -> Location:
+    """Record bytes that already lie in a store, for ingest and institutional data. Admin endpoint."""
+    backend = stores.backends.get(location.store)
+    if backend is None:
+        raise HTTPException(status_code=400, detail=f"Unknown store '{location.store}'")
+    try:
+        locator = backend.locator_model.model_validate(location.locator)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid locator for store '{location.store}': {exc}")
+    with _storage_errors():
+        await get_entity(entity_id, _resolve_token(x_forwarded_access_token, authorization))
+    location = Location(store=location.store, locator=locator.model_dump())
+    await add_location(session, entity_id, location.store, location.locator)
+    return location
+
+
+@router.get("/entities/{entity_id}/locations", response_model=List[Location])
+async def get_locations(
+    entity_id: UUID,
+    x_forwarded_access_token: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
+    session: AsyncSession = Depends(get_async_db),
+) -> List[Location]:
+    with _storage_errors():
+        await get_entity(entity_id, _resolve_token(x_forwarded_access_token, authorization))
+    return [Location(store=row.store_id, locator=row.locator) for row in await list_locations(session, [entity_id])]

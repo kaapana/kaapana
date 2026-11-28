@@ -222,10 +222,6 @@ service_tests:
       when: on_success
       variables:
         SERVICE_ROOT: services/applications/collabora/docker/wopi/files
-    - if: '"$[[ inputs.exec_unit_tests ]]" == "true" && $SERVICE == "storage-api"'
-      when: on_success
-      variables:
-        SERVICE_ROOT: services/base/storage-api/docker
     - when: never
   parallel:
     matrix:
@@ -235,7 +231,6 @@ service_tests:
           - dicom-web-filter
           - kaapana-backend
           - collabora-wopi
-          - storage-api
   script:
     - pip install -r $KAAPANA_DIR/$SERVICE_ROOT/tests/requirements.txt
     - pytest $KAAPANA_DIR/$SERVICE_ROOT/tests --junitxml=service_report.xml
@@ -296,6 +291,38 @@ data_api_service_tests:
       junit:
         - data_api_service_report.xml
         - data_api_live_report.xml
+
+##############################################
+# Storage API Service Tests
+##############################################
+# Own job: the database tests need a real Postgres, and the service resolves
+# entities through the data_api client, which its image gets from the base image.
+storage_api_service_tests:
+  extends: .pytest_template
+  services:
+    # Must stay in step with services/kaapana-admin/postgres/docker/base-image/Dockerfile: Renovate bumps them in different groups
+    - name: docker.io/library/postgres:18.4-alpine
+      alias: postgres
+      variables:
+        POSTGRES_USER: kaapanauser
+        POSTGRES_PASSWORD: kaapanapassword
+  variables:
+    STORAGE_API_TEST_DATABASE_URL: "postgresql://kaapanauser:kaapanapassword@postgres:5432/kaapanauser"
+    # both casings: the service must not hairpin through the DKFZ proxy
+    NO_PROXY: "localhost,127.0.0.1,postgres,.dkfz.de,.dkfz-heidelberg.de"
+    no_proxy: "localhost,127.0.0.1,postgres,.dkfz.de,.dkfz-heidelberg.de"
+  script:
+    - pip install -r $KAAPANA_DIR/services/base/storage-api/docker/tests/requirements.txt
+        "$KAAPANA_DIR/data-processing/base-images/base-python-cpu/files/data_api"
+    - (cd $KAAPANA_DIR/services/base/storage-api/docker && DATABASE_URL=$STORAGE_API_TEST_DATABASE_URL python -m alembic upgrade head)
+    # -ra names each skipped or failed test; in CI the suite's conftest fails
+    # the run on any skip
+    - pytest -ra $KAAPANA_DIR/services/base/storage-api/docker/tests --junitxml=storage_api_service_report.xml
+        --cov=services/base/storage-api/docker/app --cov-report=term --cov-report=xml:coverage.xml
+  artifacts:
+    reports:
+      junit:
+        - storage_api_service_report.xml
 
 ##############################################
 # Extension API Tests

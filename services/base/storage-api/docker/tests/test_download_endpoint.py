@@ -1,180 +1,311 @@
 import asyncio
 import io
+import json
 import tarfile
 import threading
 import time
 import zipfile
 from contextlib import contextmanager
+from types import SimpleNamespace
+from uuid import UUID
 
 import httpx
 import pytest
 from app.api.v1 import download
 from app.main import app
 from app.models import DownloadRequest
-from app.services.backends.base import StorageBackend, StorageError
+from app.services.backends.base import StorageError
+from conftest import ENTITY, PROJECT, ScriptedBackend
 from fastapi.testclient import TestClient
 
+pytestmark = pytest.mark.usefixtures("stores", "data_api", "locations")
 
-class _FakeBackend(StorageBackend):
-    store_type = "s3"
-
-    def fetch(self, coordinate, access_token):
-        # Echo a single canned file; no network. Surface the token so we can
-        # assert it was forwarded if needed.
-        yield "model.bin", 7, iter([b"weights"])
+_BODY = {"entity_ids": [ENTITY]}
 
 
-@pytest.fixture
-def client(monkeypatch):
-    monkeypatch.setattr(
-        "app.api.v1.get_backend",
-        lambda store_type: _FakeBackend() if store_type in ("s3", "pacs") else None,
-    )
-    return TestClient(app)
+def _located(locations, entity_id=ENTITY, store="minio", **locator) -> None:
+    locations.append(SimpleNamespace(entity_id=UUID(entity_id), store_id=store, locator=locator or {"key": "k"}))
 
 
-def test_health(client) -> None:
-    assert client.get("/v1/health").json() == {"status": "ok"}
+def _serving(stores, locations, fetch):
+    """``ENTITY`` with one location whose bytes ``fetch`` yields."""
+    ScriptedBackend(stores, fetch=fetch)
+    _located(locations)
 
 
-def test_download_tar_groups_files_by_item_id(client) -> None:
-    body = {
-        "items": [
-            {
-                "id": "entity-1",
-                "coordinates": [{"type": "s3", "bucket": "b", "key": "k/model.bin"}],
-            }
-        ],
-        "format": "tar",
-    }
-    resp = client.post("/v1/download", json=body)
+def _names(names: list):
+    def fetch(locator):
+        for name in names:
+            yield name, 1, iter([b"x"])
+
+    return fetch
+
+
+def test_health() -> None:
+    assert TestClient(app).get("/v1/health").json() == {"status": "ok"}
+
+
+@pytest.mark.parametrize("format", ["tar", "zip"])
+def test_download_streams_every_location_of_the_entities_in_request_order(s3, data_api, locations, format) -> None:
+    other = data_api.add()
+    s3.objects = {"p/e/model.bin": b"weights", "p/e/sub/layer.bin": b"L1", "p/o/report.txt": b"report"}
+    _located(locations, other, key="p/o/report.txt", is_prefix=False)
+    _located(locations, key="p/e/", is_prefix=True)
+
+    resp = TestClient(app).post("/v1/download", json={"entity_ids": [ENTITY, other], "format": format})
+
     assert resp.status_code == 200
-    assert resp.headers["content-type"].startswith("application/x-tar")
+    expected = {f"{ENTITY}/model.bin": b"weights", f"{ENTITY}/sub/layer.bin": b"L1", f"{other}/report.txt": b"report"}
+    if format == "tar":
+        assert resp.headers["content-type"].startswith("application/x-tar")
+        with tarfile.open(fileobj=io.BytesIO(resp.content), mode="r") as tar:
+            assert {name: tar.extractfile(name).read() for name in tar.getnames()} == expected
+            assert tar.getnames() == list(expected)
+    else:
+        archive = zipfile.ZipFile(io.BytesIO(resp.content))
+        assert {name: archive.read(name) for name in archive.namelist()} == expected
+        assert archive.namelist() == list(expected)
+
+
+def test_download_names_uploaded_files_by_their_path(s3, locations) -> None:
+    for path in ("a/x", "b/x"):
+        resp = TestClient(app).post(
+            f"/v1/entities/{ENTITY}/upload", data={"descriptor": '{"unit": "file"}'}, files=[("files", (path, path))]
+        )
+        assert resp.status_code == 200
+
+    resp = TestClient(app).post("/v1/download", json=_BODY)
+
     with tarfile.open(fileobj=io.BytesIO(resp.content), mode="r") as tar:
-        assert tar.getnames() == ["entity-1/model.bin"]
-        assert tar.extractfile("entity-1/model.bin").read() == b"weights"
+        assert {name: tar.extractfile(name).read() for name in tar.getnames()} == {
+            f"{ENTITY}/b/x": b"b/x",
+            f"{ENTITY}/a/x": b"a/x",
+        }
 
 
-def test_download_forwards_access_token(monkeypatch) -> None:
-    captured: dict = {}
+@pytest.mark.parametrize("format", ["tar", "zip"])
+def test_download_takes_a_name_from_the_newest_location_that_has_it(s3, locations, format) -> None:
+    s3.objects = {"p/e/x": b"older", "p/e/y": b"y", "q/e/x": b"newer"}
+    _located(locations, key="p/e/", is_prefix=True)
+    _located(locations, key="q/e/x", is_prefix=False)
 
-    class _CaptureBackend(StorageBackend):
-        store_type = "s3"
+    resp = TestClient(app).post("/v1/download", json={**_BODY, "format": format})
 
-        def fetch(self, coordinate, access_token):
-            captured["token"] = access_token
-            yield "f.bin", 1, iter([b"x"])
-
-    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: _CaptureBackend())
-    client = TestClient(app)
-    body = {"items": [{"id": "e", "coordinates": [{"type": "s3", "bucket": "b", "key": "k"}]}]}
-
-    resp = client.post("/v1/download", json=body, headers={"x-forwarded-access-token": "tok-1"})
-    assert resp.status_code == 200 and resp.content
-    assert captured["token"] == "tok-1"
-
-    resp = client.post("/v1/download", json=body, headers={"Authorization": "Bearer tok-2"})
-    assert resp.status_code == 200 and resp.content
-    assert captured["token"] == "tok-2"
+    expected = {f"{ENTITY}/x": b"newer", f"{ENTITY}/y": b"y"}
+    if format == "tar":
+        with tarfile.open(fileobj=io.BytesIO(resp.content), mode="r") as tar:
+            assert tar.getnames() == list(expected)
+            assert {name: tar.extractfile(name).read() for name in tar.getnames()} == expected
+    else:
+        archive = zipfile.ZipFile(io.BytesIO(resp.content))
+        assert archive.namelist() == list(expected)
+        assert {name: archive.read(name) for name in archive.namelist()} == expected
+    assert set(s3.closed) == {"p/e/x", "p/e/y", "q/e/x"}  # the skipped duplicate's GET is released too
 
 
-def test_download_rejects_unsupported_coordinate_type(client, monkeypatch) -> None:
-    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: None)
-    body = {
-        "items": [{"id": "e", "coordinates": [{"type": "url", "url": "http://x/y"}]}],
-        "format": "tar",
-    }
-    resp = client.post("/v1/download", json=body)
-    assert resp.status_code == 400
+def test_download_releases_the_database_session_before_streaming(stores, locations) -> None:
+    """A session held for the whole stream keeps a pooled connection idle in a transaction."""
+    from app.db.session import get_async_db
+
+    events: list = []
+
+    async def session():
+        try:
+            yield None
+        finally:
+            events.append("session closed")
+
+    def chunks():
+        events.append("streamed")
+        yield b"x"
+
+    def fetch(locator):
+        yield "f.bin", 1, chunks()
+
+    _serving(stores, locations, fetch)
+    app.dependency_overrides[get_async_db] = session
+
+    assert TestClient(app).post("/v1/download", json=_BODY).status_code == 200
+    assert events == ["session closed", "streamed"]
 
 
-_S3_BODY = {"items": [{"id": "e", "coordinates": [{"type": "s3", "bucket": "b", "key": "k"}]}]}
-_PACS_BODY = {
-    "items": [
-        {"id": "e", "coordinates": [{"type": "pacs", "pacs_id": "http://pacs", "study_uid": "s", "series_uid": "se"}]}
+def test_download_takes_each_entity_once(stores, data_api, locations) -> None:
+    _serving(stores, locations, _names(["f.bin"]))
+
+    resp = TestClient(app).post("/v1/download", json={"entity_ids": [ENTITY, ENTITY]})
+
+    with tarfile.open(fileobj=io.BytesIO(resp.content), mode="r") as tar:
+        assert tar.getnames() == [f"{ENTITY}/f.bin"]
+    assert len(data_api.requests) == 1
+
+
+@pytest.mark.parametrize(
+    "headers, token",
+    [({"x-forwarded-access-token": "tok-1"}, "tok-1"), ({"Authorization": "Bearer tok-2"}, "tok-2"), ({}, None)],
+)
+def test_download_looks_the_entities_up_with_the_caller_token(data_api, headers, token) -> None:
+    resp = TestClient(app).post("/v1/download", json=_BODY, headers=headers)
+
+    assert resp.status_code == 200
+    [lookup] = data_api.requests
+    assert lookup.headers.get("x-forwarded-access-token") == token
+
+
+def test_download_looks_the_entities_up_in_one_query(data_api) -> None:
+    ids = [data_api.add() for _ in range(3)][::-1] + [ENTITY]  # not in creation order
+
+    resp = TestClient(app).post("/v1/download", json={"entity_ids": ids})
+
+    assert resp.status_code == 200
+    [query] = data_api.requests
+    assert (query.method, str(query.url)) == ("POST", "http://data-api.services.svc/v1/entities/query")
+    where = {"type": "filter", "field": "id", "op": "in", "value": ids}
+    assert json.loads(query.content) == {"where": where, "limit": 4, "metadata_keys": ["permissions"]}
+
+
+def test_download_queries_data_api_in_chunks(monkeypatch, data_api) -> None:
+    monkeypatch.setattr("app.services.entities._QUERY_LIMIT", 2)
+    ids = [ENTITY] + [data_api.add() for _ in range(4)]
+
+    resp = TestClient(app).post("/v1/download", json={"entity_ids": ids})
+
+    assert resp.status_code == 200
+    queries = [json.loads(request.content) for request in data_api.requests]
+    assert [(query["where"]["value"], query["limit"]) for query in queries] == [
+        (ids[:2], 2),
+        (ids[2:4], 2),
+        (ids[4:], 1),
     ]
-}
+
+
+def test_home_projects_come_by_entity_id_in_request_order(data_api) -> None:
+    from app.services.entities import home_projects
+
+    projects = [PROJECT, None, "0b1e2f3a-4b5c-4d6e-8f70-112233445566"]
+    ids = [UUID(data_api.add(project=project)) for project in projects]
+
+    found = asyncio.run(home_projects(ids[::-1], None))
+
+    assert list(found.items()) == list(zip(ids[::-1], projects[::-1]))
+
+
+def test_download_of_no_entities_is_an_empty_archive_without_asking_data_api(data_api) -> None:
+    resp = TestClient(app).post("/v1/download", json={"entity_ids": []})
+
+    assert resp.status_code == 200
+    with tarfile.open(fileobj=io.BytesIO(resp.content), mode="r") as tar:
+        assert tar.getnames() == []
+    assert data_api.requests == []
+
+
+_UNKNOWN = "00000000-0000-4000-8000-000000000000"
+
+
+@pytest.mark.parametrize(
+    "ids",
+    [[_UNKNOWN, ENTITY], [ENTITY, _UNKNOWN], [ENTITY, "00000000-0000-4000-8000-00000000000f", _UNKNOWN]],
+    ids=["unknown-first", "unknown-last", "two-unknown"],
+)
+def test_download_of_an_unknown_entity_is_404_before_any_store_call(stores, locations, ids) -> None:
+    fetched: list = []
+
+    def fetch(locator):
+        fetched.append(locator)
+        yield "f", 1, iter([b"x"])
+
+    _serving(stores, locations, fetch)
+
+    resp = TestClient(app, raise_server_exceptions=False).post("/v1/download", json={"entity_ids": ids})
+
+    first_unknown = next(entity_id for entity_id in ids if entity_id != ENTITY)
+    assert (resp.status_code, resp.json()) == (404, {"detail": f"Entity {first_unknown} not found"})
+    assert fetched == []
+
+
+@pytest.mark.parametrize(
+    "answer, status, detail",
+    [
+        (httpx.Response(403), 403, "Data API answered 403"),
+        (httpx.Response(503), 502, "Data API answered 503"),
+        (httpx.ConnectError("refused"), 502, "Data API unreachable"),
+    ],
+    ids=["4xx", "5xx", "unreachable"],
+)
+def test_download_data_api_failure_keeps_a_4xx_and_is_502_otherwise(monkeypatch, answer, status, detail) -> None:
+    import functools
+
+    from app.services import entities
+    from data_api import DataClient
+
+    def handle(request):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr("data_api._http.backoff_delay", lambda attempt, factor: 0)
+    monkeypatch.setattr(entities, "DataClient", functools.partial(DataClient, transport=httpx.MockTransport(handle)))
+
+    resp = TestClient(app, raise_server_exceptions=False).post("/v1/download", json=_BODY)
+
+    assert (resp.status_code, resp.json()) == (status, {"detail": detail})
+
+
+@pytest.mark.parametrize("entity_id", ["e", "..", "../x", ""])
+def test_download_entity_ids_must_be_uuids(entity_id) -> None:
+    assert TestClient(app).post("/v1/download", json={"entity_ids": [entity_id]}).status_code == 422
+
+
+def test_download_location_in_a_store_no_longer_configured_is_500_before_streaming(locations) -> None:
+    _located(locations, store="retired")
+
+    resp = TestClient(app, raise_server_exceptions=False).post("/v1/download", json=_BODY)
+
+    assert (resp.status_code, resp.json()) == (500, {"detail": "Store 'retired' of a location is not configured"})
 
 
 @pytest.mark.parametrize("status", [401, 403, 404, 502])
-def test_download_maps_store_failure_before_streaming(monkeypatch, status) -> None:
-    class _RefusingBackend(StorageBackend):
-        store_type = "s3"
+def test_download_maps_store_failure_before_streaming(stores, locations, status) -> None:
+    def fetch(locator):
+        raise StorageError(status, "store refused")
+        yield  # a generator, lazy like the real backends
 
-        def fetch(self, coordinate, access_token):
-            raise StorageError(status, "store refused")
-            yield  # a generator, lazy like the real backends
-
-    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: _RefusingBackend())
-    client = TestClient(app, raise_server_exceptions=False)
-    resp = client.post("/v1/download", json=_S3_BODY, headers={"x-forwarded-access-token": "tok"})
+    _serving(stores, locations, fetch)
+    resp = TestClient(app, raise_server_exceptions=False).post("/v1/download", json=_BODY)
 
     assert resp.status_code == status
     assert resp.json() == {"detail": "store refused"}
 
 
-@pytest.mark.parametrize("body", [_S3_BODY, _PACS_BODY], ids=["s3", "pacs"])
-def test_download_without_token_is_401(monkeypatch, body) -> None:
-    requests = pytest.importorskip("requests")
-    sent: list = []
-    monkeypatch.setattr(requests, "post", lambda *args, **kwargs: sent.append(args))
-    monkeypatch.setattr(requests, "Session", lambda *args, **kwargs: sent.append(args))
-
-    client = TestClient(app, raise_server_exceptions=False)
-    resp = client.post("/v1/download", json=body)
-
-    assert resp.status_code == 401
-    assert resp.json()["detail"] == "Missing access token"
-    assert sent == []
-
-
-def test_download_rejects_pacs_coordinate_without_series_uid() -> None:
-    body = {"items": [{"id": "e", "coordinates": [{"type": "pacs", "pacs_id": "http://pacs", "study_uid": "s"}]}]}
-    client = TestClient(app, raise_server_exceptions=False)
-    resp = client.post("/v1/download", json=body, headers={"x-forwarded-access-token": "tok"})
-
-    assert resp.status_code == 400
-    assert resp.json()["detail"] == "PACS download requires a series_uid"
-
-
-def test_download_prefetches_only_the_first_member(monkeypatch) -> None:
+def test_download_prefetches_only_the_first_member(stores, locations) -> None:
     events: list = []
 
     def _chunks(name):
         events.append(f"{name} read")
         yield name.encode()
 
-    class _RecordingBackend(StorageBackend):
-        store_type = "s3"
+    def fetch(locator):
+        for name in ("a", "b"):
+            events.append(f"{name} opened")
+            yield name, 1, _chunks(name)
 
-        def fetch(self, coordinate, access_token):
-            for name in ("a", "b"):
-                events.append(f"{name} opened")
-                yield name, 1, _chunks(name)
+    _serving(stores, locations, fetch)
 
-    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: _RecordingBackend())
-    response = download(DownloadRequest.model_validate(_S3_BODY), x_forwarded_access_token="tok", authorization=None)
-    assert events == ["a opened"]
+    async def scenario():
+        response = await download(DownloadRequest.model_validate(_BODY), None, None, None, stores)
+        answered = list(events)
+        return answered, b"".join([chunk async for chunk in response.body_iterator])
 
-    async def _drain() -> bytes:
-        return b"".join([chunk async for chunk in response.body_iterator])
+    answered, body = asyncio.run(scenario())
 
-    with tarfile.open(fileobj=io.BytesIO(asyncio.run(_drain())), mode="r") as tar:
-        assert tar.getnames() == ["e/a", "e/b"]
+    assert answered == ["a opened"]
+    with tarfile.open(fileobj=io.BytesIO(body), mode="r") as tar:
+        assert tar.getnames() == [f"{ENTITY}/a", f"{ENTITY}/b"]
     assert events == ["a opened", "a read", "b opened", "b read"]
 
 
 @pytest.mark.parametrize("format", ["tar", "zip"])
-def test_download_without_members_is_an_empty_archive(monkeypatch, format) -> None:
-    class _EmptyBackend(StorageBackend):
-        store_type = "s3"
-
-        def fetch(self, coordinate, access_token):
-            yield from ()
-
-    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: _EmptyBackend())
-    client = TestClient(app, raise_server_exceptions=False)
-    resp = client.post("/v1/download", json={**_S3_BODY, "format": format}, headers={"x-forwarded-access-token": "tok"})
+def test_download_without_members_is_an_empty_archive(format) -> None:
+    resp = TestClient(app, raise_server_exceptions=False).post("/v1/download", json={**_BODY, "format": format})
 
     assert resp.status_code == 200
     if format == "tar":
@@ -187,7 +318,8 @@ def test_download_without_members_is_an_empty_archive(monkeypatch, format) -> No
 @contextmanager
 def _serve(asgi_app):
     uvicorn = pytest.importorskip("uvicorn")
-    server = uvicorn.Server(uvicorn.Config(asgi_app, host="127.0.0.1", port=0, ws="none", log_config=None))
+    config = uvicorn.Config(asgi_app, host="127.0.0.1", port=0, ws="none", lifespan="off", log_config=None)
+    server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     deadline = time.monotonic() + 5
@@ -201,32 +333,18 @@ def _serve(asgi_app):
         thread.join(timeout=5)
 
 
-def test_download_mid_stream_failure_aborts_body(monkeypatch) -> None:
+def test_download_mid_stream_failure_aborts_body(stores, locations) -> None:
     # Once 200 is sent, a later member's failure must cut the body short, never end the archive cleanly.
-    class _FailingAfterOneBackend(StorageBackend):
-        store_type = "s3"
+    def fetch(locator):
+        yield "good.bin", 4, iter([b"good"])
+        raise StorageError(502, "Object store request failed")
 
-        def fetch(self, coordinate, access_token):
-            yield "good.bin", 4, iter([b"good"])
-            raise StorageError(502, "Object store request failed")
-
-    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: _FailingAfterOneBackend())
+    _serving(stores, locations, fetch)
     with _serve(app) as base_url, httpx.Client(trust_env=False) as client:
-        with client.stream("POST", f"{base_url}/v1/download", json=_S3_BODY) as resp:
+        with client.stream("POST", f"{base_url}/v1/download", json=_BODY) as resp:
             assert resp.status_code == 200
             with pytest.raises(httpx.RemoteProtocolError):
                 resp.read()
-
-
-def _names_backend(names: list):
-    class _NamesBackend(StorageBackend):
-        store_type = "s3"
-
-        def fetch(self, coordinate, access_token):
-            for name in names:
-                yield name, 1, iter([b"x"])
-
-    return _NamesBackend()
 
 
 @pytest.mark.parametrize("format", ["tar", "zip"])
@@ -246,56 +364,16 @@ def _names_backend(names: list):
         "a\\..\\..\\x",
     ],
 )
-def test_download_rejects_unsafe_first_member_name(monkeypatch, relpath, format) -> None:
-    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: _names_backend([relpath]))
-    resp = TestClient(app, raise_server_exceptions=False).post("/v1/download", json={**_S3_BODY, "format": format})
+def test_download_rejects_unsafe_first_member_name(stores, locations, relpath, format) -> None:
+    _serving(stores, locations, _names([relpath]))
+    resp = TestClient(app, raise_server_exceptions=False).post("/v1/download", json={**_BODY, "format": format})
 
     assert resp.status_code == 400
-    assert resp.json()["detail"] == f"Unsafe archive member name {'e/' + relpath!r}"
-
-
-@pytest.mark.parametrize(
-    "item_id",
-    ["..", "../x", "/abs", "", "e/", "a//b", "./e", "a\x00b", "..\x00x", "..\\x", "\\x", "C:\\x", "C:x", "C:", "z:"],
-)
-def test_download_rejects_unsafe_item_id_before_any_store_call(monkeypatch, item_id) -> None:
-    fetched: list = []
-
-    class _RecordingBackend(StorageBackend):
-        store_type = "s3"
-
-        def fetch(self, coordinate, access_token):
-            fetched.append(coordinate)
-            yield "f", 1, iter([b"x"])
-
-    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: _RecordingBackend())
-    body = {
-        "items": [
-            {"id": "ok", "coordinates": [{"type": "s3", "bucket": "b", "key": "k"}]},
-            {"id": item_id, "coordinates": [{"type": "s3", "bucket": "b", "key": "k"}]},
-        ]
-    }
-    resp = TestClient(app, raise_server_exceptions=False).post("/v1/download", json=body)
-
-    assert resp.status_code == 400
-    assert resp.json()["detail"] == f"Unsafe archive member name {item_id!r}"
-    assert fetched == []
-
-
-@pytest.mark.parametrize("item_id", ["report:final", "ab:c", "a\\b"])
-def test_download_keeps_item_ids_with_inner_colons_and_backslashes(monkeypatch, item_id) -> None:
-    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: _names_backend(["f.bin"]))
-    body = {"items": [{"id": item_id, "coordinates": [{"type": "s3", "bucket": "b", "key": "k"}]}]}
-    resp = TestClient(app).post("/v1/download", json=body)
-
-    assert resp.status_code == 200
-    with tarfile.open(fileobj=io.BytesIO(resp.content), mode="r") as tar:
-        assert tar.getnames() == [f"{item_id}/f.bin"]
+    assert resp.json()["detail"] == f"Unsafe archive member name {f'{ENTITY}/' + relpath!r}"
 
 
 @pytest.mark.parametrize("format", ["tar", "zip"])
-def test_download_keeps_legitimate_member_names(monkeypatch, format) -> None:
-    item_id = "3f1c2a9e-7b4d-4e8a-9c61-0d2b5f8e7a13"
+def test_download_keeps_legitimate_member_names(stores, locations, format) -> None:
     names = [
         "1.2.840.113619.2.55.3.604688119.dcm",
         "a/b/c.bin",
@@ -306,12 +384,11 @@ def test_download_keeps_legitimate_member_names(monkeypatch, format) -> None:
         "with space\\back.dcm",
         "report:final.txt",
     ]
-    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: _names_backend(names))
-    body = {"items": [{"id": item_id, "coordinates": [{"type": "s3", "bucket": "b", "key": "k"}]}], "format": format}
-    resp = TestClient(app).post("/v1/download", json=body)
+    _serving(stores, locations, _names(names))
+    resp = TestClient(app).post("/v1/download", json={**_BODY, "format": format})
 
     assert resp.status_code == 200
-    expected = [f"{item_id}/{name}" for name in names]
+    expected = [f"{ENTITY}/{name}" for name in names]
     if format == "tar":
         with tarfile.open(fileobj=io.BytesIO(resp.content), mode="r") as tar:
             assert tar.getnames() == expected
@@ -320,12 +397,12 @@ def test_download_keeps_legitimate_member_names(monkeypatch, format) -> None:
 
 
 @pytest.mark.parametrize("bad", ["../evil.dcm", "evil\x00b", "..\x00evil"])
-def test_download_unsafe_later_member_aborts_body(monkeypatch, bad) -> None:
+def test_download_unsafe_later_member_aborts_body(stores, locations, bad) -> None:
     # After the 200 the only signal left is a cut body; the unsafe name must never reach the wire.
-    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: _names_backend(["good.bin", bad]))
+    _serving(stores, locations, _names(["good.bin", bad]))
     received = bytearray()
     with _serve(app) as base_url, httpx.Client(trust_env=False) as client:
-        with client.stream("POST", f"{base_url}/v1/download", json=_S3_BODY) as resp:
+        with client.stream("POST", f"{base_url}/v1/download", json=_BODY) as resp:
             assert resp.status_code == 200
             with pytest.raises(httpx.RemoteProtocolError):
                 for chunk in resp.iter_raw():
@@ -355,7 +432,7 @@ class _StoreStream:
 
 
 @pytest.mark.parametrize("format", ["tar", "zip"])
-def test_download_lets_go_of_the_first_member_when_the_response_lingers(monkeypatch, format) -> None:
+def test_download_lets_go_of_the_first_member_when_the_response_lingers(monkeypatch, stores, locations, format) -> None:
     import gc
     import weakref
 
@@ -363,13 +440,10 @@ def test_download_lets_go_of_the_first_member_when_the_response_lingers(monkeypa
 
     streams: list = []
 
-    class _Backend(StorageBackend):
-        store_type = "s3"
-
-        def fetch(self, coordinate, access_token):
-            stream = _StoreStream(chunks=2)
-            streams.append(weakref.ref(stream))
-            yield "f.bin", 2 * 1024, stream
+    def fetch(locator):
+        stream = _StoreStream(chunks=2)
+        streams.append(weakref.ref(stream))
+        yield "f.bin", 2 * 1024, stream
 
     lingering: list = []  # what a reference cycle in the server does to the response
     init = api_v1._ClosingStreamingResponse.__init__
@@ -379,10 +453,10 @@ def test_download_lets_go_of_the_first_member_when_the_response_lingers(monkeypa
         init(self, *args, **kwargs)
 
     monkeypatch.setattr(api_v1._ClosingStreamingResponse, "__init__", keep)
-    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: _Backend())
+    _serving(stores, locations, fetch)
     gc.disable()
     try:
-        resp = TestClient(app).post("/v1/download", json={**_S3_BODY, "format": format})
+        resp = TestClient(app).post("/v1/download", json={**_BODY, "format": format})
         assert resp.status_code == 200 and lingering
         assert [stream() for stream in streams] == [None]
     finally:
@@ -391,25 +465,22 @@ def test_download_lets_go_of_the_first_member_when_the_response_lingers(monkeypa
 
 @pytest.mark.parametrize("format", ["tar", "zip"])
 @pytest.mark.parametrize("leave", ["before-the-first-byte", "inside-the-first-member", "inside-the-second-member"])
-def test_download_closes_the_store_stream_when_the_client_leaves(monkeypatch, format, leave) -> None:
+def test_download_closes_the_store_stream_when_the_client_leaves(stores, locations, format, leave) -> None:
     import gc
     import json
 
     # The streams stay referenced as a reference cycle in the server keeps them: only closing releases them.
     handed: list = []
 
-    class _Backend(StorageBackend):
-        store_type = "s3"
+    def fetch(locator):
+        if leave == "inside-the-second-member":
+            handed.append(_StoreStream(chunks=3))
+            yield "first.bin", 3 * 1024, handed[-1]
+        handed.append(_StoreStream())
+        yield "big.bin", 1 << 40, handed[-1]
 
-        def fetch(self, coordinate, access_token):
-            if leave == "inside-the-second-member":
-                handed.append(_StoreStream(chunks=3))
-                yield "first.bin", 3 * 1024, handed[-1]
-            handed.append(_StoreStream())
-            yield "big.bin", 1 << 40, handed[-1]
-
-    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: _Backend())
-    body = json.dumps({**_S3_BODY, "format": format}).encode()
+    _serving(stores, locations, fetch)
+    body = json.dumps({**_BODY, "format": format}).encode()
     started = asyncio.Event()
     if leave == "before-the-first-byte":
         started.set()

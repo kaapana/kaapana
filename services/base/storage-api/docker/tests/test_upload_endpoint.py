@@ -1,224 +1,422 @@
 import asyncio
-import io
 import json
 import logging
 import threading
 import time
+from types import SimpleNamespace
+from uuid import UUID
 
 import httpx
 import pytest
 from app.main import app
-from app.models import S3Coordinate
-from app.services.backends.base import StorageBackend
+from app.models import S3Locator
+from app.services.backends.base import StorageError
+from conftest import DCM4CHEE, ENTITY, MINIO, PROJECT, ScriptedBackend, dicom_file
 from fastapi.testclient import TestClient
 
+pytestmark = pytest.mark.usefixtures("stores", "data_api", "locations")
 
-class _FakeS3Backend(StorageBackend):
-    store_type = "s3"
-
-    def __init__(self):
-        self.captured = {}
-
-    def store(self, target, files, access_token):
-        materialised = [(name, content.read()) for name, content in files]
-        self.captured = {
-            "target": target,
-            "token": access_token,
-            "files": materialised,
-        }
-        prefix = target.key_prefix or ""
-        return [S3Coordinate(bucket=target.bucket, key=f"{prefix}{name}") for name, _ in materialised]
+_URL = f"/v1/entities/{ENTITY}/upload"
+_PREFIX = f"{PROJECT}/{ENTITY}/"
 
 
 def _descriptor(**kw) -> dict:
     return {"descriptor": json.dumps(kw)}
 
 
-def test_upload_writes_files_and_returns_coordinates(monkeypatch) -> None:
-    backend = _FakeS3Backend()
-    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: backend)
-    client = TestClient(app)
-
-    resp = client.post(
-        "/v1/upload",
-        data=_descriptor(store="s3", bucket="proj", key_prefix="models/run-1/"),
-        files=[("files", ("model.bin", b"weights", "application/octet-stream"))],
-        headers={"x-forwarded-access-token": "tok-1"},
+def _upload(entity_id=ENTITY, files=(("model.bin", b"weights"),), headers=None, **descriptor):
+    return TestClient(app, raise_server_exceptions=False).post(
+        f"/v1/entities/{entity_id}/upload",
+        data=_descriptor(**descriptor),
+        files=[("files", (name, content, "application/octet-stream")) for name, content in files],
+        headers=headers,
     )
 
+
+def _registry(**minio) -> dict:
+    return {"default_upload_store": "minio", "stores": [{**MINIO, **minio}, DCM4CHEE]}
+
+
+def test_upload_writes_under_the_layout_and_records_one_folder_location(s3, locations) -> None:
+    resp = _upload(files=[("model.bin", b"weights"), ("weights/layer1.bin", b"L1")])
+
     assert resp.status_code == 200
-    assert resp.json() == {
-        "coordinates": [
-            {
-                "type": "s3",
-                "bucket": "proj",
-                "key": "models/run-1/model.bin",
-                "region": None,
-                "endpoint_url": None,
-                "is_prefix": False,
-            }
+    location = {"store": "minio", "locator": {"key": _PREFIX, "is_prefix": True}}
+    assert resp.json() == location
+    assert s3.objects == {f"{_PREFIX}model.bin": b"weights", f"{_PREFIX}weights/layer1.bin": b"L1"}
+    assert locations == [SimpleNamespace(entity_id=UUID(ENTITY), store_id="minio", locator=location["locator"])]
+
+
+def test_upload_file_unit_records_the_object(s3, locations) -> None:
+    resp = _upload(files=[("../../report.txt", b"x")], unit="file", store="minio")
+
+    assert resp.status_code == 200
+    assert resp.json() == {"store": "minio", "locator": {"key": f"{_PREFIX}report.txt", "is_prefix": False}}
+    assert list(s3.objects) == [f"{_PREFIX}report.txt"]
+    assert [row.locator for row in locations] == [{"key": f"{_PREFIX}report.txt", "is_prefix": False}]
+
+
+def test_upload_twice_records_the_location_once(locations) -> None:
+    assert _upload().status_code == _upload().status_code == 200
+
+    assert len(locations) == 1
+
+
+def test_upload_that_fails_records_no_location(stores, locations) -> None:
+    ScriptedBackend(stores, _refuse(502))
+
+    assert _upload().status_code == 502
+    assert locations == []
+
+
+@pytest.mark.parametrize(
+    "headers, token",
+    [({"x-forwarded-access-token": "tok-1"}, "tok-1"), ({"Authorization": "Bearer tok-2"}, "tok-2"), ({}, None)],
+)
+def test_upload_looks_the_entity_up_with_the_caller_token(data_api, headers, token) -> None:
+    assert _upload(headers=headers).status_code == 200
+
+    [lookup] = data_api.requests
+    assert lookup.url == f"http://data-api.services.svc/v1/entities/{ENTITY}?metadata_keys=permissions"
+    assert lookup.headers.get("x-forwarded-access-token") == token
+
+
+def test_upload_for_an_unknown_entity_is_404_before_anything_is_written(s3, locations) -> None:
+    resp = _upload(entity_id="00000000-0000-4000-8000-000000000000")
+
+    assert (resp.status_code, resp.json()) == (404, {"detail": "Entity 00000000-0000-4000-8000-000000000000 not found"})
+    assert (s3.calls, locations) == ([], [])
+
+
+@pytest.mark.parametrize("answer", [httpx.Response(503), httpx.ConnectError("refused")], ids=["5xx", "unreachable"])
+def test_upload_data_api_failure_is_502(monkeypatch, s3, answer) -> None:
+    import functools
+
+    from app.services import entities
+    from data_api import DataClient
+
+    def handle(request):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr("data_api._http.backoff_delay", lambda attempt, factor: 0)
+    monkeypatch.setattr(entities, "DataClient", functools.partial(DataClient, transport=httpx.MockTransport(handle)))
+
+    assert _upload().status_code == 502
+    assert s3.calls == []
+
+
+def test_upload_entity_id_must_be_a_uuid() -> None:
+    assert _upload(entity_id="not-a-uuid").status_code == 422
+
+
+@pytest.mark.parametrize(
+    "descriptor, status, detail",
+    [
+        ({"store": "nowhere"}, 400, "Unknown store 'nowhere'"),
+        ({"store": "dcm4chee"}, 400, "Store 'dcm4chee' is read-only"),
+        ({"store": "archive"}, 400, "Store 'archive' is read-only"),
+        ({"store": "minio", "immutable": True}, 400, "Store 'minio' keeps no immutable objects"),
+    ],
+)
+def test_upload_store_must_take_the_upload(install_stores, s3, locations, descriptor, status, detail) -> None:
+    install_stores(
+        {
+            "default_upload_store": "minio",
+            "stores": [{**MINIO, "immutability": "never"}, DCM4CHEE, {**MINIO, "id": "archive", "layout": None}],
+        }
+    )
+
+    resp = _upload(**descriptor)
+
+    assert (resp.status_code, resp.json()["detail"]) == (status, detail)
+    assert (s3.calls, locations) == ([], [])
+
+
+@pytest.mark.parametrize(
+    "projects, status", [("*", 200), ([PROJECT], 200), (["6c1b0f4e-0000-4000-8000-000000000000"], 403)]
+)
+def test_upload_only_to_a_store_serving_the_entity_project(install_stores, s3, projects, status) -> None:
+    install_stores(_registry(projects=projects))
+
+    resp = _upload()
+
+    assert resp.status_code == status
+    if status == 403:
+        assert resp.json()["detail"] == "Store 'minio' does not serve the entity's project"
+        assert s3.calls == []
+
+
+@pytest.mark.parametrize(
+    "layout, metadata, status",
+    [
+        ("{project_id}/{entity_id}/{path}", {}, 200),
+        ("{entity_id}/{metadata.series.modality}/{path}", {"series": {"modality": "CT"}}, 200),
+        ("{entity_id}/{metadata.series.modality}/{path}", {}, 400),
+        ("{entity_id}/{metadata.series.modality}/{path}", {"series": {"modality": ".."}}, 400),
+    ],
+)
+def test_upload_layout_value_missing_or_unsafe_is_400(install_stores, data_api, s3, layout, metadata, status) -> None:
+    install_stores(_registry(layout=layout))
+    entity_id = data_api.add(**metadata)
+
+    resp = _upload(entity_id=entity_id)
+
+    assert resp.status_code == status
+    if status == 200:
+        modality = metadata.get("series", {}).get("modality")
+        assert list(s3.objects) == [
+            f"{entity_id}/{modality}/model.bin" if modality else f"{PROJECT}/{entity_id}/model.bin"
         ]
-    }
-    assert backend.captured["token"] == "tok-1"
-    assert backend.captured["files"] == [("model.bin", b"weights")]
-    assert backend.captured["target"].bucket == "proj"
+    else:
+        assert s3.calls == []
 
 
-def test_upload_forwards_unit_to_backend(monkeypatch) -> None:
-    backend = _FakeS3Backend()
-    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: backend)
-    client = TestClient(app)
+def test_upload_entity_without_project_is_400_for_a_layout_that_needs_it(data_api, s3) -> None:
+    resp = _upload(entity_id=data_api.add(project=None))
 
-    resp = client.post(
-        "/v1/upload",
-        data=_descriptor(store="s3", bucket="proj", key_prefix="p/", unit="file"),
-        files=[("files", ("report.txt", b"x", "application/octet-stream"))],
-        headers={"x-forwarded-access-token": "tok"},
+    assert (resp.status_code, resp.json()["detail"]) == (
+        400,
+        "The entity has no value for layout variable {project_id}",
     )
+    assert s3.calls == []
+
+
+@pytest.mark.parametrize("layout", ["{project_short_id}/{entity_id}/{path}", "{project_id}/{entity_id}/{path}"])
+def test_upload_asks_aii_for_the_short_project_id_only_when_the_layout_uses_it(install_stores, data_api, s3, layout):
+    install_stores(_registry(layout=layout))
+
+    assert _upload().status_code == 200
+
+    uses = "project_short_id" in layout
+    assert data_api.short_id_lookups == ([PROJECT] if uses else [])
+    assert list(s3.objects) == [f"{PROJECT[:8] if uses else PROJECT}/{ENTITY}/model.bin"]
+
+
+@pytest.mark.parametrize(
+    "layout, keys",
+    [
+        ("{project_short_id}/{entity_id}/{path}", ["permissions"]),
+        (
+            "{entity_id}/{metadata.series.modality}/{metadata.study.site}/{metadata.series.date}/{path}",
+            ["permissions", "series", "study"],
+        ),
+    ],
+)
+def test_upload_asks_data_api_only_for_the_metadata_it_reads(install_stores, data_api, s3, layout, keys) -> None:
+    install_stores(_registry(layout=layout))
+    entity_id = data_api.add(series={"modality": "CT", "date": "2026"}, study={"site": "x"}, other={"a": "b"})
+
+    assert _upload(entity_id=entity_id).status_code == 200
+    assert data_api.metadata_keys == [keys]
+
+
+@pytest.mark.parametrize(
+    "immutability, immutable, marked",
+    [("optional", False, False), ("optional", True, True), ("always", False, True), ("never", False, False)],
+)
+def test_upload_marks_objects_immutable(install_stores, s3, immutability, immutable, marked) -> None:
+    install_stores(_registry(immutability=immutability))
+
+    assert _upload(immutable=immutable).status_code == 200
+
+    assert s3.metadata == {f"{_PREFIX}model.bin": {"kaapana-immutable": "true"} if marked else {}}
+
+
+def test_upload_never_overwrites_an_immutable_object(s3, locations) -> None:
+    assert _upload(immutable=True).status_code == 200
+
+    resp = _upload(files=[("model.bin", b"other")])
+
+    assert (resp.status_code, resp.json()["detail"]) == (409, f"Object {_PREFIX}model.bin is immutable")
+    assert s3.objects == {f"{_PREFIX}model.bin": b"weights"}
+    assert len(locations) == 1  # only the first upload's
+
+
+def test_upload_overwrites_a_mutable_object(s3) -> None:
+    assert _upload().status_code == 200
+    assert _upload(files=[("model.bin", b"other")]).status_code == 200
+
+    assert s3.objects == {f"{_PREFIX}model.bin": b"other"}
+
+
+def _small_parts(monkeypatch) -> None:
+    """Store parts of 10 bytes, so a file of a few dozen bytes goes multipart; the request cap stays as it is."""
+    from app.config import Settings
+    from app.services.backends import s3 as s3_backend
+
+    monkeypatch.setattr(s3_backend, "_MIN_PART_SIZE", 10)
+    settings = Settings(max_upload_bytes=1000)
+    monkeypatch.setattr(s3_backend, "get_settings", lambda: settings)
+
+
+@pytest.mark.parametrize("size", [7, 25], ids=["one-put", "multipart"])
+def test_upload_repeated_after_its_location_was_not_recorded_records_it(monkeypatch, s3, locations, size) -> None:
+    """The immutable file is written, then recording the location fails; the repeat sends the same file."""
+    import app.api.v1 as api
+
+    _small_parts(monkeypatch)
+    record, failures = api.add_location, [ConnectionError("database unreachable")]
+
+    async def add_location(*args):
+        if failures:
+            raise failures.pop()
+        await record(*args)
+
+    monkeypatch.setattr(api, "add_location", add_location)
+    files = [("model.bin", bytes(range(size)))]
+
+    assert _upload(files=files, immutable=True).status_code == 500
+    assert locations == []
+    resp = _upload(files=files, immutable=True)
 
     assert resp.status_code == 200
-    assert backend.captured["target"].unit == "file"
+    assert [row.locator for row in locations] == [{"key": _PREFIX, "is_prefix": True}]
+    assert s3.objects == {f"{_PREFIX}model.bin": bytes(range(size))}
 
 
-def test_upload_forwards_bearer_token(monkeypatch) -> None:
-    backend = _FakeS3Backend()
-    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: backend)
-    client = TestClient(app)
+def test_upload_repeated_after_an_abort_completes_a_folder_of_immutable_files(monkeypatch, s3, locations) -> None:
+    _small_parts(monkeypatch)
+    files = [("s.bin", b"s" * 7), ("a.bin", b"a" * 25), ("b.bin", b"b" * 25)]
+    sent = b"".join(_file_head(name) + data + b"\r\n" for name, data in files[:2])
+    body = _field("descriptor", b'{"immutable": true}') + sent + _file_head("b.bin") + b"b" * 5
 
-    resp = client.post(
-        "/v1/upload",
-        data=_descriptor(store="s3", bucket="b"),
-        files=[("files", ("f.bin", b"x"))],
-        headers={"Authorization": "Bearer tok-2"},
-    )
+    assert _post_streamed(body).status_code == 400  # the body ends inside b.bin
+    assert (sorted(s3.objects), locations) == ([f"{_PREFIX}a.bin", f"{_PREFIX}s.bin"], [])
+    written = len(s3.calls)
+    resp = _upload(files=files, immutable=True)
+
     assert resp.status_code == 200
-    assert backend.captured["token"] == "tok-2"
+    assert s3.calls[written:] == [
+        ("CreateMultipartUpload", f"{_PREFIX}b.bin"),
+        ("CompleteMultipartUpload", f"{_PREFIX}b.bin"),
+    ]
+    assert s3.objects == {f"{_PREFIX}{name}": data for name, data in files}
+    assert [row.locator for row in locations] == [{"key": _PREFIX, "is_prefix": True}]
 
 
-def test_upload_maps_storage_error_to_its_status(monkeypatch) -> None:
-    # A backend StorageError (e.g. an S3 AccessDenied -> 403) must surface as
-    # that 4xx, not as FastAPI's default 500.
-    from app.services.backends.base import StorageError
+_STUDY, _SERIES = "1.2.826.0.1.7", "1.2.826.0.1.7.1"
+_INSTANCES = [(f"series/{n}.dcm", dicom_file(_STUDY, _SERIES, f"{_SERIES}.{n}")) for n in (1, 2)]
 
-    class _DenyingBackend(StorageBackend):
-        store_type = "s3"
 
-        def store(self, target, files, access_token):
-            raise StorageError(403, "Access Denied.")
+def _with_pacs_uploads(install_stores) -> None:
+    install_stores({"default_upload_store": "minio", "stores": [MINIO, {**DCM4CHEE, "uploads": True}]})
 
-    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: _DenyingBackend())
-    client = TestClient(app)
-    resp = client.post(
-        "/v1/upload",
-        data=_descriptor(store="s3", bucket="b"),
-        files=[("files", ("f.bin", b"x"))],
-        headers={"x-forwarded-access-token": "tok"},
-    )
-    assert resp.status_code == 403
-    assert resp.json()["detail"] == "Access Denied."
+
+@pytest.mark.parametrize(
+    "descriptor, detail",
+    [
+        ({"unit": "file"}, "Store 'dcm4chee' takes no uploads of unit 'file'"),
+        ({"immutable": True}, "Store 'dcm4chee' keeps no immutable objects"),
+    ],
+)
+def test_upload_to_a_pacs_store_is_one_series_the_pacs_keeps_as_it_decides(
+    install_stores, pacs, locations, descriptor, detail
+) -> None:
+    _with_pacs_uploads(install_stores)
+
+    resp = _upload(files=_INSTANCES, store="dcm4chee", **descriptor)
+
+    assert (resp.status_code, resp.json()["detail"]) == (400, detail)
+    assert (pacs.posts, locations) == ([], [])
+
+
+def test_upload_to_a_pacs_store_stows_the_instances_and_records_their_series(
+    install_stores, data_api, pacs, locations
+) -> None:
+    _with_pacs_uploads(install_stores)
+
+    resp = _upload(files=_INSTANCES, store="dcm4chee")
+
+    location = {"store": "dcm4chee", "locator": {"study_uid": _STUDY, "series_uid": _SERIES}}
+    assert (resp.status_code, resp.json()) == (200, location)
+    assert data_api.metadata_keys == [["permissions"]]
+    assert pacs.instances() == [data for _, data in _INSTANCES]
+    assert locations == [SimpleNamespace(entity_id=UUID(ENTITY), store_id="dcm4chee", locator=location["locator"])]
+
+
+def test_upload_to_a_pacs_store_repeated_succeeds(install_stores, pacs, locations) -> None:
+    """dcm4chee answers 200 for an instance it holds already, so a repeat after a failure completes the series."""
+    _with_pacs_uploads(install_stores)
+
+    assert [_upload(files=_INSTANCES, store="dcm4chee").status_code for _ in range(2)] == [200, 200]
+
+    assert len(pacs.posts) == 4
+    assert len(locations) == 1
+
+
+def test_upload_to_a_pacs_store_that_answers_with_a_redirect_is_502(install_stores, pacs, locations) -> None:
+    """A proxy in front of the PACS redirecting to a login page: no instance was stored."""
+    _with_pacs_uploads(install_stores)
+    pacs.status = 302
+
+    resp = _upload(files=_INSTANCES, store="dcm4chee")
+
+    assert (resp.status_code, resp.json()["detail"]) == (502, "DICOMweb STOW-RS answered HTTP 302")
+    assert locations == []
+
+
+@pytest.mark.parametrize(
+    "second, detail",
+    [
+        (b"no DICOM", "b.dcm is no DICOM file with a study and a series instance UID"),
+        (
+            dicom_file(_STUDY, f"{_SERIES}9", f"{_SERIES}9.1"),
+            f"b.dcm is not in the series of the upload's first file, {_SERIES}",
+        ),
+    ],
+    ids=["not-dicom", "other-series"],
+)
+def test_upload_to_a_pacs_store_refuses_a_file_of_no_or_another_series_with_422(
+    install_stores, pacs, locations, second, detail
+) -> None:
+    _with_pacs_uploads(install_stores)
+    [(_, first), _] = _INSTANCES
+
+    resp = _upload(files=[("a.dcm", first), ("b.dcm", second)], store="dcm4chee")
+
+    assert (resp.status_code, resp.json()["detail"]) == (422, detail)
+    assert pacs.instances() == [first]  # the PACS keeps what was sent before
+    assert locations == []
+
+
+def _refuse(status):
+    def store(prefix, unit, immutable, files):
+        raise StorageError(status, "store failed")
+
+    return store
+
+
+def test_upload_maps_storage_error_to_its_status(stores) -> None:
+    # A backend StorageError (e.g. an S3 AccessDenied -> 403) must surface as that 4xx, not as FastAPI's default 500.
+    ScriptedBackend(stores, _refuse(403))
+
+    resp = _upload()
+
+    assert (resp.status_code, resp.json()["detail"]) == (403, "store failed")
 
 
 @pytest.mark.parametrize("status, logged", [(502, True), (403, False)])
-def test_upload_logs_only_store_side_failures(monkeypatch, caplog, status, logged) -> None:
-    from app.services.backends.base import StorageError
-
-    class _FailingBackend(StorageBackend):
-        store_type = "s3"
-
-        def store(self, target, files, access_token):
-            raise StorageError(status, "store failed")
-
-    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: _FailingBackend())
-    client = TestClient(app, raise_server_exceptions=False)
+def test_upload_logs_only_store_side_failures(stores, caplog, status, logged) -> None:
+    ScriptedBackend(stores, _refuse(status))
     with caplog.at_level(logging.WARNING, logger="app.api.v1"):
-        resp = client.post(
-            "/v1/upload",
-            data=_descriptor(store="s3", bucket="b"),
-            files=[("files", ("f.bin", b"x"))],
-            headers={"x-forwarded-access-token": "tok"},
-        )
+        resp = _upload()
 
     assert resp.status_code == status
     warnings = [r for r in caplog.records if r.name == "app.api.v1" and r.levelno == logging.WARNING]
     assert bool(warnings) is logged
 
 
-def test_upload_rejects_unsupported_store(monkeypatch) -> None:
-    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: None)
-    client = TestClient(app)
-    resp = client.post(
-        "/v1/upload",
-        data=_descriptor(store="s3", bucket="b"),
-        files=[("files", ("f.bin", b"x"))],
-    )
-    assert resp.status_code == 400
+@pytest.mark.parametrize(
+    "descriptor", ['{"store": "minio", "bucket": "b"}', '{"unit": "files"}', '{"immutable": "maybe"}', "not-json"]
+)
+def test_upload_rejects_invalid_descriptor(s3, descriptor) -> None:
+    resp = TestClient(app).post(_URL, data={"descriptor": descriptor}, files=[("files", ("f.bin", b"x"))])
 
-
-def test_upload_rejects_invalid_descriptor() -> None:
-    client = TestClient(app)
-    # Unknown store discriminator -> validation error -> 422.
-    resp = client.post(
-        "/v1/upload",
-        data=_descriptor(store="floppy", path="/dev/null"),
-        files=[("files", ("f.bin", b"x"))],
-    )
     assert resp.status_code == 422
-
-    # Not even JSON.
-    resp = client.post(
-        "/v1/upload",
-        data={"descriptor": "not-json"},
-        files=[("files", ("f.bin", b"x"))],
-    )
-    assert resp.status_code == 422
-
-
-def _dicom(**attributes) -> bytes:
-    pydicom = pytest.importorskip("pydicom")
-    ds = pydicom.Dataset()
-    ds.SOPClassUID = pydicom.uid.SecondaryCaptureImageStorage
-    ds.SOPInstanceUID = "1.2.3.4.5"
-    for keyword, value in attributes.items():
-        setattr(ds, keyword, value)
-    ds.file_meta = pydicom.dataset.FileMetaDataset()
-    ds.file_meta.TransferSyntaxUID = pydicom.uid.ExplicitVRLittleEndian
-    buf = io.BytesIO()
-    ds.save_as(buf, enforce_file_format=True)
-    return buf.getvalue()
-
-
-@pytest.mark.parametrize("store", ["s3", "pacs"])
-def test_upload_without_token_is_401(monkeypatch, store) -> None:
-    requests = pytest.importorskip("requests")
-    sent: list = []
-    monkeypatch.setattr(requests, "post", lambda *args, **kwargs: sent.append(args))
-    if store == "s3":
-        descriptor, content = _descriptor(store="s3", bucket="b", key_prefix="p/"), b"x"
-    else:
-        descriptor = _descriptor(store="pacs", pacs_id="http://pacs")
-        content = _dicom(StudyInstanceUID="1.2.3", SeriesInstanceUID="1.2.3.4")
-
-    client = TestClient(app, raise_server_exceptions=False)
-    resp = client.post("/v1/upload", data=descriptor, files=[("files", ("f.dcm", content))])
-
-    assert resp.status_code == 401
-    assert resp.json()["detail"] == "Missing access token"
-    assert sent == []
-
-
-@pytest.mark.parametrize("kind", ["not-dicom", "no-uids"])
-def test_upload_rejects_non_dicom_for_pacs_with_400(kind) -> None:
-    pytest.importorskip("pydicom")
-    content = b"not dicom" if kind == "not-dicom" else _dicom()
-    client = TestClient(app, raise_server_exceptions=False)
-    resp = client.post(
-        "/v1/upload",
-        data=_descriptor(store="pacs", pacs_id="http://pacs"),
-        files=[("files", ("f.dcm", content))],
-        headers={"x-forwarded-access-token": "tok"},
-    )
-    assert resp.status_code == 400
-    assert "not a DICOM instance" in resp.json()["detail"]
+    assert resp.json()["detail"].startswith("Invalid descriptor")
+    assert s3.calls == []
 
 
 def _limit(monkeypatch, max_upload_bytes: int) -> None:
@@ -240,24 +438,21 @@ def _file_head(filename: str) -> bytes:
     return f'--{_BOUNDARY}\r\nContent-Disposition: form-data; name="files"; filename="{filename}"\r\n\r\n'.encode()
 
 
-_DESCRIPTOR = _field("descriptor", b'{"store":"s3","bucket":"b","key_prefix":"p/"}')
+_DESCRIPTOR = _field("descriptor", b'{"store":"minio"}')
 _END = f"\r\n--{_BOUNDARY}--\r\n".encode()
 
 
-class _ReadingBackend(StorageBackend):
+class _ReadingBackend(ScriptedBackend):
     """Reads every file in 64 KiB steps, recording each step and how the upload ended."""
 
-    store_type = "s3"
-
-    def __init__(self, fail_after: int = 0):
+    def __init__(self, stores, fail_after: int = 0):
+        super().__init__(stores)
         self.first_bytes = threading.Event()
         self.read = 0
         self.outcome = None
         self.fail_after = fail_after
 
-    def store(self, target, files, access_token):
-        from app.services.backends.base import StorageError
-
+    def store(self, prefix, unit, immutable, files):
         try:
             for _name, reader in files:
                 while chunk := reader.read(1 << 16):
@@ -269,7 +464,7 @@ class _ReadingBackend(StorageBackend):
             self.outcome = type(exc).__name__
             raise
         self.outcome = "complete"
-        return []
+        return S3Locator(key=prefix, is_prefix=True)
 
 
 def _within(make_coro, seconds: float = 10):
@@ -297,14 +492,13 @@ def _post_streamed(body, headers=_HEADERS, seconds: float = 10) -> httpx.Respons
     async def _run():
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://s") as client:
-            return await client.post("/v1/upload", content=body() if callable(body) else body, headers=headers)
+            return await client.post(_URL, content=body() if callable(body) else body, headers=headers)
 
     return _within(_run, seconds)
 
 
-def test_upload_reaches_the_store_while_the_body_is_still_arriving(monkeypatch) -> None:
-    backend = _ReadingBackend()
-    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: backend)
+def test_upload_reaches_the_store_while_the_body_is_still_arriving(stores) -> None:
+    backend = _ReadingBackend(stores)
 
     async def chunks():
         yield _DESCRIPTOR + _file_head("model.bin") + b"x" * (1 << 20)
@@ -323,9 +517,8 @@ def test_upload_reaches_the_store_while_the_body_is_still_arriving(monkeypatch) 
     assert backend.outcome == "complete"
 
 
-def test_upload_without_content_length_is_counted_against_the_cap(monkeypatch) -> None:
-    backend = _ReadingBackend()
-    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: backend)
+def test_upload_without_content_length_is_counted_against_the_cap(monkeypatch, stores) -> None:
+    backend = _ReadingBackend(stores)
     _limit(monkeypatch, 3 << 20)
 
     async def chunks():
@@ -342,9 +535,8 @@ def test_upload_without_content_length_is_counted_against_the_cap(monkeypatch) -
     assert backend.read < 3 << 20
 
 
-def test_upload_over_the_declared_cap_never_reaches_the_store(monkeypatch) -> None:
-    backend = _ReadingBackend()
-    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: backend)
+def test_upload_over_the_declared_cap_never_reaches_the_store(monkeypatch, stores) -> None:
+    backend = _ReadingBackend(stores)
     head, tail = _DESCRIPTOR + _file_head("model.bin"), b"x" * (2 << 20) + _END
     _limit(monkeypatch, len(head) + len(tail) - 1)
 
@@ -360,9 +552,8 @@ def test_upload_over_the_declared_cap_never_reaches_the_store(monkeypatch) -> No
 
 @pytest.mark.parametrize("framing", ["content-length", "chunked"])
 @pytest.mark.parametrize("over, status", [(0, 200), (1, 413)], ids=["at-the-cap", "one-byte-over"])
-def test_upload_cap_boundary(monkeypatch, framing, over, status) -> None:
-    backend = _ReadingBackend()
-    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: backend)
+def test_upload_cap_boundary(monkeypatch, stores, framing, over, status) -> None:
+    _ReadingBackend(stores)
     body = _DESCRIPTOR + _file_head("model.bin") + b"x" * 1000 + _END
     _limit(monkeypatch, len(body) - over)
 
@@ -376,11 +567,11 @@ def test_upload_cap_boundary(monkeypatch, framing, over, status) -> None:
 
 
 @pytest.mark.parametrize("over, status", [(0, 200), (1, 400)], ids=["at-the-cap", "one-byte-over"])
-def test_upload_descriptor_size_boundary(monkeypatch, over, status) -> None:
+def test_upload_descriptor_size_boundary(stores, over, status) -> None:
     from app.services.upload import _MAX_FIELD_BYTES
 
-    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: _ReadingBackend())
-    descriptor = b'{"store":"s3","bucket":"b","key_prefix":"p/"}'
+    _ReadingBackend(stores)
+    descriptor = b'{"store":"minio"}'
     descriptor += b" " * (_MAX_FIELD_BYTES + over - len(descriptor))
 
     resp = _post_streamed(_field("descriptor", descriptor) + _file_head("model.bin") + b"x" + _END)
@@ -388,9 +579,8 @@ def test_upload_descriptor_size_boundary(monkeypatch, over, status) -> None:
     assert resp.status_code == status
 
 
-def test_upload_skips_other_fields_without_buffering_them(monkeypatch) -> None:
-    backend = _ReadingBackend()
-    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: backend)
+def test_upload_skips_other_fields_without_buffering_them(stores) -> None:
+    backend = _ReadingBackend(stores)
     from app.services.upload import _MAX_FIELD_BYTES
 
     others = _field("note", b"n" * (_MAX_FIELD_BYTES + 1)) + b"".join(_field(f"f{i}", b"v" * 1000) for i in range(100))
@@ -401,9 +591,8 @@ def test_upload_skips_other_fields_without_buffering_them(monkeypatch) -> None:
     assert backend.read == 1
 
 
-def test_upload_answers_when_the_store_fails_while_the_queue_is_full(monkeypatch) -> None:
-    backend = _ReadingBackend(fail_after=1)
-    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: backend)
+def test_upload_answers_when_the_store_fails_while_the_queue_is_full(stores) -> None:
+    backend = _ReadingBackend(stores, fail_after=1)
 
     async def chunks():
         yield _DESCRIPTOR + _file_head("model.bin")
@@ -417,24 +606,22 @@ def test_upload_answers_when_the_store_fails_while_the_queue_is_full(monkeypatch
     assert backend.outcome == "StorageError"
 
 
-def test_uploads_beyond_the_limit_wait_and_leave_threads_for_other_requests(monkeypatch) -> None:
+def test_uploads_beyond_the_limit_wait_and_leave_threads_for_other_requests(monkeypatch, stores, locations) -> None:
     import anyio
 
     release = threading.Event()
     stored: list = []
 
-    class _SlowBackend(StorageBackend):
-        store_type = "s3"
+    def slow_store(prefix, unit, immutable, files):
+        stored.append([reader.read() for _name, reader in files])
+        release.wait(10)
+        return S3Locator(key=prefix, is_prefix=True)
 
-        def store(self, target, files, access_token):
-            stored.append([reader.read() for _name, reader in files])
-            release.wait(10)
-            return []
+    def fetch(locator):
+        yield "f.bin", 1, iter([b"x"])
 
-        def fetch(self, coordinate, access_token):
-            yield "f.bin", 1, iter([b"x"])
-
-    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: _SlowBackend())
+    ScriptedBackend(stores, slow_store, fetch)
+    locations.append(SimpleNamespace(entity_id=UUID(ENTITY), store_id="minio", locator={"key": "k"}))
     body = _DESCRIPTOR + _file_head("model.bin") + b"x" + _END
     pulled: list = []
 
@@ -450,18 +637,12 @@ def test_uploads_beyond_the_limit_wait_and_leave_threads_for_other_requests(monk
         monkeypatch.setattr("app.services.upload._UPLOADS", anyio.CapacityLimiter(1))
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://s") as client:
-            uploads = [asyncio.ensure_future(client.post("/v1/upload", content=body, headers=_HEADERS)) for _ in "ab"]
+            uploads = [asyncio.ensure_future(client.post(_URL, content=body, headers=_HEADERS)) for _ in "ab"]
             await asyncio.sleep(0.2)
-            uploads.append(asyncio.ensure_future(client.post("/v1/upload", content=chunks(), headers=_HEADERS)))
+            uploads.append(asyncio.ensure_future(client.post(_URL, content=chunks(), headers=_HEADERS)))
             await asyncio.sleep(0.5)
             health = await asyncio.wait_for(client.get("/v1/health"), 2)
-            download = await asyncio.wait_for(
-                client.post(
-                    "/v1/download",
-                    json={"items": [{"id": "e", "coordinates": [{"type": "s3", "bucket": "b", "key": "k"}]}]},
-                ),
-                2,
-            )
+            download = await asyncio.wait_for(client.post("/v1/download", json={"entity_ids": [ENTITY]}), 2)
             running, pulled_while_waiting = len(stored), len(pulled)
             release.set()
             answers = await asyncio.gather(*uploads)
@@ -470,27 +651,25 @@ def test_uploads_beyond_the_limit_wait_and_leave_threads_for_other_requests(monk
     health, download, running, pulled_while_waiting, answers = _within(scenario, 15)
 
     assert (health.status_code, download.status_code) == (200, 200)
+    assert b"f.bin" in download.content
     assert running == 1  # the other two wait for the slot
     assert pulled_while_waiting == 0  # a waiting upload reads none of its file data
     assert [answer.status_code for answer in answers] == [200, 200, 200]
     assert stored[-1] == [b"x" * (50 << 16)]
 
 
-def test_upload_that_gets_no_slot_in_time_is_answered_503_and_none_of_its_files_is_read(monkeypatch) -> None:
+def test_upload_that_gets_no_slot_in_time_is_answered_503_and_none_of_its_files_is_read(monkeypatch, stores) -> None:
     import anyio
 
     release = threading.Event()
     stored: list = []
 
-    class _SlowBackend(StorageBackend):
-        store_type = "s3"
+    def slow_store(prefix, unit, immutable, files):
+        stored.append([reader.read() for _name, reader in files])
+        release.wait(10)
+        return S3Locator(key=prefix, is_prefix=True)
 
-        def store(self, target, files, access_token):
-            stored.append([reader.read() for _name, reader in files])
-            release.wait(10)
-            return []
-
-    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: _SlowBackend())
+    ScriptedBackend(stores, slow_store)
     monkeypatch.setattr("app.services.upload.SLOT_WAIT_SECONDS", 0.3)
     body = _DESCRIPTOR + _file_head("model.bin") + b"x" + _END
     pulled: list = []
@@ -507,11 +686,11 @@ def test_upload_that_gets_no_slot_in_time_is_answered_503_and_none_of_its_files_
         monkeypatch.setattr("app.services.upload._UPLOADS", slot)
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://s") as client:
-            holder = asyncio.ensure_future(client.post("/v1/upload", content=body, headers=_HEADERS))
+            holder = asyncio.ensure_future(client.post(_URL, content=body, headers=_HEADERS))
             await asyncio.sleep(0.2)
-            refused = await client.post("/v1/upload", content=chunks(), headers=_HEADERS)
+            refused = await client.post(_URL, content=chunks(), headers=_HEADERS)
             release.set()
-            answers = [await holder, await client.post("/v1/upload", content=body, headers=_HEADERS)]
+            answers = [await holder, await client.post(_URL, content=body, headers=_HEADERS)]
         return refused, answers, slot.borrowed_tokens
 
     refused, answers, borrowed = _within(scenario, 5)
@@ -525,17 +704,16 @@ def test_upload_that_gets_no_slot_in_time_is_answered_503_and_none_of_its_files_
 
 
 @pytest.mark.parametrize("ending, status", [("client-leaves", 499), ("over-the-cap", 413), ("client-stalls", 408)])
-def test_upload_that_ends_early_keeps_finished_files_and_aborts_the_one_in_flight(monkeypatch, ending, status) -> None:
-    pytest.importorskip("boto3")
+def test_upload_that_ends_early_keeps_finished_files_and_aborts_the_one_in_flight(
+    monkeypatch, s3, ending, status
+) -> None:
     from app.config import Settings
-    from app.services.backends import s3
-    from test_backends import _FakeS3
+    from app.services.backends import s3 as s3_backend
 
-    client = _FakeS3()
-    monkeypatch.setattr(s3, "_s3_client", lambda token, endpoint: client)
-    monkeypatch.setattr(s3, "_MIN_PART_SIZE", 64 << 10)
+    client = s3
+    monkeypatch.setattr(s3_backend, "_MIN_PART_SIZE", 64 << 10)
     settings = Settings(max_upload_bytes=1000)  # parts of _MIN_PART_SIZE
-    monkeypatch.setattr(s3, "get_settings", lambda: settings)
+    monkeypatch.setattr(s3_backend, "get_settings", lambda: settings)
     monkeypatch.setattr("app.services.upload._IDLE_SECONDS", 0.3, raising=False)
     head = _DESCRIPTOR + _file_head("a.bin") + b"a" * 100 + b"\r\n" + _file_head("b.bin")
     sent: list = []
@@ -560,8 +738,8 @@ def test_upload_that_ends_early_keeps_finished_files_and_aborts_the_one_in_fligh
             "http_version": "1.1",
             "method": "POST",
             "scheme": "http",
-            "path": "/v1/upload",
-            "raw_path": b"/v1/upload",
+            "path": _URL,
+            "raw_path": _URL.encode(),
             "query_string": b"",
             "root_path": "",
             "headers": [(k.encode(), v.encode()) for k, v in _HEADERS.items()],
@@ -583,25 +761,24 @@ def test_upload_that_ends_early_keeps_finished_files_and_aborts_the_one_in_fligh
         answered = _post_streamed(chunks).status_code
 
     assert answered == status
-    assert client.objects == {"p/a.bin": b"a" * 100}
+    assert client.objects == {f"{_PREFIX}a.bin": b"a" * 100}
     assert client.uploads == {}
-    assert ("AbortMultipartUpload", "p/b.bin") in client.calls
+    assert ("AbortMultipartUpload", f"{_PREFIX}b.bin") in client.calls
     assert not [call for call in client.calls if call[0] == "DeleteObject"]
 
 
 @pytest.mark.parametrize("waiting", [False, True], ids=["while-writing", "while-waiting-for-a-slot"])
-def test_upload_cancelled_at_shutdown_keeps_finished_files_and_aborts_the_one_in_flight(monkeypatch, waiting) -> None:
-    pytest.importorskip("boto3")
+def test_upload_cancelled_at_shutdown_keeps_finished_files_and_aborts_the_one_in_flight(
+    monkeypatch, s3, waiting
+) -> None:
     import anyio
     from app.config import Settings
-    from app.services.backends import s3
-    from test_backends import _FakeS3
+    from app.services.backends import s3 as s3_backend
 
-    client = _FakeS3()
-    monkeypatch.setattr(s3, "_s3_client", lambda token, endpoint: client)
-    monkeypatch.setattr(s3, "_MIN_PART_SIZE", 64 << 10)
+    client = s3
+    monkeypatch.setattr(s3_backend, "_MIN_PART_SIZE", 64 << 10)
     settings = Settings(max_upload_bytes=1000)  # parts of _MIN_PART_SIZE
-    monkeypatch.setattr(s3, "get_settings", lambda: settings)
+    monkeypatch.setattr(s3_backend, "get_settings", lambda: settings)
     pulled: list = []
 
     async def chunks():
@@ -617,7 +794,7 @@ def test_upload_cancelled_at_shutdown_keeps_finished_files_and_aborts_the_one_in
             await slot.acquire()  # another upload holds the only slot
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://s") as http:
-            request = asyncio.ensure_future(http.post("/v1/upload", content=chunks(), headers=_HEADERS))
+            request = asyncio.ensure_future(http.post(_URL, content=chunks(), headers=_HEADERS))
             if waiting:
                 await asyncio.sleep(0.3)
             while not waiting and not any(client.uploads.values()):
@@ -639,12 +816,13 @@ def test_upload_cancelled_at_shutdown_keeps_finished_files_and_aborts_the_one_in
         assert pulled_while_waiting == 0  # a waiting upload reads none of its files
         assert client.calls == []
     else:
-        assert client.objects == {"p/a.bin": b"a" * 100}
-        assert ("AbortMultipartUpload", "p/b.bin") in client.calls
+        assert client.objects == {f"{_PREFIX}a.bin": b"a" * 100}
+        assert ("AbortMultipartUpload", f"{_PREFIX}b.bin") in client.calls
 
 
 def test_upload_contract_is_in_the_api_docs() -> None:
-    schema = app.openapi()["paths"]["/v1/upload"]["post"]["requestBody"]["content"]["multipart/form-data"]["schema"]
+    path = app.openapi()["paths"]["/v1/entities/{entity_id}/upload"]
+    schema = path["post"]["requestBody"]["content"]["multipart/form-data"]["schema"]
 
     assert set(schema["properties"]) == {"descriptor", "files"}
     assert schema["required"] == ["descriptor", "files"]
@@ -661,9 +839,8 @@ def test_part_reader_fills_each_read_across_chunks() -> None:
     assert reader.read(10) == b""
 
 
-def test_upload_store_failure_mid_stream_keeps_its_status(monkeypatch) -> None:
-    backend = _ReadingBackend(fail_after=1 << 20)
-    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: backend)
+def test_upload_store_failure_mid_stream_keeps_its_status(stores) -> None:
+    _ReadingBackend(stores, fail_after=1 << 20)
     body = _DESCRIPTOR + _file_head("model.bin") + b"x" * (4 << 20) + _END
 
     resp = _post_streamed(body)
@@ -672,8 +849,8 @@ def test_upload_store_failure_mid_stream_keeps_its_status(monkeypatch) -> None:
     assert resp.json()["detail"] == "Object store request failed"
 
 
-def test_upload_needs_the_descriptor_before_the_files(monkeypatch) -> None:
-    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: _ReadingBackend())
+def test_upload_needs_the_descriptor_before_the_files(stores) -> None:
+    _ReadingBackend(stores)
     body = _file_head("model.bin") + b"x\r\n" + _DESCRIPTOR[:-2] + _END
 
     resp = _post_streamed(body)
@@ -682,9 +859,8 @@ def test_upload_needs_the_descriptor_before_the_files(monkeypatch) -> None:
     assert resp.json()["detail"] == "The descriptor field must come before the files"
 
 
-def test_upload_truncated_body_aborts_the_store_write(monkeypatch) -> None:
-    backend = _ReadingBackend()
-    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: backend)
+def test_upload_truncated_body_aborts_the_store_write(stores) -> None:
+    backend = _ReadingBackend(stores)
     body = _DESCRIPTOR + _file_head("model.bin") + b"x" * (1 << 20)  # no closing boundary
 
     resp = _post_streamed(body)
@@ -693,9 +869,8 @@ def test_upload_truncated_body_aborts_the_store_write(monkeypatch) -> None:
     assert backend.outcome == "UploadAborted"
 
 
-def test_upload_client_disconnect_aborts_the_store_write(monkeypatch) -> None:
-    backend = _ReadingBackend()
-    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: backend)
+def test_upload_client_disconnect_aborts_the_store_write(stores) -> None:
+    backend = _ReadingBackend(stores)
     messages = [
         {"type": "http.request", "body": _DESCRIPTOR + _file_head("model.bin") + b"x" * (1 << 20), "more_body": True},
         {"type": "http.disconnect"},
@@ -707,8 +882,8 @@ def test_upload_client_disconnect_aborts_the_store_write(monkeypatch) -> None:
         "http_version": "1.1",
         "method": "POST",
         "scheme": "http",
-        "path": "/v1/upload",
-        "raw_path": b"/v1/upload",
+        "path": _URL,
+        "raw_path": _URL.encode(),
         "query_string": b"",
         "root_path": "",
         "headers": [(k.encode(), v.encode()) for k, v in _HEADERS.items()],
@@ -733,9 +908,8 @@ def test_upload_client_disconnect_aborts_the_store_write(monkeypatch) -> None:
     [(_DESCRIPTOR[:20], None), (_DESCRIPTOR + _file_head("model.bin") + b"x" * 1000, "UploadAborted")],
     ids=["before-the-files", "inside-a-file"],
 )
-def test_upload_stalled_client_gets_408_and_releases_the_store_write(monkeypatch, head, outcome) -> None:
-    backend = _ReadingBackend()
-    monkeypatch.setattr("app.api.v1.get_backend", lambda store_type: backend)
+def test_upload_stalled_client_gets_408_and_releases_the_store_write(monkeypatch, stores, head, outcome) -> None:
+    backend = _ReadingBackend(stores)
     monkeypatch.setattr("app.services.upload._IDLE_SECONDS", 0.2, raising=False)
 
     async def chunks():

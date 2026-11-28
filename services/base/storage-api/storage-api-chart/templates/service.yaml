@@ -1,8 +1,5 @@
 ---
-# Internal-only Service. No Ingress is exposed for v1: storage-api forwards the
-# caller's access token but has no auth of its own yet, so it must stay
-# cluster-internal until the platform authorization model lands. The future UI
-# bulk-download button will add an Ingress at that point.
+# Internal-only Service: no Ingress until storage-api authorizes requests itself.
 apiVersion: v1
 kind: Service
 metadata:

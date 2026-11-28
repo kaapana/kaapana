@@ -27,3 +27,11 @@ spec:
       - podSelector:
           matchLabels:
             app.kubernetes.io/name: dicom-web-filter
+  - ports:
+      - protocol: TCP
+        port: 8080
+    from:
+      - podSelector:
+          matchLabels:
+            app.kubernetes.io/name: storage-api
+            app.kubernetes.io/component: api

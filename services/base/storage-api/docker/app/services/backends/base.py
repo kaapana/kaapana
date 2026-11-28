@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from typing import BinaryIO, Iterable, Iterator, List, Optional, Tuple
+from typing import BinaryIO, Iterable, Iterator, Optional, Tuple, Type
+
+from pydantic import BaseModel
 
 
 class StorageError(Exception):
@@ -18,17 +20,15 @@ class StorageError(Exception):
 
 
 class StorageBackend:
-    """Move raw bytes to/from a single store, store-agnostically.
+    """Move raw bytes to/from one store of the registry, with storage-api's own access to it."""
 
-    Implementations are stateless singletons; the per-request access token is
-    passed into :meth:`fetch`/:meth:`store` so the service holds no credentials
-    of its own.
-    """
+    locator_model: Type[BaseModel]
 
-    store_type: str = ""
+    def __init__(self, config) -> None:
+        self.config = config
 
-    def fetch(self, coordinate, access_token: Optional[str]) -> Iterator[Tuple[str, int, Iterator[bytes]]]:
-        """Yield ``(relative_path, size, chunks)`` for the data at ``coordinate``.
+    def fetch(self, locator) -> Iterator[Tuple[str, int, Iterator[bytes]]]:
+        """Yield ``(relative_path, size, chunks)`` for the data at ``locator``.
 
         ``size`` is the exact byte length (mandatory — tar headers declare it
         before the body); ``chunks`` is a lazy iterator streamed straight from
@@ -39,16 +39,16 @@ class StorageBackend:
 
     def store(
         self,
-        target,
+        prefix: Optional[str],
+        unit: str,
+        immutable: bool,
         files: Iterable[Tuple[str, BinaryIO]],
-        access_token: Optional[str],
-    ) -> List:
-        """Write ``(filename, reader)`` files to ``target`` and return the
-        concrete storage coordinates the bytes are now addressable by.
+    ) -> BaseModel:
+        """Write ``(filename, reader)`` files and return the ``locator_model`` of what was written.
 
-        ``files`` is lazy and ``reader`` delivers the bytes while the request is
-        still arriving, size unknown: read each file to its end before asking for
-        the next. A reader raises ``UploadAborted`` if the request stops early;
-        let it propagate so a half-written object is not completed.
+        ``prefix`` is the entity's path from the store's layout, None for a store without one. ``files`` is lazy
+        and ``reader`` delivers the bytes while the request is still arriving, size unknown: read each file to its
+        end before asking for the next. A reader raises ``UploadAborted`` if the request stops early; let it
+        propagate so a half-written object is not completed.
         """
         raise NotImplementedError

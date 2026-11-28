@@ -18,6 +18,17 @@ spec:
         app.kubernetes.io/name: storage-api
         app.kubernetes.io/component: api
     spec:
+      initContainers:
+          - name: init-storage-api
+            image: "{{ .Values.global.registry_url }}/service-checker:{{ .Values.global.kaapana_build_version }}"
+            imagePullPolicy:  {{ .Values.global.pull_policy_images }}
+            env:
+              - name: WAIT
+                value: "{{ .Values.kaapana_database.appName | default .Chart.Name }}-database-,{{ .Values.kaapana_database.appName | default .Chart.Name }}-database-service.{{  .Values.global.services_namespace  }}.svc,5432;minio,minio-service.{{  .Values.global.services_namespace  }}.svc,9000"
+              - name: DELAY
+                value: "2"
+              - name: TIMEOUT
+                value: "10"
       containers:
       - name: storage-api
         image: "{{ .Values.global.registry_url }}/storage-api:{{ .Values.global.kaapana_build_version }}"
@@ -33,20 +44,14 @@ spec:
           value: "4"
         - name: LOG_LEVEL
           value: INFO
-        - name: DICOM_WADORS_ENDPOINT
-          value: "http://dicom-web-filter-service.{{ .Values.global.services_namespace }}.svc:8080"
-        - name: DICOM_STOWRS_ENDPOINT
-          value: "http://dicom-web-filter-service.{{ .Values.global.services_namespace }}.svc:8080"
-        # A killed worker or a refused abort leaves unfinished multipart uploads in the store: give the
-        # buckets a lifecycle rule that aborts incomplete multipart uploads (or rely on the store's own expiry).
-        - name: S3_ENDPOINT_URL
-          value: "http://minio-service.{{ .Values.global.services_namespace }}.svc:9000"
-        - name: S3_CONNECT_TIMEOUT
-          value: "10"
-        - name: S3_READ_TIMEOUT
-          value: "60"
-        - name: S3_MAX_ATTEMPTS
-          value: "4"
+        - name: DATABASE_URL
+          value: "postgresql+asyncpg://{{ .Values.kaapana_database.postgres_user}}:{{ .Values.kaapana_database.postgres_password}}@{{ .Values.kaapana_database.appName | default .Chart.Name }}-database-service.{{ .Values.global.services_namespace }}.svc:5432"
+        - name: STORE_REGISTRY_FILE
+          value: /etc/storage-api/stores.yaml
+        - name: DATA_API_URL
+          value: "http://data-api.{{ .Values.global.services_namespace }}.svc/v1"
+        - name: AII_URL
+          value: "http://aii-service.{{ .Values.global.services_namespace }}.svc:8080"
         # Also sets the multipart part size (cap / 10000, at least 8 MiB); an S3 upload holds about five parts in memory.
         - name: MAX_UPLOAD_BYTES
           value: "10737418240"
@@ -57,6 +62,9 @@ spec:
         volumeMounts:
         - name: tmp
           mountPath: /tmp
+        - name: stores
+          mountPath: /etc/storage-api
+          readOnly: true
 {{- if .Values.global.dev_files }}
         - name: storage-api-dev
           mountPath: /app
@@ -76,6 +84,9 @@ spec:
       volumes:
       - name: tmp
         emptyDir: {}
+      - name: stores
+        secret:
+          secretName: storage-api-stores
 {{- if .Values.global.dev_files }}
       - name: storage-api-dev
         persistentVolumeClaim:

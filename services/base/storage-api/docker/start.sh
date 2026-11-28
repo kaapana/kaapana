@@ -11,6 +11,9 @@ WORKERS=${WORKERS:-4}
 PORT=${PORT:-8080}
 APPLICATION_ROOT=${APPLICATION_ROOT:-/}
 
+echo "Running database migrations..."
+alembic upgrade head
+
 echo "Starting FastAPI server..."
 if [ -n "${DEV_FILES:-}" ]; then
     exec uvicorn app.main:app --reload --workers $WORKERS --host 0.0.0.0 --port $PORT --access-log --use-colors --root-path $APPLICATION_ROOT

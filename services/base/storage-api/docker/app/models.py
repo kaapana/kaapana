@@ -1,97 +1,58 @@
 from __future__ import annotations
 
-from typing import Annotated, List, Literal, Optional, Union
+from typing import Any, Dict, List, Literal, Optional
+from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-
-class PacsCoordinate(BaseModel):
-    type: Literal["pacs"] = "pacs"
-    pacs_id: str = Field(..., description="DICOMweb endpoint base URL of the PACS")
-    study_uid: str
-    series_uid: Optional[str] = None
-    instance_uid: Optional[str] = None
+# DICOM UIDs are digits and dots; checked before a UID goes into a URL or an archive member name.
+UID_PATTERN = r"^[0-9]+(\.[0-9]+)*$"
 
 
-class S3Coordinate(BaseModel):
-    type: Literal["s3"] = "s3"
-    bucket: str
-    key: str
-    region: Optional[str] = None
-    endpoint_url: Optional[str] = None
-    is_prefix: bool = Field(
-        False,
-        description="If true, `key` is a folder prefix and all objects under it are "
-        "fetched (relative structure preserved); else `key` is a single object.",
+class S3Locator(BaseModel):
+    """One object, or with ``is_prefix`` every object under the folder ``key``, in an S3 store's bucket."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    key: str = Field(..., min_length=1, max_length=1024, pattern=r"^[^\x00]*$")
+    is_prefix: bool = False
+
+    @model_validator(mode="after")
+    def _folder_key(self) -> "S3Locator":
+        # One spelling per folder, so that recording it twice is idempotent.
+        if self.is_prefix and not self.key.endswith("/"):
+            self.key += "/"
+        return self
+
+
+class PacsLocator(BaseModel):
+    """One DICOM series in a PACS store."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    study_uid: str = Field(..., pattern=UID_PATTERN)
+    series_uid: str = Field(..., pattern=UID_PATTERN)
+
+
+class Location(BaseModel):
+    """Where bytes of an entity lie: a store of the registry and a locator of that store's type."""
+
+    store: str
+    locator: Dict[str, Any]
+
+
+class UploadDescriptor(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    store: Optional[str] = Field(None, description="Store id; defaults to the registry's default_upload_store")
+    unit: Literal["file", "folder"] = Field(
+        "folder",
+        description="'folder': record one location for everything under the rendered prefix; "
+        "'file': store exactly one file and record its object.",
     )
-
-
-class FilesystemCoordinate(BaseModel):
-    type: Literal["filesystem"] = "filesystem"
-    volume: str
-    path: str
-
-
-class UrlCoordinate(BaseModel):
-    type: Literal["url"] = "url"
-    url: str
-    hint: Optional[str] = None
-
-
-Coordinate = Annotated[
-    Union[PacsCoordinate, S3Coordinate, FilesystemCoordinate, UrlCoordinate],
-    Field(discriminator="type"),
-]
-
-
-class DownloadItem(BaseModel):
-    """A group of coordinates archived under a shared opaque prefix.
-
-    Callers (e.g. the workflow download task) pass the data-entity id as `id`;
-    the storage-api treats it as an opaque archive prefix and never resolves it.
-    """
-
-    id: str = Field(..., description="Opaque archive prefix for this item's files")
-    coordinates: List[Coordinate]
+    immutable: bool = Field(False, description="Mark the objects immutable; refused by a store with immutability never")
 
 
 class DownloadRequest(BaseModel):
-    items: List[DownloadItem]
+    entity_ids: List[UUID]
     format: Literal["tar", "zip"] = "tar"
-
-
-class S3UploadTarget(BaseModel):
-    """Write arbitrary files (models, archives, …) as objects under a prefix."""
-
-    store: Literal["s3"] = "s3"
-    bucket: str = Field(..., description="Target S3 bucket")
-    key_prefix: str = Field("", description="Object-key prefix; file paths are appended to it")
-    unit: Literal["file", "folder"] = Field(
-        "folder",
-        description="'folder': store all files under the prefix and return one "
-        "prefix coordinate; 'file': store the single uploaded file and return one "
-        "object coordinate.",
-    )
-
-
-class PacsUploadTarget(BaseModel):
-    """Write DICOM instances back to a PACS via DICOMweb STOW-RS."""
-
-    store: Literal["pacs"] = "pacs"
-    pacs_id: Optional[str] = Field(
-        None,
-        description="DICOMweb endpoint base URL; defaults to the in-cluster store",
-    )
-
-
-UploadTarget = Annotated[Union[S3UploadTarget, PacsUploadTarget], Field(discriminator="store")]
-
-
-class UploadResponse(BaseModel):
-    """The storage coordinates the written bytes are now addressable by.
-
-    The caller (e.g. the workflow upload task) records these on a new Data API
-    entity — the storage-api itself never touches the Data API.
-    """
-
-    coordinates: List[Coordinate]

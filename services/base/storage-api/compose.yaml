@@ -1,4 +1,19 @@
 services:
+  postgres:
+    image: "docker.io/postgres:18.4-alpine"
+    hostname: postgres
+    environment:
+      - POSTGRES_USER=kaapanauser
+      - POSTGRES_PASSWORD=kaapanapassword
+      - POSTGRES_DB=kaapanauser
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kaapanauser"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    volumes:
+      - database:/var/lib/postgresql
+
   api:
     build:
       context: ./docker
@@ -11,8 +26,35 @@ services:
       - PORT=8080
       - WORKERS=4
       - LOG_LEVEL=INFO
-      - DICOM_WADORS_ENDPOINT=http://dicom-web-filter-service.services.svc:8080
-      - DICOM_STOWRS_ENDPOINT=http://dicom-web-filter-service.services.svc:8080
-      - S3_ENDPOINT_URL=http://minio-service.services.svc:9000
+      - DATABASE_URL=postgresql://kaapanauser:kaapanapassword@postgres:5432/kaapanauser
+      - STORE_REGISTRY_FILE=/etc/storage-api/stores.yaml
+      - DATA_API_URL=http://data-api.services.svc/v1
+      - AII_URL=http://aii-service.services.svc:8080
+    configs:
+      - source: stores
+        target: /etc/storage-api/stores.yaml
+    depends_on:
+      postgres:
+        condition: service_healthy
     volumes:
       - ./docker/app:/app/app
+
+configs:
+  stores:
+    content: |
+      default_upload_store: minio
+      stores:
+        - id: minio
+          type: s3
+          endpoint_url: http://minio-service.services.svc:9000
+          bucket: kaapana-data
+          access_key: "${MINIO_ROOT_USER}"
+          secret_key: "${MINIO_ROOT_PASSWORD}"
+          layout: "{project_id}/{entity_id}/{path}"
+        - id: dcm4chee
+          type: pacs
+          dicomweb_url: http://dcm4chee-service.services.svc:8080/dcm4chee-arc/aets/KAAPANA/rs
+          uploads: true
+
+volumes:
+  database:

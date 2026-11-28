@@ -26,7 +26,6 @@ Data API (Work in Progress)
 ===============================
 
 The :ref:`Data API<concepts_architecture_data_api>` will eventually catalog
-all file types as data entities — a filesystem path, an S3
-object, PACS coordinates, or a plain URL — with metadata validated against a JSON Schema. Workflow will be responsible for getting the data from the coordinates provided by the Data API. This gives all file types the same guarantees: schema-validated metadata, a stable identifier, and discoverability.
+all file types as data entities with metadata validated against a JSON Schema; storage-api keeps where an entity's bytes are (its locations), and workflows get the data through it. This gives all file types the same guarantees: schema-validated metadata, a stable identifier, and discoverability.
 
 

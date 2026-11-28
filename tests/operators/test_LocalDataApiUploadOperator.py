@@ -163,7 +163,6 @@ def test_new_series_is_created_in_one_call_with_identifiers_and_project(run):
     assert {"key": "permissions", "data": {"project": PROJECT["id"], "owner": None}, "artifacts": []} in entity[
         "metadata"
     ]
-    assert "storage_coordinates" not in entity
     project_filter = {"type": "filter", "field": "metadata.permissions.project", "op": "eq", "value": PROJECT["id"]}
     assert where == {"type": "group", "op": "and", "children": [SERIES_FILTER, project_filter]}
     assert not client.named("create") and not [call for call in client.named("attach") if call[2] == "permissions"]
@@ -178,7 +177,6 @@ def test_the_series_is_registered_as_a_pacs_location_of_its_entity(run):
     assert client.named("location") == [
         ("location", "series-entity", "dcm4chee", {"study_uid": "1.2", "series_uid": "1.2.3"})
     ]
-    assert all("storage_coordinates" not in call[2] for call in client.named("ensure"))
 
 
 def test_the_pacs_store_is_a_parameter(run):

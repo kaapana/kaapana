@@ -13,15 +13,9 @@ export interface MetadataEntry {
   artifacts: Artifact[]
 }
 
-export interface StorageCoordinate {
-  type: string
-  [key: string]: unknown
-}
-
 export interface DataEntity {
   id: string
   created_at?: string | null
-  storage_coordinates: StorageCoordinate[]
   metadata: MetadataEntry[]
 }
 

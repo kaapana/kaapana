@@ -5,14 +5,12 @@ import { buildArtifactUrl, fetchEntityLinkCounts } from '@/services/api'
 import { useEntityStore } from '@/stores/entityStore'
 import EntityOverviewSection from '@/components/entityDetail/EntityOverviewSection.vue'
 import MetadataTab from '@/components/entityDetail/tabs/MetadataTab.vue'
-import StorageTab from '@/components/entityDetail/tabs/StorageTab.vue'
 import LinksTab from '@/components/entityDetail/tabs/LinksTab.vue'
 import ArtifactsTab from '@/components/entityDetail/tabs/ArtifactsTab.vue'
 
 interface EntityStatsSummary {
   metadata: number
   artifacts: number
-  storage: number
 }
 
 interface ThumbnailInfo {
@@ -43,7 +41,7 @@ const dialog = computed({
   set: (value: boolean) => emit('update:modelValue', value),
 })
 
-const activeTab = ref<'metadata' | 'storage' | 'links' | 'artifacts'>('metadata')
+const activeTab = ref<'metadata' | 'links' | 'artifacts'>('metadata')
 const copyToast = ref(false)
 const copyToastMessage = ref('')
 const copyToastColor = ref<'success' | 'error'>('success')
@@ -113,13 +111,12 @@ watch(
 const entityStats = computed<EntityStatsSummary>(() => {
   const entity = props.entity
   if (!entity) {
-    return { metadata: 0, artifacts: 0, storage: 0 }
+    return { metadata: 0, artifacts: 0 }
   }
   const artifacts = entity.metadata.reduce((sum, entry) => sum + entry.artifacts.length, 0)
   return {
     metadata: entity.metadata.length,
     artifacts,
-    storage: entity.storage_coordinates.length,
   }
 })
 
@@ -181,12 +178,6 @@ function formatDateTime(value?: string | null): string {
     console.error('Failed to format date', error)
     return value
   }
-}
-
-function formatStorage(storage: DataEntity['storage_coordinates'][number]): string {
-  return Object.entries(storage)
-    .map(([key, value]) => `${key}: ${String(value)}`)
-    .join(' · ')
 }
 
 async function copyIdToClipboard() {
@@ -278,10 +269,6 @@ function forwardDeleteMetadata(payload: { id: string; key: string }) {
             Metadata
             <v-chip size="x-small" class="ml-2" color="primary" variant="tonal">{{ entityStats.metadata }}</v-chip>
           </v-tab>
-          <v-tab value="storage" prepend-icon="mdi-database">
-            Storage
-            <v-chip size="x-small" class="ml-2" color="primary" variant="tonal">{{ entityStats.storage }}</v-chip>
-          </v-tab>
           <v-tab value="links" prepend-icon="mdi-link-variant">
             Links
             <v-chip size="x-small" class="ml-2" color="primary" variant="tonal">
@@ -303,10 +290,6 @@ function forwardDeleteMetadata(payload: { id: string; key: string }) {
               @save-metadata="forwardSaveMetadata"
               @delete-metadata="forwardDeleteMetadata"
             />
-          </v-window-item>
-
-          <v-window-item value="storage">
-            <StorageTab :entity="entity" :format-storage="formatStorage" />
           </v-window-item>
 
           <v-window-item value="links">

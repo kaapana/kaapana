@@ -96,11 +96,6 @@ def _nul_requests(key: str, entity: str, peer: str) -> dict[str, tuple[str, str,
             {"where": nothing, "entity": {"metadata": [{"key": key, "data": {"a": NUL}}]}},
         ),
         "ensure-where": ("POST", "/entities/ensure", {"where": by_nul, "entity": {}}),
-        "storage": (
-            "POST",
-            f"/entities/{entity}/storage-coordinates",
-            {"type": "filesystem", "volume": NUL, "path": "p"},
-        ),
         "register-key": ("POST", "/metadata/keys/k%00", {"type": "object"}),
         "register-schema": ("POST", f"/metadata/keys/{key}", {"description": NUL}),
         "get-key": ("GET", "/metadata/keys/k%00", None),
@@ -171,11 +166,10 @@ async def test_non_finite_numbers_are_400(ctx, target: str, number: str) -> None
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("field", ["metadata.{key}.a", "storage.any"])
 @pytest.mark.parametrize("path", ["/entities/query", "/entities/query/index", "/entities/ensure"])
-async def test_comparison_with_a_huge_integer_runs(ctx, path: str, field: str) -> None:
+async def test_comparison_with_a_huge_integer_runs(ctx, path: str) -> None:
     client, key, _, _ = ctx
-    where = _where(field.format(key=key), "gt", 10**400)
+    where = _where(f"metadata.{key}.a", "gt", 10**400)
     body = {"where": where, "entity": {}} if path == "/entities/ensure" else {"where": where}
     resp = await client.post(path, json=body)
     assert resp.status_code == 200
@@ -288,13 +282,6 @@ async def test_a_body_101_levels_deep_is_refused_before_anything_is_written(ctx)
     assert (await client.get(f"/entities/{entity}")).json() == before
     assert (await client.get(f"/entities/{new_id}")).status_code == 404
     assert (await client.get(f"/metadata/keys/{schema_key}")).status_code == 400
-
-
-@pytest.mark.asyncio
-async def test_a_storage_index_beyond_any_list_is_400(ctx) -> None:
-    client, _, entity, _ = ctx
-    resp = await client.delete(f"/entities/{entity}/storage-coordinates", params={"index": "9" * 23})
-    assert (resp.status_code, resp.json()) == (400, {"detail": "Invalid storage coordinate index"})
 
 
 @pytest.mark.asyncio

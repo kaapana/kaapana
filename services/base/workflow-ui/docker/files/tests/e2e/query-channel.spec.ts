@@ -5,8 +5,8 @@ import { entity, installDataApi, type DataApiWorld } from './fixtures/data-api'
 import type { QueryNode } from '../../src/types/dataApi'
 import type { QueryUIForm } from '../../src/types/schemas'
 
-const seg = (id: string) => entity(id, { series: { modality: 'SEG' } }, ['dicom'])
-const ct = (id: string) => entity(id, { series: { modality: 'CT' } }, ['dicom'])
+const seg = (id: string) => entity(id, { series: { modality: 'SEG' } })
+const ct = (id: string) => entity(id, { series: { modality: 'CT' } })
 const dataset = (id: string) => entity(id, { dataset: { name: id } })
 
 // ds-n nests ds-sub and ds-seg, a dataset entry that itself matches SEG_ONLY;
@@ -332,20 +332,20 @@ test.describe('query channel', () => {
     const constraint: QueryNode = {
       type: 'group',
       op: 'and',
-      children: [{ type: 'filter', field: 'storage.type', op: 'eq', value: 'dicom' }, SEG_ONLY],
+      children: [{ type: 'filter', field: 'id', op: 'in', value: ['a1', 'a2'] }, SEG_ONLY],
     }
     const { form } = await openQueryForm(page, { dataset: true, constraint_query: constraint })
     await pickDataset(page, form, 'ds-a')
     await form.getByRole('button', { name: 'Show', exact: true }).click()
     await expect(form).toContainText('series.modality eq "SEG"')
-    await expect(form).not.toContainText('storage.type')
+    await expect(form).not.toContainText('id in [')
   })
 
   test('an OR the client cannot settle gives no reason', async ({ page }) => {
     const constraint: QueryNode = {
       type: 'group',
       op: 'or',
-      children: [{ type: 'filter', field: 'storage.type', op: 'eq', value: 'nifti' }, SEG_ONLY],
+      children: [{ type: 'filter', field: 'id', op: 'eq', value: 'none' }, SEG_ONLY],
     }
     const { form } = await openQueryForm(page, { dataset: true, constraint_query: constraint })
     await pickDataset(page, form, 'ds-a')

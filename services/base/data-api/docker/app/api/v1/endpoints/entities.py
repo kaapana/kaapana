@@ -8,7 +8,7 @@ from uuid import UUID
 
 from app.db.models import DataEntityORM, EntityLinkORM
 from app.db.session import AsyncSessionLocal, get_async_db
-from app.models.domain import METADATA_KEY_MAX_LENGTH, DataEntity, StorageCoordinate
+from app.models.domain import METADATA_KEY_MAX_LENGTH, DataEntity
 from app.models.events import EventAction
 from app.models.query import EnsureEntityRequest, EnsureEntityResponse
 from app.services.entity_query import QueryTranslationError, find_one_matching
@@ -17,7 +17,6 @@ from app.services.entity_repository import (
     entity_to_orm,
     fetch_entity_page,
     resolve_entity_cursor,
-    storage_to_orm,
 )
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import StreamingResponse
@@ -259,43 +258,6 @@ async def get_entity(
     db: AsyncSession = Depends(get_async_db),
 ) -> DataEntity:
     return await require_entity_response(db, entity_id, metadata_keys)
-
-
-@router.post(
-    "/{entity_id}/storage-coordinates",
-    response_model=DataEntity,
-    summary="Add a storage coordinate to an entity",
-)
-async def add_storage_coordinate(
-    entity_id: UUID,
-    coord: StorageCoordinate,
-    db: AsyncSession = Depends(get_async_db),
-) -> DataEntity:
-    await lock_entity(db, entity_id)
-    entity = await require_entity(db, entity_id)
-    entity.storage_coordinates.append(storage_to_orm(coord))
-    updated = await commit_and_return_entity(db, entity_id)
-    await broadcast_entity_event(EventAction.UPDATED, updated)
-    return updated
-
-
-@router.delete(
-    "/{entity_id}/storage-coordinates",
-    response_model=DataEntity,
-    summary="Remove a storage coordinate from an entity by index",
-)
-async def remove_storage_coordinate(
-    entity_id: UUID, index: int, db: AsyncSession = Depends(get_async_db)
-) -> DataEntity:
-    await lock_entity(db, entity_id)
-    entity = await require_entity(db, entity_id)
-    try:
-        entity.storage_coordinates.pop(index)
-    except (IndexError, OverflowError) as exc:  # OverflowError: beyond any list index
-        raise HTTPException(status_code=400, detail="Invalid storage coordinate index") from exc
-    updated = await commit_and_return_entity(db, entity_id)
-    await broadcast_entity_event(EventAction.UPDATED, updated)
-    return updated
 
 
 @router.delete("/{entity_id}", status_code=204, summary="Delete a data entity")

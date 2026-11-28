@@ -18,8 +18,6 @@ const emit = defineEmits<{ (e: 'run', payload: QueryNode): void; (e: 'clear'): v
 
 const baseFieldItems: FieldItem[] = [
   { title: 'Entity ID', value: 'id', subtitle: 'Text operators' },
-  { title: 'Has storage coordinate', value: 'storage.any', subtitle: 'True when any storage entry exists' },
-  { title: 'Storage type', value: 'storage.type', subtitle: 'Matches any coordinate type (e.g. s3)' },
   { title: 'Links / Hierarchy', value: 'links', subtitle: 'Filter by graph edges (descendant_of, has_outgoing_link, …)' },
 ]
 

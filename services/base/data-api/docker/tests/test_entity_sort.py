@@ -113,7 +113,7 @@ def test_resolve_sort_expression_rejects_unknown_field() -> None:
     from app.services.entity_query import _resolve_sort_expression
 
     with pytest.raises(QueryTranslationError):
-        asyncio.run(_resolve_sort_expression(None, SortSpec(field="storage.type")))
+        asyncio.run(_resolve_sort_expression(None, SortSpec(field="nonexistent")))
 
 
 def test_schema_path_numeric_reads_type_lists() -> None:

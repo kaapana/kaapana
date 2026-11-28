@@ -9,33 +9,18 @@ from app.db.models import (
     DataEntityORM,
     EntityLinkORM,
     MetadataEntryORM,
-    StorageCoordinateORM,
 )
 from app.models.domain import (
     Artifact,
-    BaseStorageCoordinate,
     DataEntity,
     EntityLink,
-    FilesystemStorageCoordinate,
     MetadataEntry,
-    PacsStorageCoordinate,
-    S3StorageCoordinate,
-    StorageCoordinate,
-    StoreType,
-    UrlStorageCoordinate,
 )
 from app.services.artifact_store import new_stored_name
 from sqlalchemy import Select, String, any_, bindparam, select, tuple_
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import noload, selectinload
-
-_STORAGE_TYPE_MAP: dict[StoreType, type[BaseStorageCoordinate]] = {
-    StoreType.PACS: PacsStorageCoordinate,
-    StoreType.S3: S3StorageCoordinate,
-    StoreType.FILESYSTEM: FilesystemStorageCoordinate,
-    StoreType.URL: UrlStorageCoordinate,
-}
 
 
 def _entity_select(metadata_keys: list[str] | None = None) -> Select[tuple[DataEntityORM]]:
@@ -52,7 +37,7 @@ def _entity_select(metadata_keys: list[str] | None = None) -> Select[tuple[DataE
             keys = bindparam("metadata_keys", metadata_keys, ARRAY(String))
             entries = entries.and_(MetadataEntryORM.key == any_(keys))
         metadata = selectinload(entries).selectinload(MetadataEntryORM.artifacts)
-    return select(DataEntityORM).options(selectinload(DataEntityORM.storage_coordinates), metadata)
+    return select(DataEntityORM).options(metadata)
 
 
 async def fetch_entity_orm(
@@ -98,23 +83,6 @@ async def fetch_entity_page(
         stmt = stmt.where(tuple_(DataEntityORM.created_at, DataEntityORM.id) > tuple_(created_at, entity_id))
     result = await session.execute(stmt)
     return result.scalars().unique().all()
-
-
-def _storage_cls_for(store_type: str) -> type[BaseStorageCoordinate]:
-    store_enum = StoreType(store_type)
-    return _STORAGE_TYPE_MAP[store_enum]
-
-
-def storage_from_orm(orm: StorageCoordinateORM) -> StorageCoordinate:
-    payload = dict(orm.details or {})
-    payload.setdefault("type", orm.type)
-    storage_cls = _storage_cls_for(payload["type"])
-    return storage_cls.model_validate(payload)
-
-
-def storage_to_orm(coord: StorageCoordinate) -> StorageCoordinateORM:
-    payload = coord.model_dump(mode="json")
-    return StorageCoordinateORM(type=coord.type.value, details=payload)
 
 
 def artifact_from_orm(orm: ArtifactORM) -> Artifact:
@@ -169,7 +137,6 @@ def entity_from_orm(orm: DataEntityORM) -> DataEntity:
         id=orm.id,
         alternative_identifiers=orm.alternative_identifiers,
         created_at=orm.created_at,
-        storage_coordinates=[storage_from_orm(coord) for coord in orm.storage_coordinates],
         # Sorted here, not in the load: a write's response reuses the collection in append order.
         metadata=[metadata_entry_from_orm(m) for m in sorted(orm.metadata_entries, key=lambda m: m.key)],
     )
@@ -179,7 +146,6 @@ def entity_to_orm(entity: DataEntity) -> DataEntityORM:
     orm = DataEntityORM(
         id=entity.id,
         alternative_identifiers=entity.alternative_identifiers,
-        storage_coordinates=[storage_to_orm(coord) for coord in entity.storage_coordinates],
         metadata_entries=[metadata_entry_to_orm(entry) for entry in entity.metadata],
     )
     if entity.created_at is not None:

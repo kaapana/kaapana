@@ -30,8 +30,8 @@ pytestmark = pytest.mark.skipif(
 _TEXTS = ["data_api", "dataXapi", "100%", "1000", "C:\\data", "C:data", "T2* GRE", "T2 TSE", "a/b", "ab", "x\\", ""]
 
 
-def _entity(key: str, data: dict, **fields) -> DataEntity:
-    return DataEntity.model_validate({"id": str(uuid4()), "metadata": [{"key": key, "data": data}], **fields})
+def _entity(key: str, data: dict) -> DataEntity:
+    return DataEntity.model_validate({"id": str(uuid4()), "metadata": [{"key": key, "data": data}]})
 
 
 async def _query(entities, where_for, *, setup: str | None = None):
@@ -116,31 +116,23 @@ async def test_text_operators_on_metadata_text(op: str, value: str, expected: se
         ("id", "contains", "_", set()),
         ("id", "starts_with", "%", set()),
         ("id", "ends_with", "%", set()),
-        ("id", "not_contains", "_", {"s3", "other"}),
-        ("id", "matches", "*", {"s3", "other"}),
-        ("id", "matches", "{s3}*", {"s3"}),
-        ("storage.type", "starts_with", "_3", set()),
-        ("storage.type", "ends_with", "%", set()),
-        ("storage.type", "matches", "s*", {"s3"}),
-        ("storage.type", "matches", "S3", {"s3"}),
-        ("storage.type", "matches", "s", set()),
-        ("storage.type", "contains", "s*", set()),
+        ("id", "not_contains", "_", {"first", "other"}),
+        ("id", "matches", "*", {"first", "other"}),
+        ("id", "matches", "{first}*", {"first"}),
         # A list holds the value as an element or not; matches never applies to a list.
-        ("tags", "contains", "data_api", {"s3"}),
+        ("tags", "contains", "data_api", {"first"}),
         ("tags", "contains", "data_*", set()),
         ("tags", "matches", "data*", set()),
         ("tags", "matches", "*", set()),
-        ("storage.any", "matches", "*", set()),
     ],
 )
-async def test_text_operators_on_ids_storage_and_lists(field: str, op: str, value: str, expected: set[str]) -> None:
+async def test_text_operators_on_ids_and_lists(field: str, op: str, value: str, expected: set[str]) -> None:
     def seed(key):
-        on_s3 = _entity(key, {"tags": ["data_api"]}, storage_coordinates=[{"type": "s3", "bucket": "b", "key": "k"}])
-        return [on_s3, _entity(key, {"tags": ["dataXapi"]})]
+        return [_entity(key, {"tags": ["data_api"]}), _entity(key, {"tags": ["dataXapi"]})]
 
     def where(key, seeded):
         target = f"metadata.{key}.tags" if field == "tags" else field
-        leaf = {"type": "filter", "field": target, "op": op, "value": value.replace("{s3}", str(seeded[0].id)[:8])}
+        leaf = {"type": "filter", "field": target, "op": op, "value": value.replace("{first}", str(seeded[0].id)[:8])}
         return [
             {
                 "type": "group",
@@ -150,7 +142,7 @@ async def test_text_operators_on_ids_storage_and_lists(field: str, op: str, valu
         ]
 
     seeded, [hits] = await _query(seed, where)
-    names = dict(zip((e.id for e in seeded), ("s3", "other")))
+    names = dict(zip((e.id for e in seeded), ("first", "other")))
     assert {names[i] for i in hits} == expected
 
 

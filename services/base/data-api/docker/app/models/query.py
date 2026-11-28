@@ -33,7 +33,7 @@ class FilterNode(BaseModel):
     type: Literal["filter"] = "filter"
     field: str = Field(
         ...,
-        description="Dotted path like 'id', 'storage.type', or 'metadata.acquisition.value'",
+        description="Dotted path like 'id' or 'metadata.acquisition.value'",
     )
     op: QueryOp
     value: Any = Field(
@@ -42,10 +42,9 @@ class FilterNode(BaseModel):
             "Operand for the operator. Omitted for presence ops like 'has_key'. contains, not_contains, "
             "starts_with and ends_with match text literally ('%', '_', '*' and '\\' included); matches compares "
             "the whole text with a pattern where '*' is any run of characters and '\\*' / '\\\\' a literal star / "
-            "backslash, and takes only a string (anything else is a 400). Text matching is case-sensitive; for "
-            "storage.type the operand is lower-cased and trimmed first, and starts_with / ends_with / matches "
-            "apply to each coordinate's type. contains / not_contains compare whole elements of a metadata list "
-            "and whole storage.type names; starts_with / ends_with / matches never match a metadata list."
+            "backslash, and takes only a string (anything else is a 400). Text matching is case-sensitive. "
+            "contains / not_contains compare whole elements of a metadata list; starts_with / ends_with / matches "
+            "never match a metadata list."
         ),
     )
 

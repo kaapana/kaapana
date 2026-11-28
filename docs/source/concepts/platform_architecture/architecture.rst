@@ -60,12 +60,11 @@ Data API
 :term:`kaapana-backend`'s dataset endpoints are built directly on top of the DICOM metadata that Kaapana indexes in OpenSearch -- they answer questions like *"which series match this filter"*.
 The **Data API** -- ``data-api``, FastAPI + PostgreSQL, paired with the ``data-ui`` Vue 3 frontend -- is a separate, more general interface for **data entities**: arbitrary records identified by a UUID, with
 
-* backend-agnostic **storage coordinates** (a PACS, an S3 bucket, a filesystem path, or a plain URL) pointing to where the raw data actually lives,
 * schema-validated **metadata entries**, stored in the Data API's own database, and
 * binary **artifacts** (e.g. a thumbnail or a generated report) attached to a metadata entry.
 
-The Data API itself does not store the raw data it describes -- it stores metadata and a pointer to wherever the data lives.
-A workflow's non-DICOM output -- a radiomics feature table, a validation report -- gets the same UUID, storage-coordinate and schema-validation treatment as any other entity, instead of each workflow inventing its own file layout and metadata convention.
+The Data API itself does not store the raw data it describes -- it stores metadata, and ``storage-api`` keeps where an entity's bytes are (its locations).
+A workflow's non-DICOM output -- a radiomics feature table, a validation report -- gets the same UUID and schema-validation treatment as any other entity, instead of each workflow inventing its own file layout and metadata convention.
 It currently coexists with the DICOM/OpenSearch metadata search that :term:`kaapana-backend` provides.
 Because any record -- a model, a training run, a dataset -- is just another entity, and an entity can link to other entities, the Data API can also represent relationships such as data provenance or a fine-tuned model's lineage back to its base model or training data.
 There is no dedicated support for ML models specifically yet -- no model registry, no versioning beyond the generic entity/link mechanism above. The idea is to build that on top of the same entity model rather than a separate system; the concrete design is TBD.

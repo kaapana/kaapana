@@ -8,11 +8,9 @@ from app.services.entity_query import (
     _build_filter_predicate,
     _build_metadata_predicate,
     _build_query_predicate,
-    _coerce_bool,
     _coerce_link_type,
     _coerce_link_value,
     _coerce_uuid,
-    _normalize_storage_type,
     _parse_metadata_field,
     _sequence_from_value,
 )
@@ -46,23 +44,6 @@ def test_coerce_uuid_accepts_string_values() -> None:
 def test_coerce_uuid_rejects_invalid_strings() -> None:
     with pytest.raises(QueryTranslationError):
         _coerce_uuid("not-a-uuid")
-
-
-@pytest.mark.parametrize(
-    "raw, expected",
-    [
-        ("true", True),
-        ("FALSE", False),
-        ("1", True),
-        ("0", False),
-    ],
-)
-def test_coerce_bool_normalizes_common_strings(raw: str, expected: bool) -> None:
-    assert _coerce_bool(raw) is expected
-
-
-def test_normalize_storage_type_lowercases_and_trims() -> None:
-    assert _normalize_storage_type("  S3  ") == "s3"
 
 
 def test_sequence_from_value_handles_scalars_and_lists() -> None:

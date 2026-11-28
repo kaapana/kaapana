@@ -71,7 +71,6 @@ def _ensure_payload(dataset_name: str, project_id: str) -> dict:
         "where": where,
         "entity": {
             "id": str(uuid4()),  # fresh per call; loser's id is discarded
-            "storage_coordinates": [],
             "metadata": [
                 {"key": "dataset", "data": {"name": dataset_name}, "artifacts": []},
                 {

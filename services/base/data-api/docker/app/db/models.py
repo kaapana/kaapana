@@ -50,13 +50,6 @@ class DataEntityORM(Base):
     alternative_identifiers: Mapped[list[str]] = mapped_column(
         ARRAY(Text), nullable=False, server_default=text("'{}'::text[]")
     )
-    # Insertion order: a coordinate's index addresses it in the remove endpoint. The ids grow with each insert, and
-    # the entity's lock keeps its writers from inserting at once.
-    storage_coordinates: Mapped[list[StorageCoordinateORM]] = relationship(
-        back_populates="entity",
-        cascade="all, delete-orphan",
-        order_by="StorageCoordinateORM.id",
-    )
     metadata_entries: Mapped[list[MetadataEntryORM]] = relationship(
         back_populates="entity",
         cascade="all, delete-orphan",
@@ -75,24 +68,6 @@ class DataEntityORM(Base):
         cascade="all, delete",
         passive_deletes=True,
     )
-
-
-class StorageCoordinateORM(Base):
-    __tablename__ = "storage_coordinates"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    entity_id: Mapped[UUID] = mapped_column(
-        PGUUID(as_uuid=True),
-        ForeignKey("data_entities.id", ondelete="CASCADE"),
-        index=True,
-    )
-
-    type: Mapped[str] = mapped_column(String(32), nullable=False)
-
-    # Store type-specific details as JSON so we don't overfit the schema early.
-    details: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
-
-    entity: Mapped[DataEntityORM] = relationship(back_populates="storage_coordinates")
 
 
 class EntityLinkORM(Base):

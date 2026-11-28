@@ -4,7 +4,6 @@ import type { DataEntity } from '@/types/domain'
 interface EntityStatsSummary {
   metadata: number
   artifacts: number
-  storage: number
 }
 
 interface ThumbnailInfo {
@@ -52,10 +51,6 @@ defineProps<{
         <div class="stat-card">
           <div class="stat-value">{{ entityStats.artifacts }}</div>
           <div class="stat-label">Artifacts</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-value">{{ entityStats.storage }}</div>
-          <div class="stat-label">Storage coordinates</div>
         </div>
       </div>
       <div class="meta-row">

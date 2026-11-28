@@ -255,3 +255,31 @@ def test_stored_names_leave_existing_artifacts_and_block_a_downgrade_while_any_i
     assert _sql(db, "SELECT artifact_id, size_bytes FROM artifacts") == [("before", None)]
     column = "SELECT 1 FROM information_schema.columns WHERE table_name = 'artifacts' AND column_name = 'stored_name'"
     assert _sql(db, column) == []
+
+
+def _coordinates_table(url: str) -> tuple[list[tuple], ...]:
+    columns = (
+        "SELECT column_name, data_type, character_maximum_length, is_nullable, column_default "
+        "FROM information_schema.columns WHERE table_name = 'storage_coordinates' ORDER BY ordinal_position"
+    )
+    indexes = "SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'storage_coordinates' ORDER BY 1"
+    constraints = (
+        "SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint "
+        "WHERE conrelid = to_regclass('storage_coordinates') ORDER BY 1"
+    )
+    return _sql(url, columns), _sql(url, indexes), _sql(url, constraints)
+
+
+def test_storage_coordinates_are_dropped_with_their_rows_and_come_back_empty(db) -> None:
+    _migrate(db, "upgrade", "0011_artifact_stored_name")
+    (entity,) = _entities(db, 1)
+    _sql(db, "INSERT INTO storage_coordinates (entity_id, type, details) VALUES ($1, 's3', '{}')", entity)
+    shape = _coordinates_table(db)
+
+    _migrate(db, "upgrade", "0012_drop_storage_coordinates")
+    assert _coordinates_table(db) == ([], [], [])
+    assert _sql(db, "SELECT id::text FROM data_entities") == [(entity,)]
+
+    _migrate(db, "downgrade", "0011_artifact_stored_name")
+    assert _coordinates_table(db) == shape
+    assert _sql(db, "SELECT count(*) FROM storage_coordinates") == [(0,)]

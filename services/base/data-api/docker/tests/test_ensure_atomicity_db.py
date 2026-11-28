@@ -66,7 +66,6 @@ def _entity(name: str, project: str) -> DataEntity:
     return DataEntity.model_validate(
         {
             "id": str(uuid4()),
-            "storage_coordinates": [],
             "metadata": [
                 {"key": "dataset", "data": {"name": name}, "artifacts": []},
                 {

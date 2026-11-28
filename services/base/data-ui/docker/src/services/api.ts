@@ -14,7 +14,6 @@ import type {
   QueryRequest,
   QueryResponse,
   QueryIndexRequest,
-  StorageCoordinate,
 } from '@/types/domain'
 
 const configuredBaseUrl = import.meta.env.VITE_API_BASE_URL?.trim()
@@ -79,13 +78,11 @@ export async function executeQuery(payload: QueryRequest): Promise<QueryResponse
 
 export async function createEntity(payload: {
   id: string
-  storage_coordinates?: StorageCoordinate[]
   metadata: MetadataEntry[]
 }): Promise<DataEntity> {
   // POST /entities only creates: an id that exists already answers 409.
   const body = {
     id: payload.id,
-    storage_coordinates: payload.storage_coordinates ?? [],
     metadata: payload.metadata,
   }
   const { data } = await api.post<DataEntity>('/v1/entities', body)

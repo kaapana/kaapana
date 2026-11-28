@@ -131,7 +131,6 @@ def test_upload_creates_the_entity_then_writes_the_bytes_then_attaches_the_manif
 
     assert data.events == [("ensure",), ("upload", "minted-by-the-server"), ("attach", "minted-by-the-server", "model")]
     [(_, entity)] = data.ensured
-    assert "storage_coordinates" not in entity
     assert sorted(entry["key"] for entry in entity["metadata"]) == ["permissions", "provenance"]
     [call] = storage.calls
     assert (call["store"], call["unit"]) == (None, "folder")

@@ -113,7 +113,7 @@ class DataClient:
         return ids
 
     async def get_entity(self, entity_id: str, metadata_keys: Optional[List[str]] = None) -> dict:
-        """Fetch an entity record (storage_coordinates, metadata).
+        """Fetch an entity record.
 
         ``metadata_keys`` limits its metadata to the entries with those keys (``[]``: none).
         """
@@ -126,11 +126,6 @@ class DataClient:
         )
         response.raise_for_status()
         return response.json()
-
-    @staticmethod
-    def get_storage_coordinates(entity: dict) -> List[dict]:
-        """Return the storage coordinates of an entity record."""
-        return entity.get("storage_coordinates", [])
 
     async def resolve_dataset_members(self, dataset_entity_id: str, extra_where: Optional[dict] = None) -> List[str]:
         """Resolve a dataset entity to its member IDs via ``contains`` links.

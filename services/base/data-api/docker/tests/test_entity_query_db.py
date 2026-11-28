@@ -115,26 +115,6 @@ async def test_a_float_compares_as_written(op: str, value, matches: bool) -> Non
     assert [e.id for e in rows] == ([stored.id] if matches else [])
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("op, value", [("gt", 0), ("gte", 0.5), ("lt", 10**400)], ids=["gt-0", "gte-half", "lt-huge"])
-async def test_storage_any_comparison_runs(op: str, value: float) -> None:
-    def seed(key):
-        stored = DataEntity.model_validate(
-            {
-                "storage_coordinates": [{"type": "filesystem", "volume": "v", "path": "p"}],
-                "metadata": [{"key": key, "data": {}}],
-            }
-        )
-        return [stored, _entity((key, {}))]
-
-    def request(key, _):
-        storage = {"type": "filter", "field": "storage.any", "op": op, "value": value}
-        return QueryRequest(where={"type": "group", "op": "and", "children": [_has_key(key), storage]})
-
-    (stored, bare), (rows, _, _) = await _run(seed, request)
-    assert {e.id for e in rows} == ({bare.id, stored.id} if op == "lt" else {stored.id})
-
-
 def _descendant_of(entity: DataEntity) -> dict:
     return {
         "type": "filter",

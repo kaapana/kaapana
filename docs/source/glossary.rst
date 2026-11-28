@@ -143,8 +143,13 @@ Glossary
       See :ref:`concepts_architecture`.
 
     data-api
-      A service, introduced in Kaapana 0.6.0, that stores generic, UUID-identified data entities with backend-agnostic storage coordinates (PACS, S3, filesystem, or URL), schema-validated metadata, and attached artifacts.
+      A service, introduced in Kaapana 0.6.0, that stores generic, UUID-identified data entities with schema-validated metadata and attached artifacts; :term:`storage-api` keeps where an entity's bytes are (its locations).
       It complements, rather than replaces, the DICOM/OpenSearch metadata search served by :term:`kaapana-backend`.
+      See :ref:`concepts_architecture`.
+
+    storage-api
+      A service that keeps where the bytes of each :term:`data-api` entity lie (its locations) in a configured set of stores, such as S3 object stores and PACS, and serves their upload and download by entity id.
+      It reads and writes the stores with its own access, so callers need no store credentials.
       See :ref:`concepts_architecture`.
 
     task-api

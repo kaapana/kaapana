@@ -111,7 +111,7 @@ class StrictJSONRoute(APIRoute):
 
 
 async def lock_entity(db: AsyncSession, entity_id: UUID) -> None:
-    """Waits until no other request writes the entity's metadata entries, artifacts or storage coordinates,
+    """Waits until no other request writes the entity's metadata entries or artifacts,
     or deletes it, and keeps them waiting until this transaction ends.
 
     Taken before the entity is read: each statement reads what was committed when it started, so the request

@@ -11,14 +11,9 @@ export interface DataApiWorld {
   contains: Record<string, string[]>
 }
 
-export function entity(
-  id: string,
-  metadata: Record<string, Record<string, unknown>>,
-  storage: string[] = [],
-): DataEntity {
+export function entity(id: string, metadata: Record<string, Record<string, unknown>>): DataEntity {
   return {
     id,
-    storage_coordinates: storage.map((type) => ({ type })),
     metadata: Object.entries(metadata).map(([key, data]) => ({ key, data, artifacts: [] })),
   }
 }
@@ -44,9 +39,6 @@ function matches(world: DataApiWorld, e: DataEntity, node: QueryNode | null): bo
   if (node.op === 'has_key') return e.metadata.some((m) => m.key === key)
   if (root === 'id' && node.op === 'eq') return e.id === value
   if (root === 'id' && node.op === 'in') return value.includes(e.id)
-  if (root === 'storage' && node.op === 'eq') {
-    return e.storage_coordinates.some((s) => s.type === value)
-  }
   if (root === 'metadata') {
     const entry = e.metadata.find((m) => m.key === key)
     let actual: unknown = entry?.data

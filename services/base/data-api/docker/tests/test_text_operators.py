@@ -49,7 +49,7 @@ def test_text_operators_bind_one_escaped_like_pattern(op: QueryOp, value: str, p
     assert sql == f"t {like} %(t_1)s ESCAPE '/'"
 
 
-@pytest.mark.parametrize("field", ["id", "storage.type", "metadata.k.text"])
+@pytest.mark.parametrize("field", ["id", "metadata.k.text"])
 @pytest.mark.parametrize("op", ["starts_with", "ends_with", "matches"])
 def test_every_text_field_binds_the_pattern(field: str, op: str) -> None:
     sql, params = _compiled(_build_filter_predicate(FilterNode(field=field, op=op, value="a_b")))
@@ -70,13 +70,8 @@ def test_matches_is_rejected_where_no_text_is_compared(field: str, message: str)
         _build_filter_predicate(FilterNode(field=field, op="matches", value="a*"))
 
 
-@pytest.mark.parametrize("field", ["id", "storage.type", "metadata.k.text"])
+@pytest.mark.parametrize("field", ["id", "metadata.k.text"])
 @pytest.mark.parametrize("value", [True, 5, ["a*"], {"a": "b"}, None])
 def test_matches_takes_only_a_text_pattern(field: str, value: object) -> None:
     with pytest.raises(QueryTranslationError, match=f"Operator 'matches' on field '{field}' takes a text pattern"):
         _build_filter_predicate(FilterNode(field=field, op="matches", value=value))
-
-
-def test_matches_on_storage_any_matches_nothing_like_the_other_text_operators() -> None:
-    sql, _ = _compiled(_build_filter_predicate(FilterNode(field="storage.any", op="matches", value="*")))
-    assert sql == "false"

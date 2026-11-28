@@ -1,63 +1,13 @@
 from __future__ import annotations
 
 from datetime import datetime
-from enum import Enum
 from typing import Annotated, Any, Dict, List, Optional
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, Field, HttpUrl
+from pydantic import BaseModel, Field
 
 # Length of the metadata key columns.
 METADATA_KEY_MAX_LENGTH = 255
-
-
-class StoreType(str, Enum):
-    PACS = "pacs"
-    S3 = "s3"
-    FILESYSTEM = "filesystem"
-    URL = "url"
-
-
-class BaseStorageCoordinate(BaseModel):
-    """Base description of where a data entity is stored and how to retrieve it."""
-
-    type: StoreType = Field(..., description="Type of the store (e.g. pacs, s3, filesystem, url)")
-
-
-class PacsStorageCoordinate(BaseStorageCoordinate):
-    type: StoreType = StoreType.PACS
-    pacs_id: str = Field(..., description="Identifier of the PACS system")
-    study_uid: str = Field(..., description="DICOM Study Instance UID")
-    series_uid: Optional[str] = Field(None, description="DICOM Series Instance UID")
-    instance_uid: Optional[str] = Field(None, description="DICOM SOP Instance UID")
-
-
-class S3StorageCoordinate(BaseStorageCoordinate):
-    type: StoreType = StoreType.S3
-    bucket: str
-    key: str
-    region: Optional[str] = None
-    endpoint_url: Optional[HttpUrl] = None
-    is_prefix: bool = Field(
-        False,
-        description="If true, `key` is a folder prefix addressing all objects under "
-        "it; if false, `key` is a single object",
-    )
-
-
-class FilesystemStorageCoordinate(BaseStorageCoordinate):
-    type: StoreType = StoreType.FILESYSTEM
-    volume: str = Field(..., description="Volume or mount name")
-    path: str = Field(..., description="File path on the volume")
-
-
-class UrlStorageCoordinate(BaseStorageCoordinate):
-    type: StoreType = StoreType.URL
-    url: HttpUrl
-    hint: Optional[str] = Field(None, description="Optional hint on how to use this URL")
-
-
-StorageCoordinate = PacsStorageCoordinate | S3StorageCoordinate | FilesystemStorageCoordinate | UrlStorageCoordinate
 
 
 class Artifact(BaseModel):
@@ -140,10 +90,6 @@ class DataEntity(BaseModel):
     created_at: Optional[datetime] = Field(
         None,
         description="Timestamp when the entity was first created (UTC)",
-    )
-    storage_coordinates: List[StorageCoordinate] = Field(
-        default_factory=list,
-        description="One or many storage coordinates where the entity's bytes can be retrieved",
     )
     metadata: List[MetadataEntry] = Field(
         default_factory=list,

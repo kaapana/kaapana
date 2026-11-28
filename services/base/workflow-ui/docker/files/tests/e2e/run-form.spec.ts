@@ -144,7 +144,6 @@ test.describe('unsaved changes in the run form', () => {
     data.tasks['Finetune-1'] = [task(6, 'train', 'Finetune-1')]
     const results = entityIds.map((id) => ({
       id,
-      storage_coordinates: [],
       metadata: [],
     }))
     await openWorkflows(page, {

@@ -11,13 +11,6 @@ export interface MetadataEntry {
   artifacts: Artifact[]
 }
 
-export interface StorageCoordinate {
-  type: string
-  volume?: string
-  path?: string
-  [key: string]: unknown
-}
-
 export interface EntityLink {
   id: string
   source_id: string
@@ -36,7 +29,6 @@ export interface EntityLinkCreate {
 export interface DataEntity {
   id: string
   created_at?: string | null
-  storage_coordinates: StorageCoordinate[]
   metadata: MetadataEntry[]
 }
 

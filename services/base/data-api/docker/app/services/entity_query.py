@@ -8,7 +8,7 @@ from typing import Any
 from uuid import UUID
 
 from app.config import get_settings
-from app.db.models import DataEntityORM, EntityLinkORM, MetadataEntryORM, MetadataSchemaORM, StorageCoordinateORM
+from app.db.models import DataEntityORM, EntityLinkORM, MetadataEntryORM, MetadataSchemaORM
 from app.models.domain import DataEntity
 from app.models.query import (
     FilterNode,
@@ -312,10 +312,6 @@ def _build_filter_predicate(node: FilterNode) -> ColumnElement[bool]:
         return _build_id_predicate(node.op, node.value)
     if field == "alternative_identifiers":
         return _build_identifier_predicate(node.op, node.value)
-    if field == "storage.any":
-        return _build_storage_any_predicate(node.op, node.value)
-    if field == "storage.type":
-        return _build_storage_type_predicate(node.op, node.value)
     if field.startswith("metadata."):
         parsed = _parse_metadata_field(field)
         return _build_metadata_predicate(parsed, node.op, node.value)
@@ -459,98 +455,6 @@ def _build_identifier_predicate(op: QueryOp, value: Any) -> ColumnElement[bool]:
     carriers = aliased(DataEntityORM)
     matching = select(carriers.id).where(carriers.alternative_identifiers.overlap(tokens))
     return DataEntityORM.id == any_(func.array(matching.scalar_subquery()))
-
-
-def _build_storage_any_predicate(op: QueryOp, value: Any) -> ColumnElement[bool]:
-    storage_exists = exists(select(1).where(StorageCoordinateORM.entity_id == DataEntityORM.id))
-    if op is QueryOp.EQ:
-        return storage_exists if _coerce_bool(value) else ~storage_exists
-    if op is QueryOp.IN:
-        bools = [_coerce_bool(item) for item in _sequence_from_value(value)]
-        if not bools:
-            return false()
-        clauses = [storage_exists if flag else ~storage_exists for flag in bools]
-        return or_(*clauses)
-    if op is QueryOp.NOT_IN:
-        bools = [_coerce_bool(item) for item in _sequence_from_value(value)]
-        if not bools:
-            return true()
-        clauses = [~storage_exists if flag else storage_exists for flag in bools]
-        return and_(*clauses)
-    if op in {QueryOp.LT, QueryOp.LTE, QueryOp.GT, QueryOp.GTE}:
-        numeric_value = _coerce_numeric(value)
-        # Postgres casts boolean to integer, not to numeric.
-        numeric_expr = cast(cast(storage_exists, Integer), Numeric)
-        return _numeric_compare(numeric_expr, numeric_value, op)
-    if op in {
-        QueryOp.CONTAINS,
-        QueryOp.NOT_CONTAINS,
-        QueryOp.STARTS_WITH,
-        QueryOp.ENDS_WITH,
-        QueryOp.MATCHES,
-    }:
-        return false()
-    raise QueryTranslationError(f"Operator '{op}' is not supported for field 'storage.any'")
-
-
-def _build_storage_type_predicate(op: QueryOp, value: Any) -> ColumnElement[bool]:
-    if op is QueryOp.NOT_IN:
-        values = [_normalize_storage_type(item) for item in _sequence_from_value(value)]
-        if not values:
-            return true()
-        storage_alias = aliased(StorageCoordinateORM)
-        stmt = select(1).where(
-            storage_alias.entity_id == DataEntityORM.id,
-            storage_alias.type.in_(values),
-        )
-        return ~exists(stmt)
-
-    if op in {QueryOp.IN, QueryOp.CONTAINS}:
-        values = [_normalize_storage_type(item) for item in _sequence_from_value(value)]
-        if not values:
-            return false()
-        storage_alias = aliased(StorageCoordinateORM)
-        stmt = select(1).where(
-            storage_alias.entity_id == DataEntityORM.id,
-            storage_alias.type.in_(values),
-        )
-        return exists(stmt)
-
-    if op is QueryOp.EQ:
-        normalized = _normalize_storage_type(value)
-        storage_alias = aliased(StorageCoordinateORM)
-        stmt = select(1).where(
-            storage_alias.entity_id == DataEntityORM.id,
-            storage_alias.type == normalized,
-        )
-        return exists(stmt)
-
-    if op in {QueryOp.STARTS_WITH, QueryOp.ENDS_WITH, QueryOp.MATCHES}:
-        tokens = [_normalize_storage_type(item) for item in _sequence_from_value(value)]
-        if not tokens:
-            return false()
-        clauses = []
-        for token in tokens:
-            storage_alias = aliased(StorageCoordinateORM)
-            stmt = select(1).where(
-                storage_alias.entity_id == DataEntityORM.id,
-                _text_match(storage_alias.type, token, op),
-            )
-            clauses.append(exists(stmt))
-        return or_(*clauses)
-
-    if op is QueryOp.NOT_CONTAINS:
-        tokens = [_normalize_storage_type(item) for item in _sequence_from_value(value)]
-        if not tokens:
-            return true()
-        storage_alias = aliased(StorageCoordinateORM)
-        stmt = select(1).where(
-            storage_alias.entity_id == DataEntityORM.id,
-            storage_alias.type.in_(tokens),
-        )
-        return ~exists(stmt)
-
-    raise QueryTranslationError(f"Operator '{op}' is not supported for field 'storage.type'")
 
 
 def _build_metadata_predicate(field: ParsedMetadataField, op: QueryOp, value: Any) -> ColumnElement[bool]:
@@ -738,26 +642,6 @@ def _coerce_uuid_list(value: Any) -> list[UUID]:
     return [_coerce_uuid(item) for item in _sequence_from_value(value)]
 
 
-def _coerce_bool(value: Any) -> bool:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        lowered = value.strip().lower()
-        if lowered in {"true", "1", "yes"}:
-            return True
-        if lowered in {"false", "0", "no"}:
-            return False
-    raise QueryTranslationError("Boolean filters expect values like true/false")
-
-
-def _coerce_numeric(value: Any) -> float:
-    if isinstance(value, bool):
-        return 1.0 if value else 0.0
-    if isinstance(value, (int, float)):
-        return value
-    raise QueryTranslationError("Numeric comparison requires an int or float value")
-
-
 def _numeric_compare(expr: ColumnElement[Any], target: float, op: QueryOp) -> ColumnElement[bool]:
     # Bound as numeric, as written: an int as bigint would fail past 2**63, and a float would bind its
     # binary expansion (0.1000000000000000055...), missing a stored 0.1. repr() is the shortest exact form.
@@ -791,13 +675,6 @@ def _sequence_from_value(value: Any) -> list[Any]:
     if isinstance(value, (list, tuple, set)):
         return list(value)
     return [value]
-
-
-def _normalize_storage_type(value: Any) -> str:
-    token = _string_value(value).strip().lower()
-    if not token:
-        raise QueryTranslationError("Storage type filters require a non-empty value")
-    return token
 
 
 def _json_literal(value: Any):

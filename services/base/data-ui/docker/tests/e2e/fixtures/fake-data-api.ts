@@ -117,7 +117,6 @@ export async function installFakeDataApi(
   function toEntity(row: Row): DataEntity {
     return {
       id: row.id,
-      storage_coordinates: [],
       metadata: [
         ...(row.dataset === undefined
           ? []

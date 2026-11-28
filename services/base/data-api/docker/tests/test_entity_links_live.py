@@ -161,7 +161,6 @@ async def test_no_entity_answer_carries_links(client, hub) -> None:
         "entity": {"alternative_identifiers": [identifier]},
     }
     path = f"/entities/{linked}"
-    coordinate = {"type": "url", "url": "https://example.org/scan"}
     dataset = {"key": "dataset", "data": {"name": "x"}}
 
     answers = {
@@ -174,8 +173,6 @@ async def test_no_entity_answer_carries_links(client, hub) -> None:
         "attach metadata": (await client.post(f"{path}/metadata", json=dataset)).json(),
         "upload artifact": (await client.post(f"{path}/metadata/dataset/artifacts/a", files={"file": b"x"})).json(),
         "delete metadata": (await client.delete(f"{path}/metadata/dataset")).json(),
-        "add storage": (await client.post(f"{path}/storage-coordinates", json=coordinate)).json(),
-        "remove storage": (await client.delete(f"{path}/storage-coordinates", params={"index": 0})).json(),
     }
 
     assert {label: sorted(body.keys() & {"outgoing_links", "incoming_links"}) for label, body in answers.items()} == {

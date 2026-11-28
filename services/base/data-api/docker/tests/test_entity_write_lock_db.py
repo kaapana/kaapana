@@ -15,9 +15,8 @@ import pytest
 import pytest_asyncio
 from app.api.v1.endpoints import artifacts, entities, helpers, metadata
 from app.db.models import DataEntityORM, MetadataEntryORM, MetadataSchemaORM
-from app.models.domain import FilesystemStorageCoordinate, MetadataEntry
+from app.models.domain import MetadataEntry
 from app.services.artifact_store import ArtifactStore
-from app.services.entity_repository import storage_to_orm
 from fastapi import HTTPException, UploadFile
 from sqlalchemy import delete, func, insert, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -151,18 +150,14 @@ async def test_an_entity_delete_waits_and_then_finds_the_entity_gone(ctx) -> Non
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["add", "remove"])
-async def test_a_storage_coordinate_write_waits_and_then_finds_the_entity_gone(ctx, change: str) -> None:
-    factory, (entity_id, _), _ = ctx
-    coordinate = FilesystemStorageCoordinate(volume="v", path="p")
-    async with factory() as session:
-        stored = storage_to_orm(coordinate)
-        stored.entity_id = entity_id
-        session.add(stored)
-        await session.commit()
+@pytest.mark.parametrize("change", ["attach", "upload"])
+async def test_a_metadata_write_waits_and_then_finds_the_entity_gone(ctx, change: str) -> None:
+    factory, (entity_id, _), key = ctx
     write = {
-        "add": lambda db: entities.add_storage_coordinate(entity_id, coordinate, db=db),
-        "remove": lambda db: entities.remove_storage_coordinate(entity_id, 0, db=db),
+        "attach": lambda db: metadata.attach_metadata(entity_id, MetadataEntry(key=key, data={"new": True}), db=db),
+        "upload": lambda db: artifacts.upload_artifact(
+            entity_id, key, "a1", file=UploadFile(io.BytesIO(b"x"), filename="a1"), db=db
+        ),
     }[change]
     outcome = await _behind_a_writer(
         factory, entity_id, [delete(DataEntityORM).where(DataEntityORM.id == entity_id)], write

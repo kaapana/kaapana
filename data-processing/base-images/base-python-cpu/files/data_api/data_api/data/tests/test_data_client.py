@@ -107,11 +107,6 @@ async def test_get_entity_sends_metadata_keys_only_when_given():
     assert urls[2].params.get_list("metadata_keys") == [""]
 
 
-def test_get_storage_coordinates_reads_field():
-    assert DataClient.get_storage_coordinates({"storage_coordinates": [{"type": "s3"}]}) == [{"type": "s3"}]
-    assert DataClient.get_storage_coordinates({}) == []
-
-
 async def test_register_metadata_schema_posts_to_key():
     captured = {}
 
@@ -151,7 +146,7 @@ async def test_create_entity_and_attach_metadata():
         return httpx.Response(200, json={"id": "e1"})
 
     async with _client(handler) as client:
-        await client.create_entity({"id": "e1", "storage_coordinates": [], "metadata": []})
+        await client.create_entity({"id": "e1", "metadata": []})
         await client.attach_metadata("e1", "permissions", {"project": "p", "owner": None})
 
     assert seen[0][0] == "POST" and seen[0][1].endswith("/entities")
@@ -212,7 +207,7 @@ async def test_ensure_entity_posts_where_and_entity():
         "op": "eq",
         "value": "Study A",
     }
-    entity = {"id": "ds-new", "storage_coordinates": [], "metadata": []}
+    entity = {"id": "ds-new", "metadata": []}
     async with _client(handler) as client:
         out = await client.ensure_entity(where=where, entity=entity)
 
@@ -406,7 +401,7 @@ async def test_create_entity_is_resent_only_when_it_never_reached_the_server(sle
             raise error("failed", request=request)
         return httpx.Response(200, json={"id": "e1"})
 
-    entity = {"id": "e1", "storage_coordinates": [], "metadata": []}
+    entity = {"id": "e1", "metadata": []}
     async with _client(handler) as client:
         if attempts == 1:
             with pytest.raises(error):

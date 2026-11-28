@@ -294,13 +294,8 @@ class S3Backend(StorageBackend):
         parts = key.split("/")
         return "/".join(parts[folders:]) if folders and len(parts) > folders else key
 
-    def fetch(self, locator: S3Locator) -> Iterator[Tuple[str, int, Iterator[bytes]]]:
-        if not locator.is_prefix:
-            size, chunks = self._open_object(locator.key)
-            yield self._member_name(locator.key), size, chunks
-            return
-
-        prefix = locator.key
+    def _objects(self, prefix: str) -> Iterator[Tuple[str, str, int]]:
+        """``(relative_path, key, size)`` of each object under the folder ``prefix``, as the listing gives them."""
         with _translate_s3_errors():
             pages = self._client.get_paginator("list_objects_v2").paginate(Bucket=self.config.bucket, Prefix=prefix)
             for page in pages:
@@ -308,9 +303,31 @@ class S3Backend(StorageBackend):
                     key = obj["Key"]
                     if key.endswith("/"):  # skip explicit directory markers
                         continue
-                    relpath = key[len(prefix) :] or key.rsplit("/", 1)[-1]
-                    size, chunks = self._open_object(key)
-                    yield relpath, size, chunks
+                    yield key[len(prefix) :] or key.rsplit("/", 1)[-1], key, obj["Size"]
+
+    def fetch(self, locator: S3Locator) -> Iterator[Tuple[str, int, Iterator[bytes]]]:
+        if not locator.is_prefix:
+            size, chunks = self._open_object(locator.key)
+            yield self._member_name(locator.key), size, chunks
+            return
+
+        for relpath, key, _size in self._objects(locator.key):
+            size, chunks = self._open_object(key)
+            yield relpath, size, chunks
+
+    def list_files(self, locator: S3Locator) -> List[Tuple[str, Optional[int]]]:
+        if not locator.is_prefix:
+            with _translate_s3_errors():
+                head = self._client.head_object(Bucket=self.config.bucket, Key=locator.key)
+            return [(self._member_name(locator.key), head["ContentLength"])]
+        return [(relpath, size) for relpath, _key, size in self._objects(locator.key)]
+
+    def open_file(self, locator: S3Locator, relpath: str) -> Tuple[int, Iterator[bytes]]:
+        if locator.is_prefix:
+            return self._open_object(locator.key + relpath)
+        if relpath != self._member_name(locator.key):
+            raise StorageError(404, f"No file {relpath!r} in this location")
+        return self._open_object(locator.key)
 
     def store(
         self,

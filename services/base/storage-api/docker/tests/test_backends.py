@@ -402,6 +402,120 @@ def test_pacs_fetch_stops_when_server_ignores_offset(monkeypatch) -> None:
     assert qido_calls["n"] == 2  # first page adds two, the repeat adds none
 
 
+def _series_listing(uids, requested: list):
+    """A PACS ``get`` whose series lists ``uids`` and that fails the test on any other request."""
+    import json
+
+    import requests
+
+    def _get(url, params=None, timeout=None):
+        requested.append(url)
+        assert url.endswith("/instances"), f"{url} was retrieved"
+        response = requests.Response()
+        listed = [] if params["offset"] else [{"00080018": {"Value": [uid]}} for uid in uids]
+        response.status_code, response._content = 200, json.dumps(listed).encode()
+        return response
+
+    return _get
+
+
+def test_pacs_list_files_names_the_instances_by_qido_without_sizes_and_retrieves_none(monkeypatch) -> None:
+    pytest.importorskip("requests")
+    import requests
+
+    requested: list = []
+    monkeypatch.setattr(requests, "Session", lambda: _FakeSession(_series_listing(["1.2.3.1", "1.2.3.2"], requested)))
+
+    assert _pacs().list_files(_SERIES) == [("1.2.3.1.dcm", None), ("1.2.3.2.dcm", None)]
+    assert set(requested) == {"http://pacs/rs/studies/1.2/series/1.2.3/instances"}
+
+
+def test_pacs_list_files_of_a_series_without_instances_is_empty(monkeypatch) -> None:
+    pytest.importorskip("requests")
+    import requests
+
+    monkeypatch.setattr(requests, "Session", lambda: _FakeSession(_series_listing([], [])))
+
+    assert _pacs().list_files(_SERIES) == []
+
+
+@pytest.mark.parametrize("status", [403, 404, 503])
+def test_pacs_list_files_maps_a_failed_listing_to_502(monkeypatch, status) -> None:
+    pytest.importorskip("requests")
+    import requests
+    from app.services.backends.base import StorageError
+
+    def _get(url, **kwargs):
+        response = requests.Response()
+        response.status_code, response.url = status, url
+        return response
+
+    monkeypatch.setattr(requests, "Session", lambda: _FakeSession(_get))
+
+    with pytest.raises(StorageError) as excinfo:
+        _pacs().list_files(_SERIES)
+    assert excinfo.value.status_code == 502
+
+
+def _wado(content: bytes, requested: list, status: int = 200):
+    """A PACS ``get`` that answers each WADO-RS retrieve with ``content`` as a DICOM multipart, or ``status``."""
+    import requests
+
+    def _get(url, **kwargs):
+        requested.append(url)
+        response = requests.Response()
+        response.status_code, response.url = status, url
+        response.headers["Content-Type"] = "multipart/related; boundary=B"
+        response._content = b"--B\r\nContent-Type: application/dicom\r\n\r\n" + content + b"\r\n--B--\r\n"
+        return response
+
+    return _get
+
+
+def test_pacs_open_file_retrieves_the_instance_from_the_location_series(monkeypatch) -> None:
+    pytest.importorskip("requests_toolbelt")
+    pytest.importorskip("requests")
+    import requests
+
+    requested: list = []
+    monkeypatch.setattr(requests, "Session", lambda: _FakeSession(_wado(b"dicom", requested)))
+
+    size, chunks = _pacs().open_file(_SERIES, "1.2.3.4.dcm")
+
+    assert (size, b"".join(chunks)) == (5, b"dicom")
+    assert requested == ["http://pacs/rs/studies/1.2/series/1.2.3/instances/1.2.3.4"]
+
+
+def test_pacs_open_file_of_an_instance_not_in_the_series_is_404(monkeypatch) -> None:
+    pytest.importorskip("requests_toolbelt")
+    pytest.importorskip("requests")
+    import requests
+    from app.services.backends.base import StorageError
+
+    monkeypatch.setattr(requests, "Session", lambda: _FakeSession(_wado(b"", [], status=404)))
+
+    with pytest.raises(StorageError) as excinfo:
+        _pacs().open_file(_SERIES, "1.2.3.9.dcm")
+    assert excinfo.value.status_code == 404
+
+
+@pytest.mark.parametrize(
+    "path", ["1.2.3.4", "1.2.3.4.DCM", "1.2.3.4.dcm.dcm", ".dcm", "x.dcm", "1..2.dcm", "../1.2.dcm", "1.2/3.dcm"]
+)
+def test_pacs_open_file_of_a_name_that_is_no_instance_file_is_404_without_a_request(monkeypatch, path) -> None:
+    pytest.importorskip("requests")
+    import requests
+    from app.services.backends.base import StorageError
+
+    requested: list = []
+    monkeypatch.setattr(requests, "Session", lambda: _FakeSession(_wado(b"dicom", requested)))
+
+    with pytest.raises(StorageError) as excinfo:
+        _pacs().open_file(_SERIES, path)
+    assert excinfo.value.status_code == 404
+    assert requested == []
+
+
 _STOW_STUDY, _STOW_SERIES = "1.2.826.0.1.7", "1.2.826.0.1.7.1"
 
 
@@ -658,6 +772,8 @@ class _FakeS3:
         return _Paginator()
 
     def get_object(self, Bucket, Key):
+        if Key not in self.objects:
+            raise _s3_error(404, "NoSuchKey")
         payload = self.objects[Key]
         closed = self.closed
 
@@ -722,6 +838,86 @@ def test_s3_object_chunks_closed_before_the_first_chunk_release_the_get(monkeypa
     chunks.close()  # a download client that left before the first byte
 
     assert client.closed == ["k.bin"]
+
+
+class _UnreadS3(_FakeS3):
+    """Lists and heads objects; reading one fails the test."""
+
+    def get_object(self, Bucket, Key):
+        raise AssertionError(f"{Key} was read")
+
+
+def test_s3_list_files_of_a_folder_gives_each_object_with_its_size_and_reads_none(monkeypatch):
+    pytest.importorskip("boto3")
+
+    client = _UnreadS3()
+    client.objects = {"p/e/a.json": b"{}", "p/e/sub/": b"", "p/e/sub/b.bin": b"BBB", "p/other/c": b"c"}
+
+    files = _backend(monkeypatch, client).list_files(S3Locator(key="p/e/", is_prefix=True))
+
+    assert files == [("a.json", 2), ("sub/b.bin", 3)]
+
+
+def test_s3_list_files_of_an_object_gives_its_path_below_the_layout_folders_and_its_size(monkeypatch):
+    pytest.importorskip("boto3")
+
+    client = _UnreadS3()
+    client.objects = {"p/e/sub/report.txt": b"hello"}
+
+    assert _backend(monkeypatch, client).list_files(S3Locator(key="p/e/sub/report.txt")) == [("sub/report.txt", 5)]
+
+
+def test_s3_list_files_of_a_missing_object_is_404(monkeypatch):
+    pytest.importorskip("boto3")
+    from app.services.backends.base import StorageError
+
+    with pytest.raises(StorageError) as excinfo:
+        _backend(monkeypatch, _FakeS3()).list_files(S3Locator(key="p/e/gone.txt"))
+    assert excinfo.value.status_code == 404
+
+
+# Legal in object keys and archive member names alike (see test_download_keeps_legitimate_member_names).
+_LEGITIMATE_NAMES = ["a/b/c.bin", "a..b/..c", "back\\slash", "with space.dcm", "report:final.txt", "bericht-ü.txt"]
+
+
+@pytest.mark.parametrize("is_prefix", [True, False], ids=["folder", "object"])
+def test_s3_open_file_opens_every_file_list_files_gives(monkeypatch, is_prefix):
+    pytest.importorskip("boto3")
+
+    client = _FakeS3()
+    client.objects = {f"p/e/{name}": name.encode() for name in _LEGITIMATE_NAMES}
+    backend = _backend(monkeypatch, client)
+    locators = [S3Locator(key="p/e/", is_prefix=True)] if is_prefix else [S3Locator(key=k) for k in client.objects]
+
+    opened = {}
+    for locator in locators:
+        for path, size in backend.list_files(locator):
+            opened_size, chunks = backend.open_file(locator, path)
+            opened[path] = (opened_size, size, b"".join(chunks))
+
+    assert opened == {name: (len(name.encode()), len(name.encode()), name.encode()) for name in _LEGITIMATE_NAMES}
+
+
+@pytest.mark.parametrize(
+    "locator, path",
+    [
+        (S3Locator(key="p/e/", is_prefix=True), "missing.txt"),
+        (S3Locator(key="p/e/sub/", is_prefix=True), "../a.txt"),  # never resolved to p/e/a.txt
+        (S3Locator(key="p/e/a.txt"), "b.txt"),
+        (S3Locator(key="p/e/a.txt"), "p/e/b.txt"),
+    ],
+    ids=["missing", "dot-segments", "other-object", "other-key"],
+)
+def test_s3_open_file_of_a_file_the_location_does_not_have_is_404(monkeypatch, locator, path):
+    pytest.importorskip("boto3")
+    from app.services.backends.base import StorageError
+
+    client = _FakeS3()
+    client.objects = {"p/e/a.txt": b"a", "p/e/b.txt": b"b"}
+
+    with pytest.raises(StorageError) as excinfo:
+        _backend(monkeypatch, client).open_file(locator, path)
+    assert excinfo.value.status_code == 404
 
 
 def test_s3_store_folder_preserves_structure_and_returns_one_prefix_location(monkeypatch):

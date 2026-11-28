@@ -19,13 +19,14 @@ import os
 import subprocess
 import sys
 import tarfile
+import zipfile
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
 
 import pytest
 from app.main import app
-from app.services.locations import add_location, list_locations
+from app.services.locations import add_location, get_location, list_locations
 from conftest import DB_URL, ENTITY
 from fastapi.testclient import TestClient
 
@@ -101,7 +102,10 @@ def test_register_and_list_locations(data_api) -> None:
         (200, normalised),
         (200, series),
     ]
-    assert _client().get(url).json() == [normalised, series]
+    listed = _client().get(url).json()
+    # Both stores have download precedence 0: newest first.
+    assert [{"store": item["store"], "locator": item["locator"]} for item in listed] == [series, normalised]
+    assert [(item["type"], item["download_precedence"]) for item in listed] == [("pacs", 0), ("s3", 0)]
     assert data_api.metadata_keys == [["permissions"]] * 4
 
 
@@ -148,12 +152,89 @@ def test_uploaded_bytes_are_recorded_and_downloaded_by_entity(data_api, s3) -> N
     download = _client().post("/v1/download", json={"entity_ids": [entity_id]})
 
     assert upload.status_code == 200
-    assert listed.json() == [upload.json()]
+    assert [{"store": item["store"], "locator": item["locator"]} for item in listed.json()] == [upload.json()]
     with tarfile.open(fileobj=io.BytesIO(download.content), mode="r") as tar:
         assert {name: tar.extractfile(name).read() for name in tar.getnames()} == {
             f"{entity_id}/model.bin": b"weights",
             f"{entity_id}/sub/layer.bin": b"L1",
         }
+
+
+async def test_a_location_is_got_only_by_its_own_entity(db) -> None:
+    entity_id = uuid4()
+    async with db() as session:
+        await add_location(session, entity_id, "minio", {"key": "a", "is_prefix": False})
+        [row] = await list_locations(session, [entity_id])
+
+        assert (await get_location(session, entity_id, row.id)).locator == {"key": "a", "is_prefix": False}
+        assert await get_location(session, uuid4(), row.id) is None
+        assert await get_location(session, entity_id, uuid4()) is None
+
+
+def test_an_uploaded_folder_is_listed_browsed_and_downloaded_by_its_location(data_api, s3) -> None:
+    entity_id, other = data_api.add(), data_api.add()
+    files = [("files", ("a.json", b"{}")), ("files", ("sub/b.bin", b"BBB"))]
+    assert _client().post(f"/v1/entities/{entity_id}/upload", data={"descriptor": "{}"}, files=files).status_code == 200
+
+    [location] = _client().get(f"/v1/entities/{entity_id}/locations").json()
+    url = f"/v1/entities/{entity_id}/locations/{location['id']}"
+    listed = _client().get(f"{url}/files")
+    file = _client().get(f"{url}/files/sub/b.bin")
+    archive = _client().get(f"{url}/download")
+
+    assert set(location) == {"id", "store", "locator", "type", "download_precedence", "created_at"}
+    assert listed.json() == [
+        {"path": "a.json", "size": 2, "readable": True},
+        {"path": "sub/b.bin", "size": 3, "readable": True},
+    ]
+    assert (file.status_code, file.content) == (200, b"BBB")
+    assert zipfile.ZipFile(io.BytesIO(archive.content)).namelist() == [f"{entity_id}/a.json", f"{entity_id}/sub/b.bin"]
+    assert _client().get(f"/v1/entities/{other}/locations/{location['id']}/files").status_code == 404
+
+
+def _idle_in_transaction() -> int:
+    """The connections to the test database that hold a transaction open without a statement running."""
+    import asyncpg
+
+    async def count() -> int:
+        connection = await asyncpg.connect(DB_URL)
+        try:
+            return await connection.fetchval(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()"
+                " AND state = 'idle in transaction' AND pid <> pg_backend_pid()"
+            )
+        finally:
+            await connection.close()
+
+    return asyncio.run(count())
+
+
+@pytest.mark.parametrize(
+    "endpoint, method",
+    [("files", "list_files"), ("files/a.json", "open_file"), ("download", "fetch"), (None, "fetch")],
+    ids=["files", "file", "location-download", "download"],
+)
+def test_no_connection_idles_in_a_transaction_while_the_store_is_called(stores, data_api, s3, endpoint, method):
+    """A store call can take minutes (PACS); connections held meanwhile starve the pool."""
+    entity_id = data_api.add()
+    files = [("files", ("a.json", b"{}"))]
+    assert _client().post(f"/v1/entities/{entity_id}/upload", data={"descriptor": "{}"}, files=files).status_code == 200
+    [location] = _client().get(f"/v1/entities/{entity_id}/locations").json()
+    backend = stores.backends["minio"]
+    call = getattr(backend, method)
+    idle: list = []
+
+    def counted(*args):
+        idle.append(_idle_in_transaction())
+        return call(*args)
+
+    setattr(backend, method, counted)
+    if endpoint is None:
+        resp = _client().post("/v1/download", json={"entity_ids": [entity_id]})
+    else:
+        resp = _client().get(f"/v1/entities/{entity_id}/locations/{location['id']}/{endpoint}")
+
+    assert (resp.status_code, idle) == (200, [0])
 
 
 def _sql(url: str, statement: str) -> None:

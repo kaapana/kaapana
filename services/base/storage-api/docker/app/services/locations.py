@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Dict, Iterable, List
+from typing import Any, Dict, Iterable, List, Optional
 from uuid import UUID
 
 from sqlalchemy import any_, bindparam, func, select
@@ -32,3 +32,10 @@ async def list_locations(session: AsyncSession, entity_ids: Iterable[UUID]) -> L
         .order_by(LocationORM.created_at, LocationORM.id)
     )
     return list(result.scalars())
+
+
+async def get_location(session: AsyncSession, entity_id: UUID, location_id: UUID) -> Optional[LocationORM]:
+    """The entity's location ``location_id``, None if the entity has no location of that id."""
+    return await session.scalar(
+        select(LocationORM).where(LocationORM.id == location_id, LocationORM.entity_id == entity_id)
+    )

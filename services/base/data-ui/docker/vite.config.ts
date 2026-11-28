@@ -22,6 +22,11 @@ export default defineConfig({
         ws: true,
         rewrite: path => path.replace(/^\/data-api/, '')
       },
+      '/storage-api': {
+        target: 'http://localhost:8081',
+        changeOrigin: true,
+        rewrite: path => path.replace(/^\/storage-api/, '')
+      },
     },
   },
 })

@@ -231,6 +231,13 @@ def data_api(monkeypatch) -> FakeDataApi:
     return api
 
 
+class ListSession:
+    """The database session of the endpoints while the locations are kept in a list: closing it is all it does."""
+
+    async def close(self) -> None:
+        pass
+
+
 @pytest.fixture
 def locations(monkeypatch):
     """The recorded locations, kept in this list instead of the database."""
@@ -247,9 +254,15 @@ def locations(monkeypatch):
     async def list_locations(session, entity_ids):
         return [row for row in rows if row.entity_id in set(entity_ids)]
 
+    async def get_location(session, entity_id, location_id):
+        return next(
+            (row for row in rows if (row.entity_id, getattr(row, "id", None)) == (entity_id, location_id)), None
+        )
+
     monkeypatch.setattr("app.api.v1.add_location", add_location)
     monkeypatch.setattr("app.api.v1.list_locations", list_locations)
-    app.dependency_overrides[get_async_db] = lambda: None
+    monkeypatch.setattr("app.api.v1.get_location", get_location)
+    app.dependency_overrides[get_async_db] = ListSession
     yield rows
     app.dependency_overrides.pop(get_async_db, None)
 

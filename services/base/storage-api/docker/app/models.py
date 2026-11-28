@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
 from uuid import UUID
 
@@ -39,6 +40,25 @@ class Location(BaseModel):
 
     store: str
     locator: Dict[str, Any]
+
+
+class RecordedLocation(Location):
+    """A location as listed: its id, when it was recorded, and its store's type and download precedence, both null
+    for a store no longer in the registry."""
+
+    id: UUID
+    type: Optional[str]
+    download_precedence: Optional[int]
+    created_at: datetime
+
+
+class LocationFile(BaseModel):
+    """A file of a location: its path within the location, its size, null where the store cannot tell it without
+    reading the file, and whether its path is one the file endpoint and the archives serve."""
+
+    path: str
+    size: Optional[int]
+    readable: bool
 
 
 class UploadDescriptor(BaseModel):

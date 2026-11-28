@@ -183,6 +183,10 @@ class PacsBackend(StorageBackend):
 
     locator_model = PacsLocator
 
+    def _series_url(self, locator: PacsLocator) -> str:
+        base = str(self.config.dicomweb_url).rstrip("/")
+        return f"{base}/studies/{locator.study_uid}/series/{locator.series_uid}"
+
     def fetch(self, locator: PacsLocator) -> Iterator[Tuple[str, int, Iterator[bytes]]]:
         """Fetch a series one instance at a time (QIDO listing, then WADO-RS per instance).
 
@@ -191,8 +195,7 @@ class PacsBackend(StorageBackend):
         """
         import requests
 
-        base = str(self.config.dicomweb_url).rstrip("/")
-        series_url = f"{base}/studies/{locator.study_uid}/series/{locator.series_uid}"
+        series_url = self._series_url(locator)
 
         with requests.Session() as session, _translate_http_errors():
             uids = _list_instance_uids(session, series_url)
@@ -201,6 +204,24 @@ class PacsBackend(StorageBackend):
             for sop_uid in uids:
                 content = _retrieve_instance(session, f"{series_url}/instances/{sop_uid}")
                 yield f"{sop_uid}.dcm", len(content), iter([content])
+
+    def list_files(self, locator: PacsLocator) -> List[Tuple[str, Optional[int]]]:
+        """The series' instances from the QIDO listing alone, which gives no sizes."""
+        import requests
+
+        with requests.Session() as session, _translate_http_errors():
+            return [(f"{uid}.dcm", None) for uid in _list_instance_uids(session, self._series_url(locator))]
+
+    def open_file(self, locator: PacsLocator, relpath: str) -> Tuple[int, Iterator[bytes]]:
+        """WADO-RS the instance ``<SOPInstanceUID>.dcm`` under the series' URL, which keeps it to the series."""
+        import requests
+
+        sop_uid = relpath.removesuffix(".dcm")
+        if sop_uid == relpath or not _UID.fullmatch(sop_uid):
+            raise StorageError(404, f"No file {relpath!r} in this location")
+        with requests.Session() as session, _translate_http_errors():
+            content = _retrieve_instance(session, f"{self._series_url(locator)}/instances/{sop_uid}")
+        return len(content), iter([content])
 
     def store(
         self,

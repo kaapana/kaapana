@@ -15,6 +15,7 @@ import type {
   QueryResponse,
   QueryIndexRequest,
 } from '@/types/domain'
+import type { StorageFile, StorageLocation } from '@/types/storage'
 
 const configuredBaseUrl = import.meta.env.VITE_API_BASE_URL?.trim()
 
@@ -23,12 +24,25 @@ const api = axios.create({
   baseURL: configuredBaseUrl || undefined,
 })
 
+// storage-api is served beside data-api on the platform origin.
+const STORAGE_API_BASE_URL = '/storage-api'
+
+const storageApi = axios.create({ baseURL: STORAGE_API_BASE_URL })
+
 // The backend's reason is in FastAPI's `detail` (a string, or a list of
 // validation errors); without this every failure reads "Request failed with
 // status code 4xx".
-api.interceptors.response.use(undefined, (error: unknown) => {
-  if (isAxiosError<{ detail?: unknown }>(error)) {
-    const detail = error.response?.data?.detail
+async function detailAsMessage(error: unknown) {
+  if (isAxiosError(error)) {
+    let data: unknown = error.response?.data
+    // A blob request (a file preview) gets its error body as a Blob too.
+    if (data instanceof Blob) {
+      data = await data
+        .text()
+        .then((text) => JSON.parse(text) as unknown)
+        .catch(() => undefined)
+    }
+    const detail = (data as { detail?: unknown } | null | undefined)?.detail
     const message = Array.isArray(detail)
       ? detail
           .map((entry: { msg?: unknown }) => entry?.msg)
@@ -40,10 +54,13 @@ api.interceptors.response.use(undefined, (error: unknown) => {
     }
   }
   return Promise.reject(error)
-})
+}
 
-function buildAbsoluteUrl(path: string): string {
-  const configuredBase = configuredBaseUrl?.trim()
+api.interceptors.response.use(undefined, detailAsMessage)
+storageApi.interceptors.response.use(undefined, detailAsMessage)
+
+function buildAbsoluteUrl(path: string, base = configuredBaseUrl): string {
+  const configuredBase = base?.trim()
 
   if (configuredBase && typeof window !== 'undefined') {
     // Ensure base ends with '/' so path segments are appended, not replaced
@@ -238,5 +255,61 @@ export async function fetchEntityLinkCounts(entityId: string): Promise<EntityLin
 export async function deleteLink(sourceId: string, linkId: string): Promise<void> {
   await api.delete(
     `/v1/entities/${encodeURIComponent(sourceId)}/links/${encodeURIComponent(linkId)}`,
+  )
+}
+
+function storageLocationPath(entityId: string, locationId: string): string {
+  return `/v1/entities/${encodeURIComponent(entityId)}/locations/${encodeURIComponent(locationId)}`
+}
+
+function storageFilePath(entityId: string, locationId: string, path: string): string {
+  const segments = path.split('/').map(encodeURIComponent).join('/')
+  return `${storageLocationPath(entityId, locationId)}/files/${segments}`
+}
+
+// Until storage-api has an ingress, the platform may answer its paths with an HTML page.
+function asList<T>(data: unknown): T[] {
+  if (!Array.isArray(data)) {
+    throw new Error('storage-api did not answer with a list')
+  }
+  return data as T[]
+}
+
+export async function fetchStorageLocations(entityId: string): Promise<StorageLocation[]> {
+  const { data } = await storageApi.get<unknown>(
+    `/v1/entities/${encodeURIComponent(entityId)}/locations`,
+  )
+  return asList<StorageLocation>(data)
+}
+
+export async function fetchStorageFiles(
+  entityId: string,
+  locationId: string,
+): Promise<StorageFile[]> {
+  const { data } = await storageApi.get<unknown>(
+    `${storageLocationPath(entityId, locationId)}/files`,
+  )
+  return asList<StorageFile>(data)
+}
+
+export async function fetchStorageFileBlob(
+  entityId: string,
+  locationId: string,
+  path: string,
+): Promise<Blob> {
+  const { data } = await storageApi.get<Blob>(storageFilePath(entityId, locationId, path), {
+    responseType: 'blob',
+  })
+  return data
+}
+
+export function buildStorageFileUrl(entityId: string, locationId: string, path: string): string {
+  return buildAbsoluteUrl(storageFilePath(entityId, locationId, path), STORAGE_API_BASE_URL)
+}
+
+export function buildStorageLocationDownloadUrl(entityId: string, locationId: string): string {
+  return buildAbsoluteUrl(
+    `${storageLocationPath(entityId, locationId)}/download`,
+    STORAGE_API_BASE_URL,
   )
 }

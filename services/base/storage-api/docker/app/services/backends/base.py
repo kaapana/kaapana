@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import BinaryIO, Iterable, Iterator, Optional, Tuple, Type
+from typing import BinaryIO, Iterable, Iterator, List, Optional, Tuple, Type
 
 from pydantic import BaseModel
 
@@ -34,6 +34,21 @@ class StorageBackend:
         before the body); ``chunks`` is a lazy iterator streamed straight from
         the store so peak memory is one chunk, not one whole object/series.
         A PACS series yields one entry per instance; an S3 object yields one.
+        """
+        raise NotImplementedError
+
+    def list_files(self, locator) -> List[Tuple[str, Optional[int]]]:
+        """``(relative_path, size)`` of each file at ``locator``, by the paths ``fetch`` yields, reading none of them.
+
+        ``size`` is None where the store cannot tell it without reading the file.
+        """
+        raise NotImplementedError
+
+    def open_file(self, locator, relpath: str) -> Tuple[int, Iterator[bytes]]:
+        """``(size, chunks)`` of the file at ``relpath`` within ``locator``, as ``fetch`` gives them.
+
+        ``relpath`` comes from the caller, who refuses unsafe paths first; the backend raises a 404 ``StorageError``
+        for a path that is no file of ``locator``.
         """
         raise NotImplementedError
 

@@ -46,6 +46,10 @@ export async function seedShellState(page: Page) {
 /** Intercept every data-api call of the view (an empty catalogue) so it boots without a platform. */
 export async function installMockBackend(page: Page, data: MockData = defaultMockData()) {
   await seedShellState(page)
+  // Specs that open the Storage tab install fake-storage-api.ts over this.
+  await page.route('**/storage-api/**', (route) =>
+    route.fulfill({ status: 501, json: { detail: 'storage-api not mocked' } }),
+  )
   await page.routeWebSocket(/\/data-api\/v1\/ws\/events$/, () => {})
   await page.route('**/data-api/**', (route) => {
     const request = route.request()

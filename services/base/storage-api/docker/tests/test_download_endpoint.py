@@ -15,7 +15,7 @@ from app.api.v1 import download
 from app.main import app
 from app.models import DownloadRequest
 from app.services.backends.base import StorageError
-from conftest import ENTITY, MINIO, PROJECT, ScriptedBackend
+from conftest import ENTITY, MINIO, PROJECT, ListSession, ScriptedBackend
 from fastapi.testclient import TestClient
 
 pytestmark = pytest.mark.usefixtures("stores", "data_api", "locations")
@@ -175,7 +175,7 @@ def test_download_releases_the_database_session_before_streaming(stores, locatio
 
     async def session():
         try:
-            yield None
+            yield ListSession()
         finally:
             events.append("session closed")
 
@@ -355,7 +355,7 @@ def test_download_prefetches_only_the_first_member(stores, locations) -> None:
     _serving(stores, locations, fetch)
 
     async def scenario():
-        response = await download(DownloadRequest.model_validate(_BODY), None, None, None, stores)
+        response = await download(DownloadRequest.model_validate(_BODY), None, None, ListSession(), stores)
         answered = list(events)
         return answered, b"".join([chunk async for chunk in response.body_iterator])
 

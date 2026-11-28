@@ -3,26 +3,27 @@
 Reads the files produced by an upstream task on its input channel plus an
 ``upload_manifest.json`` control file, then:
 
-1. uploads the files to the target store via the storage-api (``StorageClient``)
-   — model files / arbitrary bytes go to S3; DICOM would STOW-RS to PACS — and
-   gets back concrete storage coordinates;
-2. creates a NEW Data API entity carrying those coordinates, the manifest's domain
-   metadata (e.g. ``model``), the project's ``permissions`` and a ``provenance``
-   entry from the trusted run-context env injected by the KaapanaTaskOperator
-   (which workflow / run / task / image), plus the manifest's upstream entity IDs
-   (lineage).
+1. ensures a NEW Data API entity with the alternative identifier
+   ``workflow-task:<dag id>/<run id>/<task id>``, the run project's
+   ``permissions`` and a ``provenance`` entry from the trusted run-context env
+   injected by the KaapanaTaskOperator (which workflow / run / task / image,
+   plus the manifest's upstream entity IDs as lineage); the storage-api renders
+   the store's object keys from that entity;
+2. uploads the files as the entity's bytes via the storage-api
+   (``StorageClient``) into the manifest's ``store``, by default the registry's
+   default upload store;
+3. only then attaches the manifest's own metadata (e.g. ``model``), so the next
+   run's model picker, which selects by it, never offers an entity without bytes.
 
-The entity carries the alternative identifier
-``workflow-task:<dag id>/<run id>/<task id>`` and the bytes go under a key prefix
-derived from it: a retry of the task stops if an earlier attempt already wrote the
-entity, and otherwise writes the same object keys again. Files an earlier attempt
-uploaded under the same names are overwritten; files under other names stay under
-the prefix.
+A retry of the task finds the earlier attempt's entity by the identifier and
+stops if the entity has a location and every manifest key is attached. Otherwise
+it uploads again: the same entity renders the same object keys, so files an
+earlier attempt uploaded under the same names are overwritten and files under
+other names stay.
 
 Provenance is operator-owned: it is built from env the platform injects, never
 read from the manifest, so a producing task cannot forge "who made this". (This
-is a discovery convention, not an enforced guarantee.) The
-storage-api never touches the Data API; this task is the only place the two meet.
+is a discovery convention, not an enforced guarantee.)
 """
 
 import argparse
@@ -30,13 +31,11 @@ import asyncio
 import json
 import logging
 import os
-import uuid
 from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Tuple
 
-import httpx
 from data_api import DataClient, StorageClient
 
 logging.basicConfig(level=logging.INFO)
@@ -47,11 +46,6 @@ PROVENANCE_KEY = "provenance"
 PERMISSIONS_KEY = "permissions"
 # The Data API's limit for one alternative identifier.
 MAX_IDENTIFIER_LENGTH = 512
-
-# The project bucket ("project-{short_id}") is shared with all other project data
-# (incoming DICOM, workflow results, app I/O). Namespace every data-api write under
-# this top-level prefix so it never collides with the rest of the bucket.
-DATA_API_PREFIX = "data-api"
 
 
 def _collect_files(channel: Path) -> List[Tuple[str, Path]]:
@@ -97,49 +91,6 @@ def _build_provenance(upstream_entity_ids: List[str]) -> dict:
     }
 
 
-def _project_bucket() -> str:
-    """Resolve the project's authoritative MinIO bucket from the Access Information
-    Interface (AII), keyed by the operator-injected ``KAAPANA_PROJECT_IDENTIFIER``
-    (the project UUID).
-
-    AII (``Project.s3_bucket``) is the single source of truth — the bucket name is
-    NOT derived locally, because the convention is not reconstructable for every
-    project: the admin project's bucket is ``project-admin``, which cannot be
-    derived from its UUID. AII is reachable from any task pod at ``KAAPANA_AII_URL``
-    (injected by the KaapanaTaskOperator) and needs no auth for the read; the
-    incoming-DICOM DAG resolves the bucket the same way. Callers may still override
-    with ``UPLOAD_S3_BUCKET``.
-    """
-    identifier = os.environ.get("KAAPANA_PROJECT_IDENTIFIER", "").strip()
-    if not identifier:
-        return ""
-    aii_url = os.environ.get("KAAPANA_AII_URL", "http://aii-service.services.svc:8080").rstrip("/")
-    resp = httpx.get(f"{aii_url}/projects/{identifier}", timeout=30)
-    resp.raise_for_status()
-    bucket = resp.json().get("s3_bucket", "")
-    if not bucket:
-        raise RuntimeError(f"AII returned no s3_bucket for project {identifier!r}; set UPLOAD_S3_BUCKET to override")
-    return bucket
-
-
-def _s3_target(upload_id: str) -> dict:
-    """Bucket + per-run key prefix for the model bytes.
-
-    Bucket: explicit ``UPLOAD_S3_BUCKET`` override, else the project bucket inferred
-    from ``KAAPANA_PROJECT_IDENTIFIER`` (see ``_project_bucket``). The project
-    web-identity role's ``admin_project`` MinIO policy already grants PutObject on
-    ``arn:aws:s3:::project-{short_id}/*``; the key is namespaced under
-    ``DATA_API_PREFIX`` because the bucket is shared with other project data.
-    """
-    bucket = os.environ.get("UPLOAD_S3_BUCKET") or _project_bucket()
-    if not bucket:
-        raise RuntimeError("No S3 bucket: set UPLOAD_S3_BUCKET or KAAPANA_PROJECT_IDENTIFIER")
-    return {
-        "bucket": bucket,
-        "key_prefix": f"{DATA_API_PREFIX}/{upload_id}/",
-    }
-
-
 async def _amain() -> None:
     from kaapanapy.helper import get_project_user_access_token
 
@@ -169,11 +120,9 @@ async def _amain() -> None:
             f"Task identifier {task_identifier!r} has {len(task_identifier)} characters; the Data API "
             f"stores at most {MAX_IDENTIFIER_LENGTH}. Refusing to upload bytes no entity could reference."
         )
-    upload_id = str(uuid.uuid5(uuid.NAMESPACE_URL, task_identifier))
-    store = manifest.get("store", "s3")
-    # "folder" (default): the artifact is the whole channel, stored under one prefix
-    # and addressed by a single folder coordinate. "file": exactly one file, addressed
-    # by a single object coordinate.
+    store = manifest.get("store")
+    # "folder" (default): the artifact is the whole channel, stored and recorded as
+    # one folder. "file": exactly one file, recorded as that object.
     unit = manifest.get("unit", "folder")
     if unit not in ("file", "folder"):
         raise RuntimeError(f"Manifest 'unit' must be 'file' or 'folder', got {unit!r}")
@@ -182,9 +131,6 @@ async def _amain() -> None:
             f"Manifest declares unit 'file' but {len(files)} files are on the input "
             f"channel {args.input}; use 'folder' for multi-file artifacts"
         )
-    target = _s3_target(upload_id) if store == "s3" else manifest.get("target", {})
-    if store == "s3":
-        target = {**target, "unit": unit}
 
     written_by_this_task = {
         "type": "filter",
@@ -192,49 +138,48 @@ async def _amain() -> None:
         "op": "contains",
         "value": task_identifier,
     }
-    # Trusted entries last: the manifest cannot supply its own provenance or project.
-    metadata = {
-        **manifest.get("metadata", {}),
+    project = os.environ["KAAPANA_PROJECT_IDENTIFIER"]
+    trusted = {
         PROVENANCE_KEY: _build_provenance(manifest.get("upstream_entity_ids", [])),
-        PERMISSIONS_KEY: {"project": os.environ["KAAPANA_PROJECT_IDENTIFIER"], "owner": None},
+        PERMISSIONS_KEY: {"project": project, "owner": None},
     }
+    # The manifest cannot supply its own provenance or project.
+    metadata = {key: value for key, value in manifest.get("metadata", {}).items() if key not in trusted}
 
-    access_token = get_project_user_access_token()
-    async with DataClient(access_token=access_token) as data, StorageClient(access_token=access_token) as storage:
-        earlier = (await data.query(where=written_by_this_task, limit=1))["results"]
-        if earlier:
-            logger.info("An earlier attempt of %s already wrote entity %s", task_identifier, earlier[0]["id"])
-            return
-
-        # Bytes first: a later failure leaves objects a retry writes again under the
-        # same keys, not a dangling coordinate. The returned coordinates are already in the Data
-        # API's flat coordinate shape (type + store fields).
-        logger.info(
-            "Uploading bytes to store=%s (unit=%s) for %s",
-            store,
-            unit,
-            task_identifier,
-        )
-        with ExitStack() as stack:
-            handles = [(name, stack.enter_context(path.open("rb"))) for name, path in files]
-            coordinates = await storage.upload(handles, store=store, target=target)
-
+    async with (
+        DataClient(access_token=get_project_user_access_token, project=project) as data,
+        StorageClient(access_token=get_project_user_access_token, project=project) as storage,
+    ):
         result = await data.ensure_entity(
             where=written_by_this_task,
             entity={
                 "alternative_identifiers": [task_identifier],
-                "storage_coordinates": coordinates,
-                "metadata": [{"key": key, "data": value, "artifacts": []} for key, value in metadata.items()],
+                "metadata": [{"key": key, "data": value, "artifacts": []} for key, value in trusted.items()],
             },
         )
+        entity_id = result["entity"]["id"]
+        if not result["created"]:
+            attached = {entry["key"] for entry in result["entity"]["metadata"]}
+            # storage-api records a location only once every byte has landed.
+            if attached >= set(metadata) and await storage.locations(entity_id):
+                logger.info("An earlier attempt of %s already wrote entity %s", task_identifier, entity_id)
+                return
+            logger.info("Completing entity %s of an earlier attempt of %s", entity_id, task_identifier)
+
+        logger.info("Uploading %d file(s) for entity %s (store=%s, unit=%s)", len(files), entity_id, store, unit)
+        with ExitStack() as stack:
+            handles = [(name, stack.enter_context(path.open("rb"))) for name, path in files]
+            location = await storage.upload(entity_id, handles, store=store, unit=unit)
+
+        for key, value in metadata.items():
+            await data.attach_metadata(entity_id, key, value)
 
     logger.info(
-        "Wrote back entity %s (created=%s, %d file(s), store=%s, unit=%s) with metadata %s",
-        result["entity"]["id"],
+        "Wrote back entity %s (created=%s, %d file(s) at %s) with metadata %s",
+        entity_id,
         result["created"],
         len(files),
-        store,
-        unit,
+        location,
         list(metadata),
     )
 

@@ -25,7 +25,8 @@ SERIES_FILTER = {"type": "filter", "field": "alternative_identifiers", "op": "co
 
 
 class FakeDataClient:
-    """Records calls; a call starting with ``fail`` raises ``error`` (default: HTTP ``status``)."""
+    """Stands in for DataClient and StorageClient; records calls, a call starting with ``fail`` raises ``error``
+    (default: HTTP ``status``)."""
 
     def __init__(self, registered=(), existing=None, fail=None, status=500, error=None):
         self.registered = list(registered)
@@ -75,6 +76,9 @@ class FakeDataClient:
     async def create_link(self, source_id, target_id, link_type="contains", properties=None):
         self._record("link", source_id, target_id)
 
+    async def register_location(self, entity_id, store, locator):
+        self._record("location", entity_id, store, locator)
+
     def named(self, name):
         return [call for call in self.calls if call[0] == name]
 
@@ -91,7 +95,7 @@ def run(tmp_path, monkeypatch):
         SOPInstanceUID_tag="00080018 SOPInstanceUID_keyword",
         clinical_trial_protocol_id_tag=PROJECT_TAG,
     )
-    monkeypatch.setitem(sys.modules, "data_api", types.SimpleNamespace(DataClient=None))
+    monkeypatch.setitem(sys.modules, "data_api", types.SimpleNamespace(DataClient=None, StorageClient=None))
     monkeypatch.setitem(sys.modules, "kaapanapy.helper.HelperOpensearch", types.SimpleNamespace(DicomTags=dicom_tags))
     spec = importlib.util.spec_from_file_location("local_data_api_upload_operator", OPERATOR_PATH)
     module = importlib.util.module_from_spec(spec)
@@ -103,20 +107,14 @@ def run(tmp_path, monkeypatch):
     aii.get.return_value.json.return_value = [PROJECT]
     monkeypatch.setattr(module, "requests", aii)
 
-    with patch.object(KaapanaPythonBaseOperator, "__init__", lambda self, **kwargs: None):
-        op = module.LocalDataApiUploadOperator(
-            dag=None, metadata_dir="meta", thumbnail_dir="thumb", validation_dir="val"
-        )
-    op.task_id = "upload-series-to-data-api"
-
-    def add_series(series_uid):
+    def add_series(series_uid, study_uid="1.2"):
         element = tmp_path / "run-1" / "batch" / series_uid
         (element / "meta").mkdir(parents=True)
         (element / "meta" / "series.json").write_text(
             json.dumps(
                 {
                     SERIES_TAG: series_uid,
-                    STUDY_TAG: "1.2",
+                    STUDY_TAG: study_uid,
                     PROJECT_TAG: PROJECT["short_id"],
                     "00120010 ClinicalTrialSponsorName_keyword": "lung",
                 }
@@ -130,11 +128,27 @@ def run(tmp_path, monkeypatch):
 
     add_series("1.2.3")
 
-    def start(client):
-        monkeypatch.setattr(module, "DataClient", lambda *args, **kwargs: client)
+    def start(client, **operator_kwargs):
+        with patch.object(KaapanaPythonBaseOperator, "__init__", lambda self, **kwargs: None):
+            op = module.LocalDataApiUploadOperator(
+                dag=None, metadata_dir="meta", thumbnail_dir="thumb", validation_dir="val", **operator_kwargs
+            )
+        op.task_id = "upload-series-to-data-api"
+
+        def construct(name):
+            def _construct(*args, **kwargs):
+                start.constructed.append((name, kwargs))
+                return client
+
+            return _construct
+
+        monkeypatch.setattr(module, "DataClient", construct("data"))
+        monkeypatch.setattr(module, "StorageClient", construct("storage"))
         dag_run = types.SimpleNamespace(dag_id="service-process-incoming-dcm", run_id="run-1")
         op.start(ds=None, dag_run=dag_run)
 
+    start.module = module
+    start.constructed = []
     start.aii = aii
     start.add_series = add_series
     return start
@@ -149,11 +163,38 @@ def test_new_series_is_created_in_one_call_with_identifiers_and_project(run):
     assert {"key": "permissions", "data": {"project": PROJECT["id"], "owner": None}, "artifacts": []} in entity[
         "metadata"
     ]
+    assert "storage_coordinates" not in entity
     project_filter = {"type": "filter", "field": "metadata.permissions.project", "op": "eq", "value": PROJECT["id"]}
     assert where == {"type": "group", "op": "and", "children": [SERIES_FILTER, project_filter]}
     assert not client.named("create") and not [call for call in client.named("attach") if call[2] == "permissions"]
     assert client.named("artifact") and ("link", "dataset-lung", "series-entity") in client.calls
     run.aii.get.assert_called_once_with("http://aii/projects", timeout=30)
+
+
+def test_the_series_is_registered_as_a_pacs_location_of_its_entity(run):
+    client = FakeDataClient()
+    run(client)
+
+    assert client.named("location") == [
+        ("location", "series-entity", "dcm4chee", {"study_uid": "1.2", "series_uid": "1.2.3"})
+    ]
+    assert all("storage_coordinates" not in call[2] for call in client.named("ensure"))
+
+
+def test_the_pacs_store_is_a_parameter(run):
+    client = FakeDataClient()
+    run(client, pacs_store="other-pacs")
+
+    [(_, _, store, _)] = client.named("location")
+    assert store == "other-pacs"
+
+
+def test_both_clients_ask_kaapanapy_for_a_token_per_request_and_span_all_projects(run):
+    run(FakeDataClient())
+
+    token = run.module.get_project_user_access_token
+    assert sorted(name for name, _ in run.constructed) == ["data", "storage"]
+    assert all(kwargs == {"access_token": token} for _, kwargs in run.constructed)
 
 
 def test_series_of_an_unknown_project_is_deduplicated_only_against_its_own_run(run):
@@ -173,6 +214,22 @@ def test_series_already_in_the_project_is_skipped(run):
     run(client)
 
     assert not client.named("artifact") and not client.named("attach") and not client.named("link")
+    assert client.named("location") == [("location", "other", "dcm4chee", {"study_uid": "1.2", "series_uid": "1.2.3"})]
+
+
+def test_a_reingest_repairs_the_location_an_earlier_run_failed_to_register(run):
+    first = FakeDataClient(fail=("location",), error=httpx.ConnectError("storage-api down"))
+    with pytest.raises(RuntimeError, match="ConnectError"):
+        run(first)
+
+    second = FakeDataClient(
+        existing={"id": "series-entity", "alternative_identifiers": ["dicom-series:1.2.3", "workflow-task:x/run-0/t"]}
+    )
+    run(second)
+
+    assert second.named("location") == [
+        ("location", "series-entity", "dcm4chee", {"study_uid": "1.2", "series_uid": "1.2.3"})
+    ]
 
 
 def test_retry_completes_the_entity_its_own_run_created(run):
@@ -184,6 +241,7 @@ def test_retry_completes_the_entity_its_own_run_created(run):
     )
     run(client)
 
+    assert ("location", "mine", "dcm4chee", {"study_uid": "1.2", "series_uid": "1.2.3"}) in client.calls
     assert ("artifact", "mine", "dicom-series", "thumbnail") in client.calls
     assert ("attach", "mine", "dicom-series-validation") in client.calls
     assert ("link", "dataset-lung", "mine") in client.calls
@@ -200,12 +258,13 @@ def test_only_missing_schemas_are_registered(run):
     "failing",
     [
         ("ensure",),
+        ("location",),
         ("artifact", "series-entity", "dicom-series"),
         ("attach", "series-entity", "dicom-series-validation"),
         ("link", "dataset-lung"),
         ("link", "dataset-DICOM-Uploads"),
     ],
-    ids=["ensure", "thumbnail", "validation", "dataset-link", "uploads-link"],
+    ids=["ensure", "pacs-location", "thumbnail", "validation", "dataset-link", "uploads-link"],
 )
 def test_a_data_api_error_on_a_series_fails_the_task(run, failing):
     with pytest.raises(
@@ -221,6 +280,19 @@ def test_a_bad_input_file_fails_the_series_before_it_is_registered(run, tmp_path
         run(client)
 
     assert not client.series_ensures()
+
+
+@pytest.mark.parametrize("series_uid, study_uid", [("1.2.3a", "1.2"), ("1.2.4", "1.2 ")], ids=["series", "study"])
+def test_a_uid_storage_api_refuses_fails_the_series_before_it_is_registered(run, series_uid, study_uid):
+    run.add_series(series_uid, study_uid)
+    client = FakeDataClient()
+    with pytest.raises(
+        RuntimeError, match=rf"failed for 1 of 2 series: {series_uid}: AssertionError: .*not a DICOM UID"
+    ):
+        run(client)
+
+    [(_, _, entity)] = client.series_ensures()
+    assert entity["alternative_identifiers"][0] == "dicom-series:1.2.3"
 
 
 def test_a_failing_series_does_not_stop_the_rest_of_the_batch(run):

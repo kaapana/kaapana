@@ -92,7 +92,6 @@ def main() -> None:
     # ``finetune-note`` is this workflow's own key (registered by the
     # ensure_schema task); attaching it here exercises that key end-to-end.
     upload_manifest = {
-        "store": "s3",
         "metadata": {
             "model": {
                 "name": "dummy-finetuned-model",

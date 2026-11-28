@@ -2,10 +2,12 @@
 
 import json
 import random
+from uuid import UUID
 
 import httpx
 import pytest
 from data_api import DataClient
+from data_api_auth import parse_project_header
 
 
 def _client(handler):
@@ -239,6 +241,60 @@ async def test_auth_token_forwarded_as_headers():
 
     assert captured["auth"] == "Bearer tok"
     assert captured["fwd"] == "tok"
+
+
+async def test_token_callable_is_asked_before_every_request():
+    tokens = iter(["tok-1", "tok-2"])
+    seen = []
+
+    def handler(request):
+        seen.append((request.headers.get("authorization"), request.headers.get("x-forwarded-access-token")))
+        return httpx.Response(200, json={"items": [], "next_cursor": None})
+
+    async with DataClient(
+        base_url="http://data-api/v1", access_token=lambda: next(tokens), transport=httpx.MockTransport(handler)
+    ) as client:
+        await client.query_index(None)
+        await client.query_index(None)
+
+    assert seen == [("Bearer tok-1", "tok-1"), ("Bearer tok-2", "tok-2")]
+
+
+async def test_token_callable_is_asked_again_for_a_retry(sleeps):
+    tokens = iter(["expired", "fresh"])
+    seen = []
+
+    def handler(request):
+        seen.append(request.headers.get("x-forwarded-access-token"))
+        if len(seen) == 1:
+            return httpx.Response(503)
+        return httpx.Response(200, json={"items": [], "next_cursor": None})
+
+    async with DataClient(
+        base_url="http://data-api/v1", access_token=lambda: next(tokens), transport=httpx.MockTransport(handler)
+    ) as client:
+        await client.query_index(None)
+
+    assert seen == ["expired", "fresh"]
+
+
+async def test_project_is_sent_as_the_header_data_api_auth_parses():
+    project = "4f1c2a9e-0000-4000-8000-000000000001"
+    headers = []
+
+    def handler(request):
+        headers.append(request.headers.get("project"))
+        return httpx.Response(200, json={"items": [], "next_cursor": None})
+
+    async with DataClient(
+        base_url="http://data-api/v1", project=project, transport=httpx.MockTransport(handler)
+    ) as client:
+        await client.query_index(None)
+    async with _client(handler) as client:
+        await client.query_index(None)
+
+    assert parse_project_header(headers[0]) == UUID(project)
+    assert headers[1] is None
 
 
 @pytest.fixture

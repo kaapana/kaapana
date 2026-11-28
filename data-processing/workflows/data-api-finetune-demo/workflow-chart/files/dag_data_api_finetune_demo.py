@@ -17,8 +17,8 @@ The model channel is OPTIONAL and single-cardinality: leave it empty to train th
 first model from scratch (the download task then no-ops to an empty channel). The
 dummy training task receives both channels via IOMapping, proves they arrived,
 and emits a dummy model + an ``upload_manifest.json``. The new ``upload_model``
-task writes that model back via the storage-api (bytes → S3) and registers a new
-Data API entity carrying ``model`` + ``provenance`` metadata — so a later
+task creates a new Data API entity carrying ``provenance``, writes the model's
+bytes to it via the storage-api, and only then attaches ``model`` — so a later
 run can select it (the model constraint scopes to this workflow's provenance).
 
 The ``ensure_schema`` root task ensures this workflow's *own* metadata key

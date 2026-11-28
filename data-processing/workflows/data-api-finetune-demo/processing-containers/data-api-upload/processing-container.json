@@ -5,14 +5,8 @@
     "templates": [
         {
             "identifier": "data-api-upload",
-            "description": "Upload the produced files via the storage-api and register a new Data API entity with model + provenance metadata",
+            "description": "Create a Data API entity with provenance, upload the produced files as its bytes via the storage-api, then attach the manifest metadata (e.g. model)",
             "env": [
-                {
-                    "name": "UPLOAD_S3_BUCKET",
-                    "value": "",
-                    "choices": [],
-                    "description": "Explicit S3/MinIO bucket override; when empty, the project bucket is looked up in AII by KAAPANA_PROJECT_IDENTIFIER."
-                },
                 {
                     "name": "KAAPANA_STORAGE_API_URL",
                     "value": "",

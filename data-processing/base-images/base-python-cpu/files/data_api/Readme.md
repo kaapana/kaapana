@@ -7,13 +7,15 @@ clients built on `httpx.AsyncClient`:
 - **`DataClient`** — entities & metadata: query / index / get-entity /
   resolve-dataset-members, plus writes (create entity, register metadata schema,
   attach metadata, upload artifact).
-- **`StorageClient`** — store-agnostic bulk download: stream the storage-api tar
-  archive and unpack it as `<entity_id>/<files>`, with a completeness check.
+- **`StorageClient`** — the bytes of entities, addressed by entity id:
+  store-agnostic bulk download (stream the storage-api tar archive and unpack it
+  as `<entity_id>/<files>`, with a completeness check), upload, and registering
+  or listing an entity's locations.
 
 ## Configuration (environment)
 
 Both clients derive in-cluster defaults from the environment (no kaapanapy
-dependency); pass `base_url`/`access_token` explicitly to override.
+dependency); pass `base_url` explicitly to override.
 
 | Variable | Used for | Default |
 |---|---|---|
@@ -21,8 +23,13 @@ dependency); pass `base_url`/`access_token` explicitly to override.
 | `KAAPANA_STORAGE_API_URL` | Storage API base URL | `http://storage-api.<ns>.svc` |
 | `KAAPANA_SERVICES_NAMESPACE` / `SERVICES_NAMESPACE` | `<ns>` above | `services` |
 
-An `access_token` (when given) is sent as `Authorization: Bearer` and
-`x-forwarded-access-token` — forward-ready for when the Data API gains auth.
+`access_token` is a token or a callable returning one; it is sent as
+`Authorization: Bearer` and `x-forwarded-access-token`. A callable is asked
+before every request, retries included, so a long run is not stuck with an
+expired token; it is called synchronously and should cache, as kaapanapy's
+`get_project_user_access_token` does. `project` (a project UUID) narrows every
+request to that project via the `Project` header (`{"id": "<uuid>"}`); without
+it a request covers every project the token grants.
 
 ## Usage
 
@@ -31,8 +38,11 @@ import asyncio
 from data_api import DataClient, StorageClient
 
 
-async def main(token):
-    async with DataClient(access_token=token) as data, StorageClient(access_token=token) as storage:
+async def main(get_token, project_id):
+    async with (
+        DataClient(access_token=get_token, project=project_id) as data,
+        StorageClient(access_token=get_token, project=project_id) as storage,
+    ):
         # select entities that carry a model, then materialise them on disk
         ids = await data.query_index(
             where={
@@ -41,19 +51,25 @@ async def main(token):
                 "field": "metadata.model",
             }
         )
-        await storage.download_entities(ids, "/home/kaapana/downloads", data_client=data)
+        await storage.download_entities(ids, "/home/kaapana/downloads")
 
 
-asyncio.run(main(token))
+asyncio.run(main(get_project_user_access_token, project_id))
 ```
 
-Writing entities (e.g. an ingestion operator):
+Writing entities (e.g. an ingestion operator). storage-api needs the entity
+before its bytes: it renders the store layout from the entity's project.
 
 ```python
-async with DataClient() as data:
+async with DataClient() as data, StorageClient() as storage:
     await data.register_metadata_schema("dicom-series", schema)
-    await data.create_entity({"id": eid, "storage_coordinates": [...], "metadata": [...]})
-    await data.attach_metadata(eid, "permissions", {"project": pid, "owner": None})
+    entity = await data.create_entity({"metadata": [{"key": "permissions", "data": {"project": pid, "owner": None}}]})
+    eid = entity["id"]
+    # bytes that already lie in a store (admin) ...
+    await storage.register_location(eid, "dcm4chee", {"study_uid": study_uid, "series_uid": series_uid})
+    # ... or new bytes, written under the default store's layout
+    await storage.upload(eid, [("model.pt", open("model.pt", "rb"))], unit="folder")
+    await data.attach_metadata(eid, "dicom-series", tags)
     await data.upload_artifact(eid, "dicom-series", "thumbnail", png_bytes, content_type="image/png")
 ```
 

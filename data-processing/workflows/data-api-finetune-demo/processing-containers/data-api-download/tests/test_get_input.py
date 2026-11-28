@@ -50,6 +50,7 @@ class _FakeStorage:
 
     def __init__(self):
         self.downloaded = None
+        self.kwargs = None
 
     async def __aenter__(self):
         return self
@@ -59,6 +60,7 @@ class _FakeStorage:
 
     async def download_entities(self, entity_ids, output_dir, **kwargs):
         self.downloaded = entity_ids
+        self.kwargs = kwargs
 
 
 def test_validate_passes_when_all_ids_satisfy_constraint():
@@ -113,11 +115,18 @@ def test_entity_ids_rejects_non_list_of_strings(raw):
         mod._parse_entity_ids(raw)
 
 
-def test_main_treats_empty_entity_ids_env_as_none(tmp_path, monkeypatch):
-    mod = _load()
-    storage = _FakeStorage()
-    monkeypatch.setattr(mod, "DataClient", lambda *a, **k: _FakeData(matched=[]))
-    monkeypatch.setattr(mod, "StorageClient", lambda *a, **k: storage)
+def _prep_main(mod, tmp_path, monkeypatch, matched):
+    storage, constructed = _FakeStorage(), []
+
+    def construct(fake):
+        def _construct(*args, **kwargs):
+            constructed.append(kwargs)
+            return fake
+
+        return _construct
+
+    monkeypatch.setattr(mod, "DataClient", construct(_FakeData(matched=matched)))
+    monkeypatch.setattr(mod, "StorageClient", construct(storage))
 
     fake_helper = types.ModuleType("kaapanapy.helper")
     fake_helper.get_project_user_access_token = lambda: "tok"
@@ -127,8 +136,29 @@ def test_main_treats_empty_entity_ids_env_as_none(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "kaapanapy.helper", fake_helper)
 
     monkeypatch.setattr("sys.argv", ["get_input_from_data_api.py", "-o", str(tmp_path)])
+    monkeypatch.setenv("KAAPANA_PROJECT_IDENTIFIER", "proj")
+    return storage, constructed, fake_helper.get_project_user_access_token
+
+
+def test_main_treats_empty_entity_ids_env_as_none(tmp_path, monkeypatch):
+    mod = _load()
+    storage, _, _ = _prep_main(mod, tmp_path, monkeypatch, matched=[])
     monkeypatch.setenv("INPUT_ENTITY_IDS", "")
 
     mod.main()
 
     assert storage.downloaded == []
+
+
+def test_main_downloads_by_entity_id_with_a_token_per_request_in_the_runs_project(tmp_path, monkeypatch):
+    # The token provider itself, not one token: a long download outlives it.
+    mod = _load()
+    storage, constructed, get_token = _prep_main(mod, tmp_path, monkeypatch, matched=["e1"])
+    monkeypatch.setenv("INPUT_ENTITY_IDS", '["e1"]')
+    monkeypatch.setenv("INPUT_CONSTRAINT_QUERY", '{"type": "filter", "field": "metadata.model", "op": "has_key"}')
+
+    mod.main()
+
+    assert constructed == [{"access_token": get_token, "project": "proj"}] * 2
+    assert storage.downloaded == ["e1"]
+    assert "data_client" not in storage.kwargs

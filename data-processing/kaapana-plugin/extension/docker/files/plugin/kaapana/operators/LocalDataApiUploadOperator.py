@@ -2,15 +2,17 @@ import asyncio
 import glob
 import json
 import os
+import re
 import traceback
 from pathlib import Path
 from uuid import uuid4
 
 import httpx
 import requests
-from data_api import DataClient
+from data_api import DataClient, StorageClient
+from kaapanapy.helper import get_project_user_access_token
 from kaapanapy.helper.HelperOpensearch import DicomTags
-from kaapanapy.settings import KaapanaSettings, ServicesSettings
+from kaapanapy.settings import ServicesSettings
 
 from kaapana.blueprints.kaapana_global_variables import (
     AIRFLOW_WORKFLOW_DIR,
@@ -24,22 +26,25 @@ UPLOADS_DATASET_NAME = "DICOM-Uploads"
 
 AII_TIMEOUT_SECONDS = 30
 
+# storage-api's PACS locator refuses any other UID.
+DICOM_UID = re.compile(r"[0-9]+(\.[0-9]+)*")
+
 
 class LocalDataApiUploadOperator(KaapanaPythonBaseOperator):
     """
     Creates entities in the data-api for each series and uploads metadata and thumbnails.
 
-    For each series this operator creates a data entity (with PACS storage
-    coordinates, the extracted DICOM metadata and the project's permissions),
-    plus — when present — a thumbnail artifact and validation results. A series
-    that already has an entity in its project is skipped.
+    For each series this operator creates a data entity (with the extracted DICOM
+    metadata and the project's permissions), registers the series in the PACS
+    store as the entity's location with storage-api, and adds — when present — a
+    thumbnail artifact and validation results. A series that already has an entity
+    in its project only has its location registered again.
     """
 
     def start(self, ds, **kwargs):
         asyncio.run(self._upload(_projects_by_short_id(), **kwargs))
 
     async def _upload(self, projects: dict, **kwargs):
-        kaapana_settings = KaapanaSettings()
         dag_run = kwargs["dag_run"]
         # Every entity this task creates carries it, so a retry of the task can tell
         # its own earlier entities (to complete) from another run's (to skip).
@@ -191,7 +196,11 @@ class LocalDataApiUploadOperator(KaapanaPythonBaseOperator):
         }
 
         # Dataset schema is a system schema shipped with data api
-        async with DataClient() as data_api:
+        # No project: a batch spans projects, and the system user, a realm admin, is unrestricted without one.
+        async with (
+            DataClient(access_token=get_project_user_access_token) as data_api,
+            StorageClient(access_token=get_project_user_access_token) as storage_api,
+        ):
             # Registering replaces a schema, so only missing keys are registered: an
             # edit made in the Schema Manager survives the next incoming series.
             registered = set(await data_api.list_metadata_keys())
@@ -224,7 +233,6 @@ class LocalDataApiUploadOperator(KaapanaPythonBaseOperator):
 
                     series_uid = metadata.get(DicomTags.series_uid_tag)
                     study_uid = metadata.get(DicomTags.study_uid_tag)
-                    instance_uid = metadata.get(DicomTags.SOPInstanceUID_tag)
 
                     if not series_uid or not study_uid:
                         print(f"Warning: Missing series UID or study UID in metadata file {metadata_file}")
@@ -233,6 +241,8 @@ class LocalDataApiUploadOperator(KaapanaPythonBaseOperator):
                     # Checked before the series is registered, so a bad input leaves no entity behind.
                     thumbnails = [f for f in thumbnail_dir.glob("*.png")]
                     assert len(thumbnails) <= 1, f"{len(thumbnails)} thumbnails, expected at most one"
+                    for uid in (study_uid, series_uid):
+                        assert DICOM_UID.fullmatch(uid), f"{uid!r} is not a DICOM UID"
 
                     # ClinicalTrialProtocolID carries the project SHORT_ID (e.g. "admin"), not the project UUID
                     project_short_id = metadata.get(DicomTags.clinical_trial_protocol_id_tag)
@@ -279,19 +289,14 @@ class LocalDataApiUploadOperator(KaapanaPythonBaseOperator):
                         },
                         entity={
                             "alternative_identifiers": [series_identifier, run_identifier],
-                            "storage_coordinates": [
-                                {
-                                    "type": "pacs",
-                                    "pacs_id": f"http://dicom-web-filter-service.{kaapana_settings.services_namespace}.svc:8080",
-                                    "study_uid": study_uid,
-                                    "series_uid": series_uid,
-                                    "instance_uid": instance_uid,
-                                }
-                            ],
                             "metadata": entity_metadata,
                         },
                     )
                     entity_id = result["entity"]["id"]
+                    # Also for another run's entity: every attempt of that run may have failed here.
+                    await storage_api.register_location(
+                        entity_id, self.pacs_store, {"study_uid": study_uid, "series_uid": series_uid}
+                    )
                     if not result["created"] and run_identifier not in result["entity"]["alternative_identifiers"]:
                         print(f"Series {series_uid} already has entity {entity_id} in its project; skipping it")
                         continue
@@ -380,8 +385,8 @@ class LocalDataApiUploadOperator(KaapanaPythonBaseOperator):
                             print(f"Uploaded validation report artifact '{artifact_id}' for entity {entity_id}")
 
                 except httpx.TransportError as e:
-                    # data-api is unreachable even after the client's retries; each further
-                    # series would wait out the same retry budget.
+                    # data-api or storage-api is unreachable even after the client's retries;
+                    # each further series would wait out the same retry budget.
                     traceback.print_exc()
                     failed.append(_failure(batch_element_dir, e))
                     failed += [f"{Path(rest).name}: not processed" for rest in batch_folder[index + 1 :]]
@@ -403,16 +408,19 @@ class LocalDataApiUploadOperator(KaapanaPythonBaseOperator):
         thumbnail_dir: str,
         validation_dir: str,
         name: str = "upload-series-to-data-api",
+        pacs_store: str = "dcm4chee",
         **kwargs,
     ):
         """
         :param metadata_dir: out-dir of the DICOM-to-JSON operator (series metadata).
         :param thumbnail_dir: out-dir of the thumbnail operator.
         :param validation_dir: out-dir of the DICOM validator operator.
+        :param pacs_store: storage-api store id of the PACS that received the series.
         """
         self.metadata_dir = metadata_dir
         self.thumbnail_dir = thumbnail_dir
         self.validation_dir = validation_dir
+        self.pacs_store = pacs_store
         super().__init__(dag=dag, name=name, python_callable=self.start, **kwargs)
 
 
@@ -460,7 +468,6 @@ async def _ensure_dataset_entity(
         where=where,
         entity={
             "id": str(uuid4()),
-            "storage_coordinates": [],
             "metadata": [
                 {
                     "key": "dataset",

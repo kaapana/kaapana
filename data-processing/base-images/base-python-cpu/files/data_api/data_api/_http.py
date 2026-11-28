@@ -6,10 +6,11 @@ is requests-only and has no httpx equivalent).
 """
 
 import asyncio
+import json
 import logging
 import os
 import random
-from typing import Optional
+from typing import Callable, Optional, Union
 
 import httpx
 
@@ -54,14 +55,31 @@ def default_storage_api_url() -> str:
     return f"http://storage-api.{services_namespace()}.svc"
 
 
-def auth_headers(access_token: Optional[str]) -> dict:
-    """Build auth headers. The Data API has no auth today; this is forward-ready."""
+class _TokenAuth(httpx.Auth):
+    def __init__(self, token: Callable[[], str]):
+        self._token = token
+
+    def auth_flow(self, request: httpx.Request):
+        token = self._token()
+        request.headers["Authorization"] = f"Bearer {token}"
+        request.headers["x-forwarded-access-token"] = token
+        yield request
+
+
+def token_auth(access_token: Union[str, Callable[[], str], None]) -> Optional[httpx.Auth]:
+    """Send the token as ``Authorization: Bearer`` and ``x-forwarded-access-token``.
+
+    A callable is asked before every request, retries included, so a run outlives one token; it is called
+    synchronously and should cache, as kaapanapy's ``get_project_user_access_token`` does.
+    """
     if not access_token:
-        return {}
-    return {
-        "Authorization": f"Bearer {access_token}",
-        "x-forwarded-access-token": access_token,
-    }
+        return None
+    return _TokenAuth(access_token if callable(access_token) else lambda: access_token)
+
+
+def project_headers(project: Optional[str]) -> dict:
+    """The ``Project`` header, in the gateway's format, that narrows every request to one project."""
+    return {"Project": json.dumps({"id": project})} if project else {}
 
 
 async def request_with_retries(

@@ -92,7 +92,7 @@ def test_main_writes_outputs(tmp_path, monkeypatch):
 
     # The upload manifest tells data-api-upload what entity to create.
     upload = json.loads((out / "upload_manifest.json").read_text())
-    assert upload["store"] == "s3"
+    assert "store" not in upload  # the registry's default upload store
     assert upload["metadata"]["model"]["trained_from_scratch"] is False
     assert upload["metadata"]["model"]["base_model_entity_ids"] == ["m1"]
     # The workflow's own key, registered by the ensure_schema task.

@@ -5,7 +5,7 @@
     "templates": [
         {
             "identifier": "data-api-ensure-schema",
-            "description": "Register the workflow-specific 'finetune-note' metadata schema on the Data API (idempotent)",
+            "description": "Register the workflow-specific 'finetune-note' metadata schema on the Data API if it is absent",
             "env": [
                 {
                     "name": "KAAPANA_PROJECT_IDENTIFIER",

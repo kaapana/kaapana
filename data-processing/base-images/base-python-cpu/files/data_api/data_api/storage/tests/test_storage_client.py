@@ -1,33 +1,24 @@
 """Unit tests for StorageClient — async, no network (httpx.MockTransport).
 
-A fake DataClient resolves coordinates and a MockTransport streams a small
-in-memory tar, exercising the download orchestration + completeness check.
+A MockTransport streams a small in-memory tar, exercising the download
+orchestration + completeness check.
 """
 
 import asyncio
 import io
 import json
 import random
+import re
 import tarfile
 from pathlib import Path
+from uuid import UUID
 
 import httpx
 import pytest
 from data_api import StorageClient
+from data_api_auth import parse_project_header
 
-
-class _FakeData:
-    """Minimal stand-in for DataClient (awaitable get_entity + static coords)."""
-
-    def __init__(self, coords_by_id):
-        self._coords = coords_by_id
-
-    async def get_entity(self, entity_id):
-        return {"id": entity_id, "storage_coordinates": self._coords[entity_id]}
-
-    @staticmethod
-    def get_storage_coordinates(entity):
-        return entity["storage_coordinates"]
+E1, E2, E7 = (str(UUID(int=n)) for n in (1, 2, 7))
 
 
 def _make_tar(files: dict) -> bytes:
@@ -42,50 +33,43 @@ def _make_tar(files: dict) -> bytes:
 
 async def test_download_entities_unpacks_and_groups_by_id(tmp_path):
     # One /v1/download request per entity now (bounded fan-out), each returning a
-    # tar scoped to that entity. We verify each request carries a single item and
+    # tar scoped to that entity. We verify each request carries a single id and
     # the union materialises under <entity_id>/.
     seen = []
-    files_per_id = {"e1": ("e1/a.dcm", b"x"), "e2": ("e2/model.bin", b"y")}
+    files_per_id = {E1: (f"{E1}/a.dcm", b"x"), E2: (f"{E2}/model.bin", b"y")}
 
     def handler(request):
         body = json.loads(request.content)
-        assert len(body["items"]) == 1  # one entity per request
-        item = body["items"][0]
-        seen.append(item["id"])
+        assert len(body["entity_ids"]) == 1  # one entity per request
+        entity_id = body["entity_ids"][0]
+        seen.append(entity_id)
         assert str(request.url).endswith("/v1/download")
         assert request.headers.get("x-forwarded-access-token") == "tok"
-        name, content = files_per_id[item["id"]]
+        name, content = files_per_id[entity_id]
         return httpx.Response(200, content=_make_tar({name: content}))
 
-    data = _FakeData(
-        {
-            "e1": [{"type": "pacs", "pacs_id": "p", "study_uid": "s", "series_uid": "se"}],
-            "e2": [{"type": "s3", "bucket": "b", "key": "k"}],
-        }
-    )
     async with StorageClient(
         base_url="http://storage-api.svc",
         access_token="tok",
         transport=httpx.MockTransport(handler),
     ) as storage:
-        await storage.download_entities(["e1", "e2"], tmp_path, data_client=data)
+        await storage.download_entities([E1, E2], tmp_path)
 
-    assert (tmp_path / "e1" / "a.dcm").read_bytes() == b"x"
-    assert (tmp_path / "e2" / "model.bin").read_bytes() == b"y"
-    assert set(seen) == {"e1", "e2"}
+    assert (tmp_path / E1 / "a.dcm").read_bytes() == b"x"
+    assert (tmp_path / E2 / "model.bin").read_bytes() == b"y"
+    assert set(seen) == {E1, E2}
 
 
 async def test_download_entities_bounds_concurrency(tmp_path, monkeypatch):
     # The semaphore must cap simultaneous downloads at max_concurrency while still
     # actually running them in parallel.
-    ids = [f"e{i}" for i in range(20)]
-    data = _FakeData({eid: [{"type": "s3", "bucket": "b", "key": eid}] for eid in ids})
+    ids = [str(UUID(int=i)) for i in range(20)]
 
     inflight = 0
     peak = 0
     lock = asyncio.Lock()
 
-    async def fake_download(items, output):
+    async def fake_download(entity_ids, output):
         nonlocal inflight, peak
         async with lock:
             inflight += 1
@@ -100,7 +84,7 @@ async def test_download_entities_bounds_concurrency(tmp_path, monkeypatch):
         transport=httpx.MockTransport(lambda r: httpx.Response(200)),
     ) as storage:
         monkeypatch.setattr(storage, "download", fake_download)
-        await storage.download_entities(ids, tmp_path, data_client=data, max_concurrency=5)
+        await storage.download_entities(ids, tmp_path, max_concurrency=5)
 
     assert peak <= 5
     assert peak > 1  # proves the downloads actually overlapped
@@ -109,20 +93,13 @@ async def test_download_entities_bounds_concurrency(tmp_path, monkeypatch):
 async def test_download_entities_fails_loud_on_incomplete(tmp_path):
     # e2's request yields an empty archive -> completeness check must raise.
     def handler(request):
-        item = json.loads(request.content)["items"][0]
-        if item["id"] == "e1":
-            return httpx.Response(200, content=_make_tar({"e1/a.dcm": b"x"}))
+        if json.loads(request.content)["entity_ids"] == [E1]:
+            return httpx.Response(200, content=_make_tar({f"{E1}/a.dcm": b"x"}))
         return httpx.Response(200, content=_make_tar({}))
 
-    data = _FakeData(
-        {
-            "e1": [{"type": "s3", "bucket": "b", "key": "k"}],
-            "e2": [{"type": "s3", "bucket": "b", "key": "k2"}],
-        }
-    )
     with pytest.raises(RuntimeError, match="Incomplete download"):
         async with StorageClient(base_url="http://s", transport=httpx.MockTransport(handler)) as storage:
-            await storage.download_entities(["e1", "e2"], tmp_path, data_client=data)
+            await storage.download_entities([E1, E2], tmp_path)
 
 
 async def test_download_entities_noop_on_empty(tmp_path):
@@ -130,48 +107,46 @@ async def test_download_entities_noop_on_empty(tmp_path):
         raise AssertionError("storage-api should not be contacted for empty input")
 
     async with StorageClient(base_url="http://s", transport=httpx.MockTransport(handler)) as storage:
-        out = await storage.download_entities([], tmp_path, data_client=_FakeData({}))
+        out = await storage.download_entities([], tmp_path)
     assert out == tmp_path
 
 
 async def test_download_entity_retries_on_transport_error(tmp_path):
     # A storage-api restart mid-stream must be retried, not fail the entity.
-    calls = {"e1": 0}
+    calls = {E1: 0}
 
     def handler(request):
-        eid = json.loads(request.content)["items"][0]["id"]
+        eid = json.loads(request.content)["entity_ids"][0]
         calls[eid] += 1
         if calls[eid] == 1:
             raise httpx.RemoteProtocolError("peer closed connection", request=request)
-        return httpx.Response(200, content=_make_tar({"e1/a.dcm": b"x"}))
+        return httpx.Response(200, content=_make_tar({f"{E1}/a.dcm": b"x"}))
 
-    data = _FakeData({"e1": [{"type": "s3", "bucket": "b", "key": "k"}]})
     async with StorageClient(
         base_url="http://s",
         access_token="tok",
         transport=httpx.MockTransport(handler),
     ) as storage:
-        await storage.download_entities(["e1"], tmp_path, data_client=data, retry_backoff=0.0)
+        await storage.download_entities([E1], tmp_path, retry_backoff=0.0)
 
-    assert calls["e1"] == 2
-    assert (tmp_path / "e1" / "a.dcm").read_bytes() == b"x"
+    assert calls[E1] == 2
+    assert (tmp_path / E1 / "a.dcm").read_bytes() == b"x"
 
 
 async def test_download_entity_retries_on_read_timeout(tmp_path):
     # A peer that stops sending mid-body surfaces as ReadTimeout, a TransportError.
-    calls = {"e1": 0}
+    calls = {E1: 0}
 
     def handler(request):
-        calls["e1"] += 1
-        if calls["e1"] == 1:
+        calls[E1] += 1
+        if calls[E1] == 1:
             raise httpx.ReadTimeout("no bytes for read_timeout seconds", request=request)
-        return httpx.Response(200, content=_make_tar({"e1/a.dcm": b"x"}))
+        return httpx.Response(200, content=_make_tar({f"{E1}/a.dcm": b"x"}))
 
-    data = _FakeData({"e1": [{"type": "s3", "bucket": "b", "key": "k"}]})
     async with StorageClient(base_url="http://s", transport=httpx.MockTransport(handler)) as storage:
-        await storage.download_entities(["e1"], tmp_path, data_client=data, retry_backoff=0.0)
+        await storage.download_entities([E1], tmp_path, retry_backoff=0.0)
 
-    assert calls["e1"] == 2
+    assert calls[E1] == 2
 
 
 def test_storage_client_bounds_connect_and_read_timeouts():
@@ -182,81 +157,75 @@ def test_storage_client_bounds_connect_and_read_timeouts():
 
 async def test_download_entity_retries_on_retryable_status(tmp_path):
     # A 503 (in _RETRY_STATUS) is retried.
-    calls = {"e1": 0}
+    calls = {E1: 0}
 
     def handler(request):
-        eid = json.loads(request.content)["items"][0]["id"]
+        eid = json.loads(request.content)["entity_ids"][0]
         calls[eid] += 1
         if calls[eid] == 1:
             return httpx.Response(503)
-        return httpx.Response(200, content=_make_tar({"e1/a.dcm": b"x"}))
+        return httpx.Response(200, content=_make_tar({f"{E1}/a.dcm": b"x"}))
 
-    data = _FakeData({"e1": [{"type": "s3", "bucket": "b", "key": "k"}]})
     async with StorageClient(base_url="http://s", transport=httpx.MockTransport(handler)) as storage:
-        await storage.download_entities(["e1"], tmp_path, data_client=data, retry_backoff=0.0)
+        await storage.download_entities([E1], tmp_path, retry_backoff=0.0)
 
-    assert calls["e1"] == 2
-    assert (tmp_path / "e1" / "a.dcm").read_bytes() == b"x"
+    assert calls[E1] == 2
+    assert (tmp_path / E1 / "a.dcm").read_bytes() == b"x"
 
 
 async def test_download_entity_exhausts_retries_then_raises(tmp_path):
     # Permanently failing entity: raises after download_retries+1 attempts.
-    calls = {"e1": 0}
+    calls = {E1: 0}
 
     def handler(request):
-        calls["e1"] += 1
+        calls[E1] += 1
         return httpx.Response(503)
 
-    data = _FakeData({"e1": [{"type": "s3", "bucket": "b", "key": "k"}]})
     with pytest.raises(httpx.HTTPStatusError) as exc_info:
         async with StorageClient(base_url="http://s", transport=httpx.MockTransport(handler)) as storage:
             await storage.download_entities(
-                ["e1"],
+                [E1],
                 tmp_path,
-                data_client=data,
                 download_retries=2,
                 retry_backoff=0.0,
             )
 
-    assert calls["e1"] == 3  # 1 initial + 2 retries
+    assert calls[E1] == 3  # 1 initial + 2 retries
     assert exc_info.value.response.status_code == 503
 
 
 async def test_download_entity_negative_retries_means_single_attempt(tmp_path):
-    calls = {"e1": 0}
+    calls = {E1: 0}
 
     def handler(request):
-        calls["e1"] += 1
+        calls[E1] += 1
         return httpx.Response(503)
 
-    data = _FakeData({"e1": [{"type": "s3", "bucket": "b", "key": "k"}]})
     with pytest.raises(httpx.HTTPStatusError):
         async with StorageClient(base_url="http://s", transport=httpx.MockTransport(handler)) as storage:
-            await storage.download_entities(["e1"], tmp_path, data_client=data, download_retries=-1)
+            await storage.download_entities([E1], tmp_path, download_retries=-1)
 
-    assert calls["e1"] == 1
+    assert calls[E1] == 1
 
 
 async def test_download_entity_does_not_retry_4xx(tmp_path):
     # A 404 is not transient — fail fast, no retries.
-    calls = {"e1": 0}
+    calls = {E1: 0}
 
     def handler(request):
-        calls["e1"] += 1
+        calls[E1] += 1
         return httpx.Response(404)
 
-    data = _FakeData({"e1": [{"type": "s3", "bucket": "b", "key": "k"}]})
     with pytest.raises(httpx.HTTPStatusError) as exc_info:
         async with StorageClient(base_url="http://s", transport=httpx.MockTransport(handler)) as storage:
             await storage.download_entities(
-                ["e1"],
+                [E1],
                 tmp_path,
-                data_client=data,
                 download_retries=3,
                 retry_backoff=0.0,
             )
 
-    assert calls["e1"] == 1
+    assert calls[E1] == 1
     assert exc_info.value.response.status_code == 404
 
 
@@ -271,14 +240,13 @@ async def test_download_entity_4xx_error_names_entity_and_server_detail(tmp_path
         calls["n"] += 1
         return httpx.Response(404, stream=_Detail())
 
-    data = _FakeData({"entity-7": [{"type": "pacs", "pacs_id": "p", "study_uid": "s", "series_uid": "se-1"}]})
     with pytest.raises(httpx.HTTPStatusError) as exc_info:
         async with StorageClient(base_url="http://s", transport=httpx.MockTransport(handler)) as storage:
-            await storage.download_entities(["entity-7"], tmp_path, data_client=data, retry_backoff=0.0)
+            await storage.download_entities([E7], tmp_path, retry_backoff=0.0)
 
     assert calls["n"] == 1
     assert exc_info.value.response.status_code == 404
-    assert "entity-7" in str(exc_info.value)
+    assert E7 in str(exc_info.value)
     assert "No instances visible in series se-1" in str(exc_info.value)
 
 
@@ -294,12 +262,9 @@ async def test_download_entity_dropped_stream_names_entity_after_retries(tmp_pat
         calls["n"] += 1
         return httpx.Response(200, stream=_Truncated())
 
-    data = _FakeData({"entity-7": [{"type": "s3", "bucket": "b", "key": "k"}]})
-    with pytest.raises(RuntimeError, match="entity entity-7 failed after 2 attempts") as exc_info:
+    with pytest.raises(RuntimeError, match=f"entity {E7} failed after 2 attempts") as exc_info:
         async with StorageClient(base_url="http://s", transport=httpx.MockTransport(handler)) as storage:
-            await storage.download_entities(
-                ["entity-7"], tmp_path, data_client=data, download_retries=1, retry_backoff=0.0
-            )
+            await storage.download_entities([E7], tmp_path, download_retries=1, retry_backoff=0.0)
 
     assert calls["n"] == 2
     assert isinstance(exc_info.value.__cause__, httpx.TransportError)
@@ -307,8 +272,8 @@ async def test_download_entity_dropped_stream_names_entity_after_retries(tmp_pat
 
 async def test_download_entity_mid_body_drop_leaves_existing_files_untouched(tmp_path):
     # The realistic failure: the body starts streaming, then the peer goes away.
-    calls = {"e1": 0}
-    good = _make_tar({"e1/a.dcm": b"x"})
+    calls = {E1: 0}
+    good = _make_tar({f"{E1}/a.dcm": b"x"})
 
     class _Truncated(httpx.AsyncByteStream):
         async def __aiter__(self):
@@ -316,80 +281,142 @@ async def test_download_entity_mid_body_drop_leaves_existing_files_untouched(tmp
             raise httpx.RemoteProtocolError("peer closed connection without sending complete message body")
 
     def handler(request):
-        calls["e1"] += 1
-        if calls["e1"] == 1:
+        calls[E1] += 1
+        if calls[E1] == 1:
             return httpx.Response(200, stream=_Truncated())
         return httpx.Response(200, content=good)
 
-    (tmp_path / "e1").mkdir()
-    (tmp_path / "e1" / "keep").write_bytes(b"old")
-    data = _FakeData({"e1": [{"type": "s3", "bucket": "b", "key": "k"}]})
+    (tmp_path / E1).mkdir()
+    (tmp_path / E1 / "keep").write_bytes(b"old")
     async with StorageClient(base_url="http://s", transport=httpx.MockTransport(handler)) as storage:
-        await storage.download_entities(["e1"], tmp_path, data_client=data, retry_backoff=0.0)
+        await storage.download_entities([E1], tmp_path, retry_backoff=0.0)
 
-    assert calls["e1"] == 2
-    assert (tmp_path / "e1" / "a.dcm").read_bytes() == b"x"
-    assert (tmp_path / "e1" / "keep").read_bytes() == b"old"
+    assert calls[E1] == 2
+    assert (tmp_path / E1 / "a.dcm").read_bytes() == b"x"
+    assert (tmp_path / E1 / "keep").read_bytes() == b"old"
 
 
 async def test_download_retry_is_isolated_per_entity(tmp_path):
     # e1 fails once then succeeds; e2 succeeds first try — retries don't leak.
-    calls = {"e1": 0, "e2": 0}
+    calls = {E1: 0, E2: 0}
 
     def handler(request):
-        eid = json.loads(request.content)["items"][0]["id"]
+        eid = json.loads(request.content)["entity_ids"][0]
         calls[eid] += 1
-        if eid == "e1" and calls[eid] == 1:
+        if eid == E1 and calls[eid] == 1:
             raise httpx.RemoteProtocolError("boom", request=request)
         return httpx.Response(200, content=_make_tar({f"{eid}/f": b"x"}))
 
-    data = _FakeData(
-        {
-            "e1": [{"type": "s3", "bucket": "b", "key": "k1"}],
-            "e2": [{"type": "s3", "bucket": "b", "key": "k2"}],
-        }
-    )
     async with StorageClient(base_url="http://s", transport=httpx.MockTransport(handler)) as storage:
-        await storage.download_entities(["e1", "e2"], tmp_path, data_client=data, retry_backoff=0.0)
+        await storage.download_entities([E1, E2], tmp_path, retry_backoff=0.0)
 
-    assert calls["e1"] == 2
-    assert calls["e2"] == 1
-    assert (tmp_path / "e1" / "f").read_bytes() == b"x"
-    assert (tmp_path / "e2" / "f").read_bytes() == b"x"
+    assert calls[E1] == 2
+    assert calls[E2] == 1
+    assert (tmp_path / E1 / "f").read_bytes() == b"x"
+    assert (tmp_path / E2 / "f").read_bytes() == b"x"
 
 
-async def test_upload_posts_multipart_and_returns_coordinates():
-    captured = {}
+def _parts(request) -> list:
+    """The (headers, content) of each multipart part, in body order."""
+    boundary = request.headers["content-type"].split("boundary=")[1].encode()
+    raw_parts = request.content.split(b"--" + boundary)[1:-1]
+    return [tuple(part.strip(b"\r\n").split(b"\r\n\r\n", 1)) for part in raw_parts]
+
+
+async def test_upload_posts_the_descriptor_before_the_files_and_returns_the_location():
+    requests = []
+    location = {"store": "minio", "locator": {"key": "p/e-1/", "is_prefix": True}}
 
     def handler(request):
-        captured["url"] = str(request.url)
-        captured["token"] = request.headers.get("x-forwarded-access-token")
-        captured["content_type"] = request.headers.get("content-type", "")
-        captured["body"] = request.content
-        return httpx.Response(
-            200,
-            json={"coordinates": [{"type": "s3", "bucket": "proj", "key": "models/run-1/model.bin"}]},
-        )
+        requests.append(request)
+        return httpx.Response(200, json=location)
 
     async with StorageClient(
         base_url="http://storage-api.svc",
         access_token="tok",
         transport=httpx.MockTransport(handler),
     ) as storage:
-        coords = await storage.upload(
-            files=[("model.bin", b"weights")],
-            store="s3",
-            target={"bucket": "proj", "key_prefix": "models/run-1/"},
-        )
+        out = await storage.upload("e-1", [("model.bin", b"weights"), ("sub/cfg.json", b"{}")])
 
-    assert coords == [{"type": "s3", "bucket": "proj", "key": "models/run-1/model.bin"}]
-    assert captured["url"].endswith("/v1/upload")
-    assert captured["token"] == "tok"
-    assert captured["content_type"].startswith("multipart/form-data")
-    # Descriptor JSON merges the store discriminator with the target hints.
-    assert b'"store": "s3"' in captured["body"]
-    assert b'"bucket": "proj"' in captured["body"]
-    assert b"weights" in captured["body"]
+    [request] = requests
+    assert out == location
+    assert (request.method, request.url.path) == ("POST", "/v1/entities/e-1/upload")
+    assert request.headers["x-forwarded-access-token"] == "tok"
+    # storage-api refuses a descriptor that comes after the files.
+    parts = _parts(request)
+    assert [re.search(rb'name="([^"]+)"', head).group(1) for head, _ in parts] == [b"descriptor", b"files", b"files"]
+    assert json.loads(parts[0][1]) == {"store": None, "unit": "folder", "immutable": False}
+    assert b'filename="sub/cfg.json"' in parts[2][0]
+    assert [content for _, content in parts[1:]] == [b"weights", b"{}"]
+
+
+async def test_upload_sends_store_unit_and_immutable():
+    descriptors = []
+
+    def handler(request):
+        descriptors.append(json.loads(_parts(request)[0][1]))
+        return httpx.Response(200, json={"store": "minio", "locator": {"key": "p/e-1/model.bin"}})
+
+    async with StorageClient(base_url="http://s", transport=httpx.MockTransport(handler)) as storage:
+        await storage.upload("e-1", [("model.bin", b"w")], store="minio", unit="file", immutable=True)
+
+    assert descriptors == [{"store": "minio", "unit": "file", "immutable": True}]
+
+
+async def test_register_location_posts_the_store_and_locator():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, json=json.loads(request.content))
+
+    locator = {"study_uid": "1.2", "series_uid": "1.2.3"}
+    async with StorageClient(base_url="http://s", transport=httpx.MockTransport(handler)) as storage:
+        out = await storage.register_location("e-1", "dcm4chee", locator)
+
+    [request] = requests
+    assert (request.method, request.url.path) == ("POST", "/v1/entities/e-1/locations")
+    assert json.loads(request.content) == {"store": "dcm4chee", "locator": locator}
+    assert out == {"store": "dcm4chee", "locator": locator}
+
+
+async def test_locations_lists_the_entitys_locations():
+    requests = []
+    location = {"store": "dcm4chee", "locator": {"study_uid": "1.2", "series_uid": "1.2.3"}}
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, json=[location])
+
+    async with StorageClient(base_url="http://s", transport=httpx.MockTransport(handler)) as storage:
+        assert await storage.locations("e-1") == [location]
+
+    [request] = requests
+    assert (request.method, request.url.path) == ("GET", "/v1/entities/e-1/locations")
+
+
+async def test_token_callable_and_project_reach_every_request(tmp_path):
+    project = "4f1c2a9e-0000-4000-8000-000000000001"
+    tokens = iter(["tok-1", "tok-2"])
+    seen = []
+
+    def handler(request):
+        seen.append((request.headers.get("authorization"), request.headers.get("project")))
+        if request.url.path == "/v1/download":
+            return httpx.Response(200, content=_make_tar({f"{E1}/a.dcm": b"x"}))
+        return httpx.Response(200, json=[])
+
+    async with StorageClient(
+        base_url="http://s",
+        access_token=lambda: next(tokens),
+        project=project,
+        transport=httpx.MockTransport(handler),
+    ) as storage:
+        await storage.download_entities([E1], tmp_path)
+        await storage.locations(E1)
+
+    assert [token for token, _ in seen] == ["Bearer tok-1", "Bearer tok-2"]
+    assert [parse_project_header(header) for _, header in seen] == [UUID(project)] * 2
 
 
 def _make_raw_tar(members) -> bytes:
@@ -408,20 +435,20 @@ def _make_raw_tar(members) -> bytes:
 @pytest.mark.parametrize(
     "hostile",
     [
-        ("e2/victim.dcm", b"planted", {}),
-        ("e10/x.dcm", b"planted", {}),
-        ("e1/../e2/victim.dcm", b"planted", {}),
+        (f"{E2}/victim.dcm", b"planted", {}),
+        (f"{E1}0/x.dcm", b"planted", {}),
+        (f"{E1}/../{E2}/victim.dcm", b"planted", {}),
         ("../escaped.dcm", b"planted", {}),
         ("/abs/escaped.dcm", b"planted", {}),
-        ("e1//x.dcm", b"x", {}),
-        ("e1/./x.dcm", b"x", {}),
-        ("e1/" + "n" * 100 + "\x00.dcm", b"x", {}),
-        ("e1", b"not a folder", {}),
-        ("e1/to-e2", None, {"type": tarfile.SYMTYPE, "linkname": "../e2"}),
-        ("e1/inside", None, {"type": tarfile.SYMTYPE, "linkname": "ok.dcm"}),
-        ("e1/hard", None, {"type": tarfile.LNKTYPE, "linkname": "e2/victim.dcm"}),
-        ("e1/fifo", None, {"type": tarfile.FIFOTYPE}),
-        ("e1/dev", None, {"type": tarfile.CHRTYPE, "devmajor": 1, "devminor": 3}),
+        (f"{E1}//x.dcm", b"x", {}),
+        (f"{E1}/./x.dcm", b"x", {}),
+        (f"{E1}/" + "n" * 100 + "\x00.dcm", b"x", {}),
+        (E1, b"not a folder", {}),
+        (f"{E1}/to-e2", None, {"type": tarfile.SYMTYPE, "linkname": f"../{E2}"}),
+        (f"{E1}/inside", None, {"type": tarfile.SYMTYPE, "linkname": "ok.dcm"}),
+        (f"{E1}/hard", None, {"type": tarfile.LNKTYPE, "linkname": f"{E2}/victim.dcm"}),
+        (f"{E1}/fifo", None, {"type": tarfile.FIFOTYPE}),
+        (f"{E1}/dev", None, {"type": tarfile.CHRTYPE, "devmajor": 1, "devminor": 3}),
     ],
     ids=[
         "other-entity",
@@ -443,27 +470,26 @@ def _make_raw_tar(members) -> bytes:
 async def test_download_refuses_unsafe_member_before_writing_anything(tmp_path, hostile):
     # The archive is untrusted: one bad member refuses it whole, without a retry or a byte on disk.
     calls = {"n": 0}
-    archive = _make_raw_tar([("e1/ok.dcm", b"ok", {}), hostile, ("e1/hard", b"overwrite", {})])
+    archive = _make_raw_tar([(f"{E1}/ok.dcm", b"ok", {}), hostile, (f"{E1}/hard", b"overwrite", {})])
 
     def handler(request):
         calls["n"] += 1
         return httpx.Response(200, content=archive)
 
     out = tmp_path / "out"
-    (out / "e2").mkdir(parents=True)
-    (out / "e2" / "victim.dcm").write_bytes(b"original")
-    data = _FakeData({"e1": [{"type": "s3", "bucket": "b", "key": "k"}]})
+    (out / E2).mkdir(parents=True)
+    (out / E2 / "victim.dcm").write_bytes(b"original")
     with pytest.raises(tarfile.TarError) as exc_info:
         async with StorageClient(base_url="http://s", transport=httpx.MockTransport(handler)) as storage:
-            await storage.download_entities(["e1"], out, data_client=data, retry_backoff=0.0)
+            await storage.download_entities([E1], out, retry_backoff=0.0)
 
     assert calls["n"] == 1
     assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*")) == [
         "out",
-        "out/e2",
-        "out/e2/victim.dcm",
+        f"out/{E2}",
+        f"out/{E2}/victim.dcm",
     ]
-    assert (out / "e2" / "victim.dcm").read_bytes() == b"original"
+    assert (out / E2 / "victim.dcm").read_bytes() == b"original"
     assert "Unsafe member" in str(exc_info.value)
 
 
@@ -471,21 +497,20 @@ async def test_download_confines_each_archive_to_its_own_entity(tmp_path):
     # e2 is requested in the same call, but e1's archive must still not reach e2/. One at a time, e2
     # first, so e2's own download has finished when e1's archive is refused.
     archives = {
-        "e1": _make_tar({"e1/ok.dcm": b"ok", "e2/own.dcm": b"planted"}),
-        "e2": _make_tar({"e2/own.dcm": b"own"}),
+        E1: _make_tar({f"{E1}/ok.dcm": b"ok", f"{E2}/own.dcm": b"planted"}),
+        E2: _make_tar({f"{E2}/own.dcm": b"own"}),
     }
 
     def handler(request):
-        ids = [item["id"] for item in json.loads(request.content)["items"]]
-        return httpx.Response(200, content=archives["e1" if "e1" in ids else "e2"])
+        ids = json.loads(request.content)["entity_ids"]
+        return httpx.Response(200, content=archives[E1 if E1 in ids else E2])
 
-    data = _FakeData({eid: [{"type": "s3", "bucket": "b", "key": eid}] for eid in archives})
     with pytest.raises(tarfile.TarError):
         async with StorageClient(base_url="http://s", transport=httpx.MockTransport(handler)) as storage:
-            await storage.download_entities(["e2", "e1"], tmp_path, data_client=data, max_concurrency=1)
+            await storage.download_entities([E2, E1], tmp_path, max_concurrency=1)
 
-    assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*")) == ["e2", "e2/own.dcm"]
-    assert (tmp_path / "e2" / "own.dcm").read_bytes() == b"own"
+    assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*")) == [E2, f"{E2}/own.dcm"]
+    assert (tmp_path / E2 / "own.dcm").read_bytes() == b"own"
 
 
 async def test_download_keeps_nested_paths_and_directories(tmp_path):
@@ -498,11 +523,10 @@ async def test_download_keeps_nested_paths_and_directories(tmp_path):
             (f"{entity_id}/with space\\back.dcm", b"s", {}),
         ]
     )
-    data = _FakeData({entity_id: [{"type": "s3", "bucket": "b", "key": "k"}]})
     async with StorageClient(
         base_url="http://s", transport=httpx.MockTransport(lambda r: httpx.Response(200, content=archive))
     ) as storage:
-        await storage.download_entities([entity_id], tmp_path, data_client=data)
+        await storage.download_entities([entity_id], tmp_path)
 
     assert (tmp_path / entity_id / "sub" / "deep" / "model.pt").read_bytes() == b"w"
     assert (tmp_path / entity_id / "1.2.3..dcm").read_bytes() == b"d"
@@ -521,13 +545,12 @@ async def test_download_never_extracts_unfiltered(tmp_path, monkeypatch):
         extractall(self, path, members, numeric_owner=numeric_owner, filter="fully_trusted")
 
     monkeypatch.setattr(tarfile.TarFile, "extractall", extractall_without_filters)
-    archive = _make_tar({"e1/a.dcm": b"x"})
-    data = _FakeData({"e1": [{"type": "s3", "bucket": "b", "key": "k"}]})
+    archive = _make_tar({f"{E1}/a.dcm": b"x"})
     with pytest.raises(TypeError):
         async with StorageClient(
             base_url="http://s", transport=httpx.MockTransport(lambda r: httpx.Response(200, content=archive))
         ) as storage:
-            await storage.download_entities(["e1"], tmp_path, data_client=data, retry_backoff=0.0)
+            await storage.download_entities([E1], tmp_path, retry_backoff=0.0)
 
     assert unfiltered == []
 
@@ -537,7 +560,7 @@ async def test_download_entities_cancels_and_cleans_up_siblings_when_one_fails(t
     e2_cancelled = asyncio.Event()
 
     async def handler(request):
-        if json.loads(request.content)["items"][0]["id"] == "e2":
+        if json.loads(request.content)["entity_ids"][0] == E2:
             e2_started.set()
             try:
                 await asyncio.Event().wait()
@@ -547,10 +570,9 @@ async def test_download_entities_cancels_and_cleans_up_siblings_when_one_fails(t
         await e2_started.wait()
         return httpx.Response(404)
 
-    data = _FakeData({eid: [{"type": "s3", "bucket": "b", "key": eid}] for eid in ("e1", "e2")})
     async with StorageClient(base_url="http://s", transport=httpx.MockTransport(handler)) as storage:
         with pytest.raises(httpx.HTTPStatusError):
-            await asyncio.wait_for(storage.download_entities(["e1", "e2"], tmp_path, data_client=data), 5)
+            await asyncio.wait_for(storage.download_entities([E1, E2], tmp_path), 5)
         assert e2_cancelled.is_set()
         assert list(tmp_path.iterdir()) == []
 
@@ -574,10 +596,9 @@ async def test_download_entities_default_budget_is_jittered_and_capped(tmp_path,
         calls.append(request)
         return httpx.Response(502)
 
-    data = _FakeData({"e1": [{"type": "s3", "bucket": "b", "key": "k"}]})
     async with StorageClient(base_url="http://s", transport=httpx.MockTransport(handler)) as storage:
         with pytest.raises(httpx.HTTPStatusError):
-            await storage.download_entities(["e1"], tmp_path, data_client=data)
+            await storage.download_entities([E1], tmp_path)
 
     assert len(calls) == 7
     assert sleeps == expected
@@ -585,7 +606,7 @@ async def test_download_entities_default_budget_is_jittered_and_capped(tmp_path,
 
 async def test_download_stages_the_archive_hidden_in_the_output_dir(tmp_path):
     staged = []
-    good = _make_tar({"e1/a.dcm": b"x"})
+    good = _make_tar({f"{E1}/a.dcm": b"x"})
 
     class _Recording(httpx.AsyncByteStream):
         async def __aiter__(self):
@@ -593,49 +614,61 @@ async def test_download_stages_the_archive_hidden_in_the_output_dir(tmp_path):
             staged.extend(p.name for p in tmp_path.iterdir() if p.is_file())
             yield good[512:]
 
-    data = _FakeData({"e1": [{"type": "s3", "bucket": "b", "key": "k"}]})
     async with StorageClient(
         base_url="http://s", transport=httpx.MockTransport(lambda r: httpx.Response(200, stream=_Recording()))
     ) as storage:
-        await storage.download_entities(["e1"], tmp_path, data_client=data)
+        await storage.download_entities([E1], tmp_path)
 
     assert len(staged) == 1 and staged[0].startswith(".") and staged[0].endswith(".tar")
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["e1"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == [E1]
 
 
-async def test_download_does_not_send_a_format(tmp_path):
+async def test_download_posts_only_the_entity_ids(tmp_path):
     bodies = []
 
     def handler(request):
         bodies.append(json.loads(request.content))
-        return httpx.Response(200, content=_make_tar({"e1/a.dcm": b"x"}))
+        return httpx.Response(200, content=_make_tar({f"{E1}/a.dcm": b"x"}))
 
-    data = _FakeData({"e1": [{"type": "s3", "bucket": "b", "key": "k"}]})
     async with StorageClient(base_url="http://s", transport=httpx.MockTransport(handler)) as storage:
-        await storage.download_entities(["e1"], tmp_path, data_client=data)
+        await storage.download_entities([E1], tmp_path)
 
-    assert bodies == [{"items": [{"id": "e1", "coordinates": [{"type": "s3", "bucket": "b", "key": "k"}]}]}]
+    assert bodies == [{"entity_ids": [E1]}]
+
+
+async def test_download_asks_for_and_extracts_the_canonical_spelling_of_each_id(tmp_path):
+    entity_id = "3f1c2a9e-7b4d-4e8a-9c61-0d2b5f8e7a13"
+    bodies = []
+
+    def handler(request):
+        bodies.append(json.loads(request.content))
+        # storage-api names the members by the canonical id, whatever spelling was asked for.
+        return httpx.Response(200, content=_make_tar({f"{entity_id}/a.dcm": b"x"}))
+
+    async with StorageClient(base_url="http://s", transport=httpx.MockTransport(handler)) as storage:
+        await storage.download_entities([entity_id.upper(), entity_id.replace("-", "")], tmp_path, max_concurrency=1)
+
+    assert bodies == [{"entity_ids": [entity_id]}] * 2
+    assert (tmp_path / entity_id / "a.dcm").read_bytes() == b"x"
 
 
 async def test_download_counts_files_in_this_archive_not_files_already_on_disk(tmp_path):
-    (tmp_path / "e1").mkdir()
-    (tmp_path / "e1" / "from-an-earlier-run.dcm").write_bytes(b"old")
-    data = _FakeData({"e1": [{"type": "s3", "bucket": "b", "key": "k"}]})
+    (tmp_path / E1).mkdir()
+    (tmp_path / E1 / "from-an-earlier-run.dcm").write_bytes(b"old")
     with pytest.raises(RuntimeError, match="Incomplete download"):
         async with StorageClient(
             base_url="http://s", transport=httpx.MockTransport(lambda r: httpx.Response(200, content=_make_tar({})))
         ) as storage:
-            await storage.download_entities(["e1"], tmp_path, data_client=data, retry_backoff=0.0)
+            await storage.download_entities([E1], tmp_path, retry_backoff=0.0)
 
 
-async def test_download_names_each_item_whose_archive_part_holds_no_file(tmp_path):
-    archive = _make_raw_tar([("e1/a.dcm", b"x", {}), ("e2/sub", None, {"type": tarfile.DIRTYPE})])
-    items = [{"id": eid, "coordinates": [{"type": "s3", "bucket": "b", "key": eid}]} for eid in ("e1", "e2")]
+async def test_download_names_each_entity_whose_archive_part_holds_no_file(tmp_path):
+    archive = _make_raw_tar([(f"{E1}/a.dcm", b"x", {}), (f"{E2}/sub", None, {"type": tarfile.DIRTYPE})])
     async with StorageClient(
         base_url="http://s", transport=httpx.MockTransport(lambda r: httpx.Response(200, content=archive))
     ) as storage:
-        with pytest.raises(RuntimeError, match=r"Incomplete download.*\['e2'\]"):
-            await storage.download(items, tmp_path)
+        with pytest.raises(RuntimeError, match=rf"Incomplete download.*\['{E2}'\]"):
+            await storage.download([E1, E2], tmp_path)
 
 
 async def test_upload_waits_for_the_store_write_beyond_the_read_timeout():
@@ -643,10 +676,10 @@ async def test_upload_waits_for_the_store_write_beyond_the_read_timeout():
 
     def handler(request):
         timeouts.append(request.extensions["timeout"])
-        return httpx.Response(200, json={"coordinates": []})
+        return httpx.Response(200, json={"store": "minio", "locator": {"key": "p/e-1/", "is_prefix": True}})
 
     async with StorageClient(base_url="http://s", transport=httpx.MockTransport(handler)) as storage:
-        await storage.upload(files=[("model.bin", b"w")], store="s3", target={"bucket": "b", "key_prefix": "p/"})
+        await storage.upload("e-1", [("model.bin", b"w")])
 
     assert timeouts[0]["read"] == 3600
     assert timeouts[0]["connect"] == 10.0

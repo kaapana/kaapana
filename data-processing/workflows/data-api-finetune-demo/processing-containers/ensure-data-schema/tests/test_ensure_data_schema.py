@@ -3,7 +3,7 @@
 The module imports ``data_api`` at top (installed in the base image) but only
 imports ``kaapanapy`` lazily inside ``_amain``. We load it by path, swap in a fake
 DataClient, inject a fake kaapanapy token helper, then assert the schema is
-well-formed and that ``_amain`` registers it under the expected key.
+well-formed and that ``_amain`` registers it under the expected key, only if absent.
 """
 
 import asyncio
@@ -17,7 +17,8 @@ MODULE_PATH = pathlib.Path(__file__).resolve().parents[1] / "files" / "ensure_da
 
 
 class _FakeData:
-    def __init__(self, *a, **k):
+    def __init__(self, keys=()):
+        self.keys = list(keys)
         self.registered = []
 
     async def __aenter__(self):
@@ -25,6 +26,9 @@ class _FakeData:
 
     async def __aexit__(self, *exc):
         return None
+
+    async def list_metadata_keys(self):
+        return self.keys
 
     async def register_metadata_schema(self, key, schema):
         self.registered.append((key, schema))
@@ -48,10 +52,7 @@ def test_schema_is_json_serialisable_object():
     assert set(schema["properties"]) >= {"note", "reviewed"}
 
 
-def test_amain_registers_under_finetune_note_key(monkeypatch):
-    mod = _load()
-
-    fake_data = _FakeData()
+def _run(mod, monkeypatch, fake_data):
     monkeypatch.setattr(mod, "DataClient", lambda *a, **k: fake_data)
 
     fake_helper = types.ModuleType("kaapanapy.helper")
@@ -63,5 +64,20 @@ def test_amain_registers_under_finetune_note_key(monkeypatch):
 
     asyncio.run(mod._amain())
 
+
+def test_amain_registers_under_finetune_note_key(monkeypatch):
+    mod = _load()
+    fake_data = _FakeData(keys=["model", "provenance"])
+    _run(mod, monkeypatch, fake_data)
+
     assert fake_data.registered == [(mod.FINETUNE_NOTE_KEY, mod.FINETUNE_NOTE_SCHEMA)]
     assert mod.FINETUNE_NOTE_KEY == "finetune-note"
+
+
+def test_amain_keeps_a_registered_schema(monkeypatch):
+    # Replacing a schema is admin-only, and an edit made in the Schema Manager must survive the next run.
+    mod = _load()
+    fake_data = _FakeData(keys=["model", mod.FINETUNE_NOTE_KEY])
+    _run(mod, monkeypatch, fake_data)
+
+    assert fake_data.registered == []

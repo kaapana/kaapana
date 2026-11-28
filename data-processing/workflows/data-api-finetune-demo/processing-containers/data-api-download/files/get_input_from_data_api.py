@@ -1,9 +1,9 @@
 """Store-agnostic get-input task — thin wiring over the ``data_api`` library.
 
 Reads a client-selected list of Data API entity IDs from ``INPUT_ENTITY_IDS`` and
-materialises them on disk via the library's ``StorageClient`` (which resolves
-coordinates through ``DataClient`` and unpacks the storage-api archive as
-``<entity_id>/<files>``, with a completeness check).
+materialises them on disk via the library's ``StorageClient`` (which downloads
+them by id and unpacks the storage-api archive as ``<entity_id>/<files>``, with a
+completeness check), within the run's project (``KAAPANA_PROJECT_IDENTIFIER``).
 
 Because workflow-api no longer contacts the Data API, the entity IDs are
 constructed client-side. To preserve the workflow designer's guarantee, this task
@@ -99,7 +99,7 @@ async def _amain() -> None:
     constraint_raw = os.environ.get("INPUT_CONSTRAINT_QUERY", "").strip()
     constraint = json.loads(constraint_raw) if constraint_raw else None
     cardinality = os.environ.get("INPUT_CARDINALITY", "multiple").strip() or "multiple"
-    access_token = get_project_user_access_token()
+    project = os.environ.get("KAAPANA_PROJECT_IDENTIFIER")
 
     logger.info(
         "Resolved %d entity ID(s) from INPUT_ENTITY_IDS (cardinality=%s, constraint=%s)",
@@ -112,7 +112,10 @@ async def _amain() -> None:
     if not entity_ids:
         logger.info("No entity IDs supplied — nothing to download.")
 
-    async with DataClient(access_token=access_token) as data, StorageClient(access_token=access_token) as storage:
+    async with (
+        DataClient(access_token=get_project_user_access_token, project=project) as data,
+        StorageClient(access_token=get_project_user_access_token, project=project) as storage,
+    ):
         if constraint and entity_ids:
             await _validate_constraint(data, entity_ids, constraint)
         logger.info(
@@ -124,7 +127,6 @@ async def _amain() -> None:
         await storage.download_entities(
             entity_ids,
             args.output,
-            data_client=data,
             max_concurrency=args.max_concurrency,
             download_retries=args.download_retries,
         )

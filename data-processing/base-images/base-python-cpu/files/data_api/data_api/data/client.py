@@ -4,19 +4,19 @@ Covers the read/query and write operations Python callers use today: query +
 entity lookup + dataset resolution, plus entity creation, metadata-schema
 registration, metadata attachment and artifact upload. It contains NO
 store-access logic — fetching the underlying bytes is the Storage API's job (see
-``StorageClient``). The Data API has no auth today; an access token is attached
-when provided so this is ready for when it does.
+``StorageClient``).
 """
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Union
 
 import httpx
 
 from data_api._http import (
-    auth_headers,
     default_data_api_url,
+    project_headers,
     request_with_retries,
+    token_auth,
 )
 
 logger = logging.getLogger(__name__)
@@ -30,16 +30,20 @@ class DataClient:
     Use as an async context manager so the underlying ``httpx.AsyncClient`` is
     closed::
 
-        async with DataClient(access_token=token) as data:
+        async with DataClient(access_token=get_token, project=project_id) as data:
             ids = await data.query_index(where={...})
+
+    ``access_token`` is a token or a callable returning one (see ``token_auth``); ``project`` narrows
+    every request to that project.
     """
 
     def __init__(
         self,
         base_url: Optional[str] = None,
-        access_token: Optional[str] = None,
+        access_token: Union[str, Callable[[], str], None] = None,
         timeout: int = 30,
         *,
+        project: Optional[str] = None,
         transport: Optional[httpx.AsyncBaseTransport] = None,
     ):
         self.base_url = (base_url or default_data_api_url()).rstrip("/")
@@ -47,7 +51,8 @@ class DataClient:
         self.timeout = timeout
         self._client = httpx.AsyncClient(
             timeout=timeout,
-            headers=auth_headers(access_token),
+            auth=token_auth(access_token),
+            headers=project_headers(project),
             transport=transport,
         )
 

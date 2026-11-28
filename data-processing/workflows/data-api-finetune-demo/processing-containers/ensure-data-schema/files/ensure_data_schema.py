@@ -12,8 +12,9 @@ registration round-trip and to be attached to the model the demo writes back. Th
 Data API rejects a metadata POST whose key has no registered schema, so this task
 gates the write-back task (see the DAG: ``ensure_schema >> upload_model``).
 
-Idempotent: ``POST /v1/metadata/keys/finetune-note`` registers-or-replaces, so
-re-running on every workflow run is harmless.
+Registers the key only if it is absent, so re-running on every workflow run is
+harmless: replacing a schema is reserved to admins, and an edit made in the Schema
+Manager survives the next run.
 """
 
 import asyncio
@@ -48,10 +49,12 @@ async def _amain() -> None:
     from kaapanapy.helper import get_project_user_access_token
 
     access_token = get_project_user_access_token()
-    logger.info("Registering (or replacing) '%s' metadata schema", FINETUNE_NOTE_KEY)
     async with DataClient(access_token=access_token) as data:
+        if FINETUNE_NOTE_KEY in await data.list_metadata_keys():
+            logger.info("'%s' metadata schema is already registered", FINETUNE_NOTE_KEY)
+            return
         await data.register_metadata_schema(FINETUNE_NOTE_KEY, FINETUNE_NOTE_SCHEMA)
-    logger.info("Ensured '%s' metadata schema is registered", FINETUNE_NOTE_KEY)
+    logger.info("Registered '%s' metadata schema", FINETUNE_NOTE_KEY)
 
 
 def main() -> None:

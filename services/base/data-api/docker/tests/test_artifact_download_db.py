@@ -12,6 +12,7 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
+import tokens
 from app.api.v1.endpoints import artifacts
 from app.db.models import ArtifactORM, DataEntityORM, MetadataEntryORM
 from app.services.artifact_store import ArtifactStore
@@ -20,6 +21,7 @@ from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 DB_URL = os.environ.get("DATA_API_TEST_DATABASE_URL")
+ADMIN = tokens.admin_access()
 
 pytestmark = pytest.mark.skipif(
     not DB_URL,
@@ -64,7 +66,7 @@ async def test_a_listed_artifact_without_its_file_is_404(ctx) -> None:
     factory, entity_id = ctx
     async with factory() as db:
         with pytest.raises(HTTPException) as exc:
-            await artifacts.download_artifact(entity_id, "k", "missing", db=db)
+            await artifacts.download_artifact(entity_id, "k", "missing", access=ADMIN, db=db)
     assert (exc.value.status_code, exc.value.detail) == (404, "Artifact file is missing")
 
 
@@ -73,5 +75,7 @@ async def test_a_listed_artifact_without_its_file_is_404(ctx) -> None:
 async def test_the_filename_is_quoted_or_percent_encoded(ctx, case: str) -> None:
     factory, entity_id = ctx
     async with factory() as db:
-        response = await artifacts.download_artifact(entity_id, "k", case, disposition="attachment", db=db)
+        response = await artifacts.download_artifact(
+            entity_id, "k", case, disposition="attachment", access=ADMIN, db=db
+        )
     assert response.headers["content-disposition"] == FILENAMES[case][1]

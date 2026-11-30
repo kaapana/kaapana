@@ -283,3 +283,43 @@ def test_storage_coordinates_are_dropped_with_their_rows_and_come_back_empty(db)
     _migrate(db, "downgrade", "0011_artifact_stored_name")
     assert _coordinates_table(db) == shape
     assert _sql(db, "SELECT count(*) FROM storage_coordinates") == [(0,)]
+
+
+def _project_index(url: str) -> list[tuple]:
+    return _sql(url, "SELECT indexdef FROM pg_indexes WHERE indexname = 'ix_metadata_entries_permissions_project'")
+
+
+def _generic_plan(url: str, sql: str, args: list) -> str:
+    async def run() -> str:
+        conn = await asyncpg.connect(url)
+        try:
+            await conn.execute("SET enable_seqscan = off; SET plan_cache_mode = force_generic_plan")
+            await conn.execute(f"PREPARE scoped AS {sql}")
+            literals = ", ".join(f"'{arg}'" for arg in args)
+            return "\n".join(row[0] for row in await conn.fetch(f"EXPLAIN EXECUTE scoped({literals})"))
+        finally:
+            await conn.close()
+
+    return asyncio.run(run())
+
+
+def test_the_project_index_serves_the_scope_predicate_in_a_generic_plan(db) -> None:
+    from app.auth import in_scope
+    from app.db.models import DataEntityORM
+    from sqlalchemy import select
+    from sqlalchemy.dialects.postgresql import asyncpg as asyncpg_dialect
+
+    _migrate(db, "upgrade", "0012_drop_storage_coordinates")
+    assert _project_index(db) == []
+    _migrate(db, "upgrade", "0013_permissions_project_index")
+    [(definition,)] = _project_index(db)
+    assert definition.endswith("(((data ->> 'project'::text))) WHERE ((key)::text = 'permissions'::text)")
+
+    # What a prepared statement runs once asyncpg's cache makes it generic: bound projects, the rest literal.
+    stmt = select(DataEntityORM.id).where(in_scope(DataEntityORM.id, frozenset({uuid4(), uuid4()})))
+    compiled = stmt.compile(dialect=asyncpg_dialect.dialect(), compile_kwargs={"render_postcompile": True})
+    args = [compiled.params[name] for name in compiled.positiontup]
+    assert "ix_metadata_entries_permissions_project" in _generic_plan(db, str(compiled), args)
+
+    _migrate(db, "downgrade", "0012_drop_storage_coordinates")
+    assert _project_index(db) == []

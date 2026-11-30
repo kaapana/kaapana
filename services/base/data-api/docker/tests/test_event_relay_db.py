@@ -23,6 +23,7 @@ import asyncpg
 import httpx
 import pytest
 import pytest_asyncio
+import tokens
 import websockets
 
 DB_URL = os.environ.get("DATA_API_TEST_DATABASE_URL")
@@ -68,7 +69,7 @@ async def _relay_pids(db: asyncpg.Connection) -> set[int]:
     return {row["pid"] for row in rows}
 
 
-def _launch(directory: Path) -> _Server:
+def _launch(directory: Path, openid_config_url: str) -> _Server:
     directory.mkdir()
     port = _free_port()
     log = directory / "server.log"
@@ -76,7 +77,12 @@ def _launch(directory: Path) -> _Server:
         process = subprocess.Popen(
             [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port)],
             cwd=APP_DIR,
-            env={**os.environ, "DATABASE_URL": DB_URL, "ARTIFACTS_DIR": str(directory)},
+            env={
+                **os.environ,
+                "DATABASE_URL": DB_URL,
+                "ARTIFACTS_DIR": str(directory),
+                "OPENID_CONFIG_URL": openid_config_url,
+            },
             stdout=out,
             stderr=subprocess.STDOUT,
         )
@@ -111,13 +117,13 @@ async def db():
 
 
 @pytest_asyncio.fixture
-async def servers(db, tmp_path):
+async def servers(db, tmp_path, openid_provider):
     started: list[_Server] = []
     try:
         # One at a time, so each relay session is known by its pid.
         known = await _relay_pids(db)
         for name in ("a", "b"):
-            started.append(_launch(tmp_path / name))
+            started.append(_launch(tmp_path / name, openid_provider))
             await _wait_until_ready(db, started[-1], known)
             known.add(started[-1].relay_pid)
         yield started
@@ -141,7 +147,9 @@ class _Subscriber:
         self.closed = asyncio.Event()
 
     async def __aenter__(self) -> _Subscriber:
-        self._ws = await websockets.connect(self.url, proxy=None, open_timeout=10)
+        self._ws = await websockets.connect(
+            self.url, proxy=None, open_timeout=10, additional_headers=tokens.admin_headers()
+        )
         self._task = asyncio.create_task(self._read())
         return self
 
@@ -167,7 +175,9 @@ class _Subscriber:
 
 
 async def _post(server: _Server, path: str, body: dict) -> httpx.Response:
-    async with httpx.AsyncClient(base_url=server.url, trust_env=False) as client:
+    async with httpx.AsyncClient(
+        base_url=server.url, trust_env=False, headers=tokens.admin_headers(tokens.TEST_PROJECT)
+    ) as client:
         return await client.post(f"/v1{path}", json=body)
 
 

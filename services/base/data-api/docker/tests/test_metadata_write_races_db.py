@@ -12,6 +12,7 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
+import tokens
 from app.api.v1.endpoints import artifacts, helpers, metadata
 from app.db.models import DataEntityORM, MetadataEntryORM, MetadataSchemaORM
 from app.models.domain import MetadataEntry
@@ -22,6 +23,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 DB_URL = os.environ.get("DATA_API_TEST_DATABASE_URL")
+ADMIN = tokens.admin_access()
 
 pytestmark = pytest.mark.skipif(
     not DB_URL,
@@ -81,7 +83,7 @@ async def test_attach_while_the_entity_is_deleted_is_404(seed, monkeypatch, repl
     _rival_after_load(monkeypatch, metadata, factory, delete(DataEntityORM).where(DataEntityORM.id == entity_id))
     async with factory() as db:
         with pytest.raises(HTTPException) as exc:
-            await metadata.attach_metadata(entity_id, MetadataEntry(key=key, data={}), db=db)
+            await metadata.attach_metadata(entity_id, MetadataEntry(key=key, data={}), access=ADMIN, db=db)
     assert (exc.value.status_code, exc.value.detail) == (404, "Entity not found")
 
 
@@ -92,7 +94,9 @@ async def test_upload_while_the_entity_is_deleted_is_404(seed, monkeypatch, key_
     _rival_after_load(monkeypatch, artifacts, factory, delete(DataEntityORM).where(DataEntityORM.id == entity_id))
     async with factory() as db:
         with pytest.raises(HTTPException) as exc:
-            await artifacts.upload_artifact(entity_id, key, "a1", file=UploadFile(io.BytesIO(b"x")), db=db)
+            await artifacts.upload_artifact(
+                entity_id, key, "a1", file=UploadFile(io.BytesIO(b"x")), access=ADMIN, db=db
+            )
     assert (exc.value.status_code, exc.value.detail) == (404, "Entity not found")
 
 
@@ -103,7 +107,9 @@ async def test_upload_while_its_entry_is_deleted_is_409(seed, monkeypatch) -> No
     _rival_after_load(monkeypatch, artifacts, factory, entry)
     async with factory() as db:
         with pytest.raises(HTTPException) as exc:
-            await artifacts.upload_artifact(entity_id, key, "a1", file=UploadFile(io.BytesIO(b"x")), db=db)
+            await artifacts.upload_artifact(
+                entity_id, key, "a1", file=UploadFile(io.BytesIO(b"x")), access=ADMIN, db=db
+            )
     assert (exc.value.status_code, exc.value.detail) == (
         409,
         f"Metadata key '{key}' was deleted or replaced concurrently; retry",

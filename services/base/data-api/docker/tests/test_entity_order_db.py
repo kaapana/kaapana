@@ -12,6 +12,7 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
+import tokens
 from app.api.v1.endpoints import entities, metadata, queries
 from app.db.models import DataEntityORM, MetadataSchemaORM
 from app.models.domain import MetadataEntry
@@ -22,6 +23,7 @@ from sqlalchemy import delete, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 DB_URL = os.environ.get("DATA_API_TEST_DATABASE_URL")
+ADMIN = tokens.admin_access()
 
 pytestmark = pytest.mark.skipif(
     not DB_URL,
@@ -58,7 +60,7 @@ async def ctx():
         await session.commit()
     async with factory() as db:
         entry = MetadataEntry(key=key, data={}, artifacts=[{"id": a} for a in ARTIFACTS])
-        await metadata.attach_metadata(entity_id, entry, db=db)
+        await metadata.attach_metadata(entity_id, entry, access=ADMIN, db=db)
     async with factory() as session:
         owner_id = await session.scalar(
             text("SELECT id FROM metadata_entries WHERE entity_id = :e AND key = :k"), {"e": entity_id, "k": key}
@@ -87,14 +89,16 @@ async def test_every_answer_lists_artifacts_in_insertion_order(ctx) -> None:
     answers = []
     for _ in range(3):
         async with factory() as db:
-            answers.append(await entities.get_entity(entity_id, db=db))
+            answers.append(await entities.get_entity(entity_id, access=ADMIN, db=db))
         async with factory() as db:
-            answers.append(entity_from_orm((await fetch_entity_page(db, cursor=cursor, limit=1))[0]))
+            answers.append(entity_from_orm((await fetch_entity_page(db, cursor=cursor, limit=1, scope=None))[0]))
         async with factory() as db:
-            answers.append((await queries.query_entities(QueryRequest(where=by_id), db=db)).results[0])
+            answers.append((await queries.query_entities(QueryRequest(where=by_id), access=ADMIN, db=db)).results[0])
         async with factory() as db:
-            answers.append(await find_one_matching(db, QueryRequest(where=by_id).where))
+            answers.append(await find_one_matching(db, QueryRequest(where=by_id).where, None))
     async with factory() as db:
-        answers.append(await metadata.attach_metadata(entity_id, MetadataEntry(key=other, data={}), db=db))
+        answers.append(
+            await metadata.attach_metadata(entity_id, MetadataEntry(key=other, data={}), access=ADMIN, db=db)
+        )
 
     assert [_artifact_order(answer, key) for answer in answers] == [ARTIFACTS] * len(answers)

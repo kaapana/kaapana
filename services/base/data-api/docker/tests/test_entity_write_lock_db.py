@@ -13,15 +13,19 @@ from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
+import tokens
 from app.api.v1.endpoints import artifacts, entities, helpers, metadata
+from app.auth import Access
 from app.db.models import DataEntityORM, MetadataEntryORM, MetadataSchemaORM
 from app.models.domain import MetadataEntry
 from app.services.artifact_store import ArtifactStore
+from data_api_auth import Caller, Right
 from fastapi import HTTPException, UploadFile
-from sqlalchemy import delete, func, insert, select, text
+from sqlalchemy import delete, func, insert, select, text, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 DB_URL = os.environ.get("DATA_API_TEST_DATABASE_URL")
+ADMIN = tokens.admin_access()
 
 pytestmark = pytest.mark.skipif(
     not DB_URL,
@@ -103,7 +107,7 @@ async def test_an_upload_waits_and_then_writes_into_the_entry_the_writer_before_
         factory,
         entity_id,
         _entry_replace(entity_id, key),
-        lambda db: artifacts.upload_artifact(entity_id, key, "a1", file=upload, db=db),
+        lambda db: artifacts.upload_artifact(entity_id, key, "a1", file=upload, access=ADMIN, db=db),
     )
     assert not isinstance(outcome, BaseException), outcome
     [entry] = [m for m in outcome.metadata if m.key == key]
@@ -117,7 +121,7 @@ async def test_a_replace_waits_and_then_replaces_the_entry_the_writer_before_lef
         factory,
         entity_id,
         _entry_replace(entity_id, key),
-        lambda db: metadata.attach_metadata(entity_id, MetadataEntry(key=key, data={"new": True}), db=db),
+        lambda db: metadata.attach_metadata(entity_id, MetadataEntry(key=key, data={"new": True}), access=ADMIN, db=db),
     )
     assert not isinstance(outcome, BaseException), outcome
     assert await _entries(factory, entity_id) == {key: {"new": True}}
@@ -130,7 +134,7 @@ async def test_an_entry_delete_waits_and_then_deletes_the_entry_the_writer_befor
         factory,
         entity_id,
         _entry_replace(entity_id, key),
-        lambda db: metadata.delete_metadata_entry(entity_id, key, db=db),
+        lambda db: metadata.delete_metadata_entry(entity_id, key, access=ADMIN, db=db),
     )
     assert not isinstance(outcome, BaseException), outcome
     assert await _entries(factory, entity_id) == {}
@@ -143,7 +147,7 @@ async def test_an_entity_delete_waits_and_then_finds_the_entity_gone(ctx) -> Non
         factory,
         entity_id,
         [delete(DataEntityORM).where(DataEntityORM.id == entity_id)],
-        lambda db: entities.delete_entity(entity_id, db=db),
+        lambda db: entities.delete_entity(entity_id, access=ADMIN, db=db),
     )
     assert isinstance(outcome, HTTPException), outcome
     assert (outcome.status_code, outcome.detail) == (404, "Entity not found")
@@ -154,9 +158,11 @@ async def test_an_entity_delete_waits_and_then_finds_the_entity_gone(ctx) -> Non
 async def test_a_metadata_write_waits_and_then_finds_the_entity_gone(ctx, change: str) -> None:
     factory, (entity_id, _), key = ctx
     write = {
-        "attach": lambda db: metadata.attach_metadata(entity_id, MetadataEntry(key=key, data={"new": True}), db=db),
+        "attach": lambda db: metadata.attach_metadata(
+            entity_id, MetadataEntry(key=key, data={"new": True}), access=ADMIN, db=db
+        ),
         "upload": lambda db: artifacts.upload_artifact(
-            entity_id, key, "a1", file=UploadFile(io.BytesIO(b"x"), filename="a1"), db=db
+            entity_id, key, "a1", file=UploadFile(io.BytesIO(b"x"), filename="a1"), access=ADMIN, db=db
         ),
     }[change]
     outcome = await _behind_a_writer(
@@ -173,11 +179,44 @@ async def test_writers_of_another_entity_do_not_wait(ctx) -> None:
         await helpers.lock_entity(holder, locked)
         async with factory() as db:
             upload = UploadFile(io.BytesIO(b"x"), filename="a1")
-            await asyncio.wait_for(artifacts.upload_artifact(other, key, "a1", file=upload, db=db), timeout=10)
+            await asyncio.wait_for(
+                artifacts.upload_artifact(other, key, "a1", file=upload, access=ADMIN, db=db), timeout=10
+            )
         async with factory() as db:
             entry = MetadataEntry(key=key, data={"new": True})
-            await asyncio.wait_for(metadata.attach_metadata(other, entry, db=db), timeout=10)
+            await asyncio.wait_for(metadata.attach_metadata(other, entry, access=ADMIN, db=db), timeout=10)
         async with factory() as db:
-            await asyncio.wait_for(metadata.delete_metadata_entry(other, key, db=db), timeout=10)
+            await asyncio.wait_for(metadata.delete_metadata_entry(other, key, access=ADMIN, db=db), timeout=10)
         async with factory() as db:
-            await asyncio.wait_for(entities.delete_entity(other, db=db), timeout=10)
+            await asyncio.wait_for(entities.delete_entity(other, access=ADMIN, db=db), timeout=10)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("write", ["attach", "upload", "delete-entity"])
+async def test_a_write_waits_and_then_finds_the_entity_moved_out_of_reach(ctx, write: str) -> None:
+    # The access check reads the project after the lock: before it, the move below would go unseen.
+    factory, (entity_id, _), key = ctx
+    home, elsewhere = uuid4(), uuid4()
+    async with factory() as session:
+        session.add(MetadataEntryORM(entity_id=entity_id, key="permissions", data={"project": str(home)}))
+        await session.commit()
+    rights = {Right.METADATA_READ: frozenset({home}), Right.METADATA_WRITE: frozenset({home})}
+    member = Access(Caller(sub="member", is_admin=False, projects=rights), None)
+    endpoint = {
+        "attach": lambda db: metadata.attach_metadata(
+            entity_id, MetadataEntry(key=key, data={"new": True}), access=member, db=db
+        ),
+        "upload": lambda db: artifacts.upload_artifact(
+            entity_id, key, "a1", file=UploadFile(io.BytesIO(b"x"), filename="a1"), access=member, db=db
+        ),
+        "delete-entity": lambda db: entities.delete_entity(entity_id, access=member, db=db),
+    }[write]
+    move = (
+        update(MetadataEntryORM)
+        .where(MetadataEntryORM.entity_id == entity_id, MetadataEntryORM.key == "permissions")
+        .values(data={"project": str(elsewhere)})
+    )
+    outcome = await _behind_a_writer(factory, entity_id, [move], endpoint)
+    assert isinstance(outcome, HTTPException), outcome
+    assert (outcome.status_code, outcome.detail) == (404, "Entity not found")
+    assert await _entries(factory, entity_id) == {key: {"old": True}, "permissions": {"project": str(elsewhere)}}

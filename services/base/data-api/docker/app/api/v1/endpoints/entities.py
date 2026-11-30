@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 from typing import Annotated
 from uuid import UUID
 
+from app.auth import Access, get_access, require_entity_access, restrict, stamp_new_entity
 from app.db.models import DataEntityORM, EntityLinkORM
 from app.db.session import AsyncSessionLocal, get_async_db
 from app.models.domain import METADATA_KEY_MAX_LENGTH, DataEntity
@@ -18,6 +19,7 @@ from app.services.entity_repository import (
     fetch_entity_page,
     resolve_entity_cursor,
 )
+from data_api_auth import Right
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -77,8 +79,12 @@ def _reject_duplicate_metadata_keys(entity: DataEntity) -> None:
 
 
 @router.post("", response_model=DataEntity, summary="Create a data entity")
-async def create_entity(entity: DataEntity, db: AsyncSession = Depends(get_async_db)) -> DataEntity:
+async def create_entity(
+    entity: DataEntity, access: Access = Depends(get_access), db: AsyncSession = Depends(get_async_db)
+) -> DataEntity:
+    """The entity's project is its ``permissions`` entry's, or else the Project header's; it needs metadata write there."""
     _reject_duplicate_metadata_keys(entity)
+    stamp_new_entity(entity, access)
     await validate_metadata_entries(db, entity.metadata)
     db.add(entity_to_orm(entity))
     try:
@@ -97,8 +103,11 @@ async def create_entity(entity: DataEntity, db: AsyncSession = Depends(get_async
     response_model=EnsureEntityResponse,
     summary="Atomically get-or-create an entity matching a query",
 )
-async def ensure_entity(request: EnsureEntityRequest) -> EnsureEntityResponse:
-    """Return the entity matching ``where``, or create ``entity`` if none matches.
+async def ensure_entity(request: EnsureEntityRequest, access: Access = Depends(get_access)) -> EnsureEntityResponse:
+    """Return the entity matching ``where`` in ``entity``'s project, or create ``entity`` if none matches.
+
+    ``entity`` gets its project as on create; ensure needs metadata read and write there, as it may
+    return a match.
 
     Atomic among concurrent callers: the find-then-create runs in a SERIALIZABLE
     transaction, so Postgres SSI predicate-locks the "no match" read and aborts
@@ -114,6 +123,9 @@ async def ensure_entity(request: EnsureEntityRequest) -> EnsureEntityResponse:
     ``POST /entities`` that races in and creates a matching row is not covered.
     """
     _reject_duplicate_metadata_keys(request.entity)
+    project = stamp_new_entity(request.entity, access)
+    access.require(Right.METADATA_READ, project)
+    scope = frozenset({project})
     # Outside the SERIALIZABLE transaction: the schema reads take no predicate locks.
     async with AsyncSessionLocal() as db:
         await validate_metadata_entries(db, request.entity.metadata)
@@ -126,7 +138,7 @@ async def ensure_entity(request: EnsureEntityRequest) -> EnsureEntityResponse:
             await db.connection(execution_options={"isolation_level": "SERIALIZABLE"})
             try:
                 try:
-                    match = await find_one_matching(db, request.where)
+                    match = await find_one_matching(db, request.where, scope)
                 except (QueryTranslationError, ValueError) as exc:
                     raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -156,7 +168,7 @@ async def ensure_entity(request: EnsureEntityRequest) -> EnsureEntityResponse:
 
     # Retries exhausted under sustained contention: one last read for the winner.
     async with AsyncSessionLocal() as db:
-        match = await find_one_matching(db, request.where)
+        match = await find_one_matching(db, request.where, scope)
     if match is not None:
         return EnsureEntityResponse(created=False, entity=match)
     raise HTTPException(
@@ -169,16 +181,19 @@ async def ensure_entity(request: EnsureEntityRequest) -> EnsureEntityResponse:
 async def list_entities(
     limit: int = Query(100, ge=1, le=10000),
     cursor: UUID | None = Query(None, description="Return entities created after the entity with this ID"),
+    access: Access = Depends(get_access),
     db: AsyncSession = Depends(get_async_db),
 ) -> EntityListResponse:
-    stmt = (
+    scope = access.scope(Right.METADATA_READ)
+    stmt = restrict(
         select(DataEntityORM.id, DataEntityORM.created_at)
         .order_by(DataEntityORM.created_at, DataEntityORM.id)
-        .limit(limit + 1)
+        .limit(limit + 1),
+        scope,
     )
     if cursor:
         try:
-            created_at, entity_id = await resolve_entity_cursor(db, cursor)
+            created_at, entity_id = await resolve_entity_cursor(db, cursor, scope)
         except ValueError as exc:  # pragma: no cover - defensive
             raise HTTPException(status_code=400, detail="Invalid cursor") from exc
         stmt = stmt.where(tuple_(DataEntityORM.created_at, DataEntityORM.id) > tuple_(created_at, entity_id))
@@ -198,16 +213,19 @@ async def list_entities(
     description="Efficiently load large catalogs by streaming the entire ID index as JSON without cursor round-trips.",
 )
 async def stream_entity_index(
+    access: Access = Depends(get_access),
     db: AsyncSession = Depends(get_async_db),
 ) -> StreamingResponse:
-    total_count_stmt = select(func.count(DataEntityORM.id))
+    scope = access.scope(Right.METADATA_READ)
+    total_count_stmt = restrict(select(func.count(DataEntityORM.id)), scope)
     total_count_result = await db.execute(total_count_stmt)
     total_count = int(total_count_result.scalar() or 0)
 
-    stmt = (
+    stmt = restrict(
         select(DataEntityORM.id)
         .order_by(DataEntityORM.created_at, DataEntityORM.id)
-        .execution_options(stream_results=True)
+        .execution_options(stream_results=True),
+        scope,
     )
 
     async def iterator() -> AsyncIterator[bytes]:
@@ -235,10 +253,11 @@ async def stream_entity_index(
 async def list_entity_records(
     limit: int = Query(50, ge=1, le=10000),
     cursor: UUID | None = Query(None, description="Return entities created after the entity with this ID"),
+    access: Access = Depends(get_access),
     db: AsyncSession = Depends(get_async_db),
 ) -> EntityRecordPage:
     try:
-        entity_orms = await fetch_entity_page(db, cursor=cursor, limit=limit)
+        entity_orms = await fetch_entity_page(db, cursor=cursor, limit=limit, scope=access.scope(Right.METADATA_READ))
     except ValueError as exc:  # pragma: no cover - defensive
         raise HTTPException(status_code=400, detail="Invalid cursor") from exc
     has_more = len(entity_orms) > limit
@@ -255,14 +274,19 @@ async def get_entity(
         list[Annotated[str, Field(max_length=METADATA_KEY_MAX_LENGTH)]] | None,
         Query(description="Return only the metadata entries with these keys; repeat it for several. Omitted: all."),
     ] = None,
+    access: Access = Depends(get_access),
     db: AsyncSession = Depends(get_async_db),
 ) -> DataEntity:
+    await require_entity_access(db, access, entity_id)
     return await require_entity_response(db, entity_id, metadata_keys)
 
 
 @router.delete("/{entity_id}", status_code=204, summary="Delete a data entity")
-async def delete_entity(entity_id: UUID, db: AsyncSession = Depends(get_async_db)) -> Response:
+async def delete_entity(
+    entity_id: UUID, access: Access = Depends(get_access), db: AsyncSession = Depends(get_async_db)
+) -> Response:
     await lock_entity(db, entity_id)
+    await require_entity_access(db, access, entity_id, Right.METADATA_WRITE)
     entity = await require_entity(db, entity_id)
     files = artifact_files(entity)
     # The delete cascades to the entity's links; deletes that meet shared links in different orders deadlock.

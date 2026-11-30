@@ -52,7 +52,7 @@ def test_text_operators_bind_one_escaped_like_pattern(op: QueryOp, value: str, p
 @pytest.mark.parametrize("field", ["id", "metadata.k.text"])
 @pytest.mark.parametrize("op", ["starts_with", "ends_with", "matches"])
 def test_every_text_field_binds_the_pattern(field: str, op: str) -> None:
-    sql, params = _compiled(_build_filter_predicate(FilterNode(field=field, op=op, value="a_b")))
+    sql, params = _compiled(_build_filter_predicate(FilterNode(field=field, op=op, value="a_b"), None))
     assert "ESCAPE '/'" in sql
     assert "a_b" not in sql
     assert any(isinstance(p, str) and "a/_b" in p for p in params)
@@ -67,11 +67,11 @@ def test_every_text_field_binds_the_pattern(field: str, op: str) -> None:
 )
 def test_matches_is_rejected_where_no_text_is_compared(field: str, message: str) -> None:
     with pytest.raises(QueryTranslationError, match=message):
-        _build_filter_predicate(FilterNode(field=field, op="matches", value="a*"))
+        _build_filter_predicate(FilterNode(field=field, op="matches", value="a*"), None)
 
 
 @pytest.mark.parametrize("field", ["id", "metadata.k.text"])
 @pytest.mark.parametrize("value", [True, 5, ["a*"], {"a": "b"}, None])
 def test_matches_takes_only_a_text_pattern(field: str, value: object) -> None:
     with pytest.raises(QueryTranslationError, match=f"Operator 'matches' on field '{field}' takes a text pattern"):
-        _build_filter_predicate(FilterNode(field=field, op="matches", value=value))
+        _build_filter_predicate(FilterNode(field=field, op="matches", value=value), None)

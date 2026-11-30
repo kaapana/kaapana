@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Any, Iterable, List, Tuple
 from uuid import UUID
 
+from app.auth import restrict
 from app.db.models import (
     ArtifactORM,
     DataEntityORM,
@@ -57,8 +58,9 @@ def _creation_order() -> tuple[Any, Any]:
     return (DataEntityORM.created_at, DataEntityORM.id)
 
 
-async def _cursor_tuple(session: AsyncSession, entity_id: UUID) -> Tuple[datetime, UUID]:
-    stmt = select(DataEntityORM.created_at, DataEntityORM.id).where(DataEntityORM.id == entity_id)
+async def _cursor_tuple(session: AsyncSession, entity_id: UUID, scope: frozenset[UUID] | None) -> Tuple[datetime, UUID]:
+    # Scoped, so a cursor cannot tell an unreadable entity from an unknown one.
+    stmt = restrict(select(DataEntityORM.created_at, DataEntityORM.id).where(DataEntityORM.id == entity_id), scope)
     result = await session.execute(stmt)
     row = result.one_or_none()
     if row is None:
@@ -67,8 +69,10 @@ async def _cursor_tuple(session: AsyncSession, entity_id: UUID) -> Tuple[datetim
     return created_at, entity_id
 
 
-async def resolve_entity_cursor(session: AsyncSession, entity_id: UUID) -> Tuple[datetime, UUID]:
-    return await _cursor_tuple(session, entity_id)
+async def resolve_entity_cursor(
+    session: AsyncSession, entity_id: UUID, scope: frozenset[UUID] | None
+) -> Tuple[datetime, UUID]:
+    return await _cursor_tuple(session, entity_id, scope)
 
 
 async def fetch_entity_page(
@@ -76,10 +80,11 @@ async def fetch_entity_page(
     *,
     cursor: UUID | None,
     limit: int,
+    scope: frozenset[UUID] | None,
 ) -> List[DataEntityORM]:
-    stmt = _entity_select().order_by(*_creation_order()).limit(limit + 1)
+    stmt = restrict(_entity_select().order_by(*_creation_order()).limit(limit + 1), scope)
     if cursor:
-        created_at, entity_id = await _cursor_tuple(session, cursor)
+        created_at, entity_id = await _cursor_tuple(session, cursor, scope)
         stmt = stmt.where(tuple_(DataEntityORM.created_at, DataEntityORM.id) > tuple_(created_at, entity_id))
     result = await session.execute(stmt)
     return result.scalars().unique().all()

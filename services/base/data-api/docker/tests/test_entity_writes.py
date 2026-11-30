@@ -2,10 +2,13 @@ import asyncio
 from uuid import uuid4
 
 import pytest
+import tokens
 from app.api.v1.endpoints import entities
 from app.models.domain import DataEntity
 from app.models.query import EnsureEntityRequest
 from fastapi import HTTPException
+
+ADMIN = tokens.admin_access()
 
 
 class _NoDatabase:
@@ -24,7 +27,7 @@ def _entity_with_duplicate_key() -> DataEntity:
 
 def test_create_rejects_duplicate_metadata_keys() -> None:
     with pytest.raises(HTTPException) as exc:
-        asyncio.run(entities.create_entity(_entity_with_duplicate_key(), db=_NoDatabase()))
+        asyncio.run(entities.create_entity(_entity_with_duplicate_key(), access=ADMIN, db=_NoDatabase()))
     assert exc.value.status_code == 400
     assert exc.value.detail == "Duplicate metadata keys: model"
 
@@ -33,7 +36,7 @@ def test_duplicate_keys_are_named_once_each_in_sorted_order() -> None:
     keys = ["b", "a", "unique", "b", "a", "b"]
     entity = DataEntity.model_validate({"id": str(uuid4()), "metadata": [{"key": key, "data": {}} for key in keys]})
     with pytest.raises(HTTPException) as exc:
-        asyncio.run(entities.create_entity(entity, db=_NoDatabase()))
+        asyncio.run(entities.create_entity(entity, access=ADMIN, db=_NoDatabase()))
     assert exc.value.detail == "Duplicate metadata keys: a, b"
 
 
@@ -44,6 +47,6 @@ def test_ensure_rejects_duplicate_metadata_keys(monkeypatch) -> None:
         entity=_entity_with_duplicate_key(),
     )
     with pytest.raises(HTTPException) as exc:
-        asyncio.run(entities.ensure_entity(request))
+        asyncio.run(entities.ensure_entity(request, access=ADMIN))
     assert exc.value.status_code == 400
     assert exc.value.detail == "Duplicate metadata keys: model"

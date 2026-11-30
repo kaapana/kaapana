@@ -42,7 +42,7 @@ async def _run(seed, request_for):
             entities = seed(key)
             session.add_all(entity_to_orm(e) for e in entities)
             await session.flush()
-            results = await execute_entity_query(session, request_for(key, entities))
+            results = await execute_entity_query(session, request_for(key, entities), None)
             await session.rollback()
             return entities, results
     finally:
@@ -140,7 +140,7 @@ async def test_two_traversal_filters_in_one_query() -> None:
             )
             await session.flush()
             where = {"type": "group", "op": "and", "children": [_descendant_of(root), _descendant_of(mid)]}
-            rows, total, _ = await execute_entity_query(session, QueryRequest(where=where))
+            rows, total, _ = await execute_entity_query(session, QueryRequest(where=where), None)
             await session.rollback()
     finally:
         await engine.dispose()
@@ -176,7 +176,7 @@ async def test_ensure_lookup_returns_the_oldest_match(scoped: bool) -> None:
             for entity in (newer, older):
                 session.add(entity_to_orm(entity))
                 await session.flush()
-            match = await find_one_matching(session, QueryRequest(where=where).where)
+            match = await find_one_matching(session, QueryRequest(where=where).where, None)
             await session.rollback()
     finally:
         await engine.dispose()
@@ -202,7 +202,7 @@ async def test_ensure_lookup_finds_the_matches_before_ordering_them(where: dict)
     )
     try:
         async with async_sessionmaker(bind=engine)() as session:
-            await find_one_matching(session, QueryRequest(where=where).where)
+            await find_one_matching(session, QueryRequest(where=where).where, None)
             [(lookup, params)] = [(sql, params) for sql, params in sent if sql.lstrip().startswith("WITH")]
             connection = await session.connection()
             plan = "\n".join((await connection.exec_driver_sql("EXPLAIN " + lookup, params)).scalars())

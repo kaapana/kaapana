@@ -116,7 +116,15 @@ class EntityLinkORM(Base):
 
 class MetadataEntryORM(Base):
     __tablename__ = "metadata_entries"
-    __table_args__ = (UniqueConstraint("entity_id", "key", name="uq_metadata_entries_entity_key"),)
+    __table_args__ = (
+        UniqueConstraint("entity_id", "key", name="uq_metadata_entries_entity_key"),
+        # The entities of a project, for the access scope predicate in app.auth.
+        Index(
+            "ix_metadata_entries_permissions_project",
+            text("(data ->> 'project')"),
+            postgresql_where=text("key = 'permissions'"),
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     entity_id: Mapped[UUID] = mapped_column(

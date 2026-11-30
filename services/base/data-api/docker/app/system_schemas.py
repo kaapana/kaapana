@@ -20,8 +20,8 @@ key the platform does not ship registers it itself at run time via a DAG
 operator (see the demo's ``ensure-data-schema`` task), not here.
 ``dataset`` marks an entity as a named dataset whose members are attached via
 contains links.
-``permissions`` records the project an entity belongs to; producers stamp it at
-creation. Nothing enforces it yet.
+``permissions`` records the project an entity belongs to, which decides who may
+read and write it (see ``app.auth``).
 """
 
 from __future__ import annotations

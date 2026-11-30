@@ -26,6 +26,7 @@ from uuid import uuid4
 import httpx
 import pytest
 import pytest_asyncio
+import tokens
 
 LIVE_URL = os.environ.get("DATA_API_LIVE_URL")
 
@@ -43,7 +44,7 @@ _PERMISSIONS_SCHEMA = {
 @pytest_asyncio.fixture(autouse=True)
 async def _permissions_registered():
     # ensure validates every metadata entry.
-    async with httpx.AsyncClient(base_url=LIVE_URL, timeout=30.0) as client:
+    async with httpx.AsyncClient(base_url=LIVE_URL, headers=tokens.admin_headers(), timeout=30.0) as client:
         if (await client.get("/metadata/keys/permissions")).status_code != 200:
             (await client.post("/metadata/keys/permissions", json=_PERMISSIONS_SCHEMA)).raise_for_status()
 
@@ -88,7 +89,7 @@ async def test_concurrent_ensure_creates_exactly_one() -> None:
     dataset_name = f"race-{uuid4()}"
     project_id = str(uuid4())
 
-    async with httpx.AsyncClient(base_url=LIVE_URL, timeout=30.0) as client:
+    async with httpx.AsyncClient(base_url=LIVE_URL, headers=tokens.admin_headers(), timeout=30.0) as client:
 
         async def call() -> dict:
             resp = await client.post("/entities/ensure", json=_ensure_payload(dataset_name, project_id))
@@ -120,7 +121,7 @@ async def test_concurrent_ensures_of_distinct_identities_all_succeed() -> None:
     # Unrelated identities abort each other too (SSI locks are page-grained).
     project_id = str(uuid4())
     names = [f"distinct-{i}-{uuid4()}" for i in range(_CONCURRENCY)]
-    async with httpx.AsyncClient(base_url=LIVE_URL, timeout=60.0) as client:
+    async with httpx.AsyncClient(base_url=LIVE_URL, headers=tokens.admin_headers(), timeout=60.0) as client:
         responses = await asyncio.gather(
             *(client.post("/entities/ensure", json=_ensure_payload(name, project_id)) for name in names)
         )

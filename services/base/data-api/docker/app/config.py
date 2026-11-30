@@ -11,6 +11,11 @@ class Settings(BaseSettings):
 
     MAX_SORT_RESULT_SIZE: int = 5000
 
+    # Keycloak's discovery document names the token issuer and the JWKS URL.
+    OPENID_CONFIG_URL: str | None = None
+    OPENID_AUDIENCE: str = "kaapana"
+    OPENID_CA_FILE: str | None = None
+
 
 @lru_cache
 def get_settings() -> Settings:

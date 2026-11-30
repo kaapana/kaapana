@@ -15,6 +15,7 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
+import tokens
 from app.api.v1.endpoints import artifacts, entities, helpers, metadata
 from app.db.models import ArtifactORM, DataEntityORM, MetadataEntryORM, MetadataSchemaORM
 from app.models.domain import MetadataEntry
@@ -25,6 +26,7 @@ from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 DB_URL = os.environ.get("DATA_API_TEST_DATABASE_URL")
+ADMIN = tokens.admin_access()
 
 pytestmark = pytest.mark.skipif(
     not DB_URL,
@@ -56,21 +58,21 @@ async def ctx(monkeypatch, tmp_path):
 async def _upload(factory, entity_id, key, artifact_id: str, content: bytes, db=None):
     upload = UploadFile(io.BytesIO(content), filename=f"{content[:16].decode()}.txt")
     if db is not None:
-        return await artifacts.upload_artifact(entity_id, key, artifact_id, file=upload, db=db)
+        return await artifacts.upload_artifact(entity_id, key, artifact_id, file=upload, access=ADMIN, db=db)
     async with factory() as db:
-        return await artifacts.upload_artifact(entity_id, key, artifact_id, file=upload, db=db)
+        return await artifacts.upload_artifact(entity_id, key, artifact_id, file=upload, access=ADMIN, db=db)
 
 
 async def _attach(factory, entity_id, key, artifact_ids: list[str]):
     entry = MetadataEntry(key=key, data={}, artifacts=[{"id": a} for a in artifact_ids])
     async with factory() as db:
-        return await metadata.attach_metadata(entity_id, entry, db=db)
+        return await metadata.attach_metadata(entity_id, entry, access=ADMIN, db=db)
 
 
 async def _download(factory, entity_id, key, artifact_id: str) -> bytes | int:
     async with factory() as db:
         try:
-            response = await artifacts.download_artifact(entity_id, key, artifact_id, db=db)
+            response = await artifacts.download_artifact(entity_id, key, artifact_id, access=ADMIN, db=db)
         except HTTPException as exc:
             return exc.status_code
     return b"".join([chunk async for chunk in response.body_iterator])
@@ -139,7 +141,7 @@ async def test_a_download_started_before_a_re_upload_returns_exactly_the_old_byt
     old, new = b"o" * 100_000, b"n" * 10
     await _upload(factory, entity_id, key, "a1", old)
     async with factory() as db:
-        before = await artifacts.download_artifact(entity_id, key, "a1", db=db)
+        before = await artifacts.download_artifact(entity_id, key, "a1", access=ADMIN, db=db)
         await _upload(factory, entity_id, key, "a1", new)
         assert b"".join([chunk async for chunk in before.body_iterator]) == old
     assert await _download(factory, entity_id, key, "a1") == new
@@ -226,7 +228,7 @@ async def test_an_upload_right_after_its_key_was_deleted_keeps_its_file(ctx, mon
 
     monkeypatch.setattr(metadata, "commit_and_return_entity", commit_then_upload)
     async with factory() as db:
-        await metadata.delete_metadata_entry(entity_id, key, db=db)
+        await metadata.delete_metadata_entry(entity_id, key, access=ADMIN, db=db)
     assert await _download(factory, entity_id, key, "a2") == b"new"
 
 
@@ -266,7 +268,7 @@ async def test_files_uploaded_before_stored_names_are_served_kept_replaced_and_d
     assert [await _download(factory, entity_id, key, a) for a in ("kept", "re-uploaded")] == [b"kept", b"new"]
 
     async with factory() as db:
-        await metadata.delete_metadata_entry(entity_id, key, db=db)
+        await metadata.delete_metadata_entry(entity_id, key, access=ADMIN, db=db)
     assert not (store.base_dir / str(entity_id)).exists()
 
 
@@ -277,7 +279,7 @@ async def test_an_entity_delete_deletes_the_files_of_both_kinds_of_record(ctx) -
     await _upload(factory, entity_id, key, "after", b"after")
     assert len(_files(store, entity_id)) == 2
     async with factory() as db:
-        await entities.delete_entity(entity_id, db=db)
+        await entities.delete_entity(entity_id, access=ADMIN, db=db)
     assert not (store.base_dir / str(entity_id)).exists()
 
 
@@ -315,7 +317,7 @@ async def test_a_stored_name_the_service_cannot_have_generated_is_refused(ctx, s
 
     async with factory() as db:
         with pytest.raises(UnsafeArtifactPath) as exc:
-            await artifacts.download_artifact(entity_id, key, "a1", db=db)
+            await artifacts.download_artifact(entity_id, key, "a1", access=ADMIN, db=db)
     assert stored_name not in str(exc.value)
     await _attach(factory, entity_id, key, ["before"])
     assert _files(store, entity_id) == files
@@ -348,9 +350,9 @@ async def test_a_request_can_neither_set_nor_read_a_stored_name(ctx) -> None:
     # Another artifact's stored name, sent along by a client that learned it somehow.
     sent = {"key": key, "data": {}, "artifacts": [{"id": "a1"}, {"id": "a2", "stored_name": name}]}
     async with factory() as db:
-        replaced = await metadata.attach_metadata(entity_id, MetadataEntry.model_validate(sent), db=db)
+        replaced = await metadata.attach_metadata(entity_id, MetadataEntry.model_validate(sent), access=ADMIN, db=db)
     async with factory() as db:
-        read = await entities.get_entity(entity_id, db=db)
+        read = await entities.get_entity(entity_id, access=ADMIN, db=db)
 
     assert [name in answer.model_dump_json() for answer in (uploaded, replaced, read)] == [False] * 3
     assert [await _download(factory, entity_id, key, a) for a in ("a1", "a2")] == [b"a1", 404]

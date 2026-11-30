@@ -10,6 +10,7 @@ import os
 from uuid import uuid4
 
 import pytest
+import tokens
 from app.api.v1.endpoints import entities
 from app.models.query import EnsureEntityRequest
 from sqlalchemy.exc import DBAPIError
@@ -34,11 +35,11 @@ async def test_serialization_failure_on_the_lookup_is_retried(monkeypatch) -> No
     real_find = entities.find_one_matching
     calls = []
 
-    async def find_failing_once(db, where):
+    async def find_failing_once(db, where, scope):
         calls.append(where)
         if len(calls) == 1:
             raise DBAPIError("SELECT ...", None, _SerializationFailure())
-        return await real_find(db, where)
+        return await real_find(db, where, scope)
 
     monkeypatch.setattr(entities, "find_one_matching", find_failing_once)
     identifier = f"test:{uuid4()}"
@@ -49,7 +50,7 @@ async def test_serialization_failure_on_the_lookup_is_retried(monkeypatch) -> No
         }
     )
     try:
-        response = await entities.ensure_entity(request)
+        response = await entities.ensure_entity(request, access=tokens.admin_access(project=uuid4()))
     finally:
         await engine.dispose()
     assert response.created is True

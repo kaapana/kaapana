@@ -72,7 +72,7 @@ def test_has_key_rejects_field_path() -> None:
 def test_has_key_routes_through_filter_predicate_without_value() -> None:
     # FilterNode.value is optional, so a presence filter needs no operand.
     node = FilterNode(field="metadata.model-card", op=QueryOp.HAS_KEY)
-    sql = _sql(_build_filter_predicate(node))
+    sql = _sql(_build_filter_predicate(node, None))
     assert "exists" in sql
     assert "model-card" in sql
 
@@ -117,7 +117,7 @@ def test_eq_on_nested_metadata_path_builds_json_value_comparison() -> None:
     # Compiled WITHOUT literal_binds: a JSONB literal can't be rendered inline, but
     # it binds and executes fine at runtime — the structure is what we assert here.
     node = FilterNode(field="metadata.dataset.name", op=QueryOp.EQ, value="cohort-a")
-    sql = str(_build_filter_predicate(node).compile(dialect=postgresql.dialect())).lower()
+    sql = str(_build_filter_predicate(node, None).compile(dialect=postgresql.dialect())).lower()
     assert "exists" in sql
     assert ".data ->" in sql  # JSON traversal into the .name path segment
     assert "::jsonb" in sql  # value compared as a JSONB literal, not presence-only
@@ -132,7 +132,7 @@ def test_two_traversal_filters_compile_in_one_statement() -> None:
             FilterNode(field="links", op=QueryOp.ANCESTOR_OF, value={"entity_id": b, "link_type": "contains"}),
         ],
     )
-    stmt = select(DataEntityORM.id).where(_build_query_predicate(where))
+    stmt = select(DataEntityORM.id).where(_build_query_predicate(where, None))
     sql = str(stmt.compile(dialect=postgresql.dialect())).lower()
     assert sql.startswith("with recursive")
     assert sql.count("in (select") == 2

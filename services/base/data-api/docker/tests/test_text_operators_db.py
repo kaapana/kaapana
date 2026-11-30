@@ -48,7 +48,7 @@ async def _query(entities, where_for, *, setup: str | None = None):
                 await session.execute(text(setup))
             results = []
             for where in where_for(key, seeded):
-                rows, _, _ = await execute_entity_query(session, QueryRequest(where=where, limit=1000))
+                rows, _, _ = await execute_entity_query(session, QueryRequest(where=where, limit=1000), None)
                 results.append({e.id for e in rows})
             await session.rollback()
             return seeded, results

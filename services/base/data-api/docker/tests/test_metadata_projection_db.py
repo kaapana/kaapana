@@ -11,6 +11,7 @@ import os
 from uuid import UUID, uuid4
 
 import pytest
+import tokens
 from app.api.v1.endpoints import entities, queries
 from app.db.models import MetadataEntryORM
 from app.models.domain import DataEntity
@@ -20,6 +21,7 @@ from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 DB_URL = os.environ.get("DATA_API_TEST_DATABASE_URL")
+ADMIN = tokens.admin_access()
 
 pytestmark = pytest.mark.skipif(
     not DB_URL,
@@ -62,12 +64,14 @@ async def _session_with_entities():
 
 
 async def _get(session: AsyncSession, ids: list[UUID], keys: list[str] | None) -> list[DataEntity]:
-    return [await entities.get_entity(entity_id, metadata_keys=keys, db=session) for entity_id in ids]
+    return [await entities.get_entity(entity_id, metadata_keys=keys, access=ADMIN, db=session) for entity_id in ids]
 
 
 async def _query(session: AsyncSession, ids: list[UUID], keys: list[str] | None) -> list[DataEntity]:
     where = {"type": "filter", "field": "id", "op": "in", "value": [str(entity_id) for entity_id in ids]}
-    return (await queries.query_entities(QueryRequest(where=where, metadata_keys=keys), db=session)).results
+    return (
+        await queries.query_entities(QueryRequest(where=where, metadata_keys=keys), access=ADMIN, db=session)
+    ).results
 
 
 @pytest.mark.asyncio
@@ -129,4 +133,8 @@ async def test_no_keys_sends_no_metadata_query(read) -> None:
         await read(session, ids, [])
 
     assert statements
-    assert [sql for sql in statements if "metadata_entries" in sql or "artifacts" in sql] == []
+    # Only the access check may read metadata: the entity's project.
+    reads = [
+        sql for sql in statements if ("metadata_entries" in sql or "artifacts" in sql) and "->> 'project'" not in sql
+    ]
+    assert reads == []

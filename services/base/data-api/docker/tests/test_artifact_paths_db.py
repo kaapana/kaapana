@@ -16,6 +16,7 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
+import tokens
 from app.api.v1.endpoints import artifacts, helpers, metadata
 from app.db.models import ArtifactORM, DataEntityORM, MetadataEntryORM, MetadataSchemaORM
 from app.models.domain import MetadataEntry
@@ -26,6 +27,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 DB_URL = os.environ.get("DATA_API_TEST_DATABASE_URL")
+ADMIN = tokens.admin_access()
 
 pytestmark = pytest.mark.skipif(
     not DB_URL,
@@ -92,7 +94,7 @@ async def test_a_stored_dotdot_entry_is_deleted_without_touching_other_folders(c
     factory, _, entity_id, key, root = ctx
     before = _tree(root)
     async with factory() as db:
-        await metadata.delete_metadata_entry(entity_id, "..", db=db)
+        await metadata.delete_metadata_entry(entity_id, "..", access=ADMIN, db=db)
     assert _tree(root) == before
     assert await _keys(factory, entity_id) == [key]
 
@@ -102,7 +104,7 @@ async def test_replacing_a_stored_dotdot_entry_touches_no_other_folder(ctx) -> N
     factory, _, entity_id, key, root = ctx
     before = _tree(root)
     async with factory() as db:
-        await metadata.attach_metadata(entity_id, MetadataEntry(key="..", data={"new": True}), db=db)
+        await metadata.attach_metadata(entity_id, MetadataEntry(key="..", data={"new": True}), access=ADMIN, db=db)
     assert _tree(root) == before
     assert await _keys(factory, entity_id) == ["..", key]
 
@@ -113,7 +115,7 @@ async def test_a_stored_dotdot_artifact_is_not_served_from_outside_its_folder(ct
     # Where an upload under '..' used to write it: beside the entity folders.
     (root / "store" / "x").write_bytes(b"outside the entity")
     async with factory() as db:
-        raised = await _araised(lambda: artifacts.download_artifact(entity_id, "..", "x", db=db))
+        raised = await _araised(lambda: artifacts.download_artifact(entity_id, "..", "x", access=ADMIN, db=db))
     assert raised is UnsafeArtifactPath
 
 
@@ -123,7 +125,7 @@ async def test_attach_refuses_an_artifact_id_that_names_no_file(ctx, artifact_id
     factory, _, entity_id, key, _ = ctx
     entry = MetadataEntry(key=key, data={}, artifacts=[{"id": artifact_id}])
     async with factory() as db:
-        raised = await _araised(lambda: metadata.attach_metadata(entity_id, entry, db=db))
+        raised = await _araised(lambda: metadata.attach_metadata(entity_id, entry, access=ADMIN, db=db))
     assert raised is UnsafeArtifactPath
     assert await _keys(factory, entity_id) == ["..", key]
 
@@ -197,7 +199,7 @@ async def test_deleting_an_entry_whose_key_names_no_folder_is_routine(ctx, caplo
         await session.commit()
     with caplog.at_level(logging.INFO, logger=helpers.logger.name):
         async with factory() as db:
-            await metadata.delete_metadata_entry(entity_id, long_key, db=db)
+            await metadata.delete_metadata_entry(entity_id, long_key, access=ADMIN, db=db)
     assert [record.levelname for record in caplog.records if record.name == helpers.logger.name] == []
     assert long_key not in await _keys(factory, entity_id)
 

@@ -4,11 +4,13 @@ import base64
 from typing import Literal
 from uuid import UUID
 
+from app.auth import Access, get_access, require_entity_access, restrict
 from app.db.models import DataEntityORM, EntityLinkORM
 from app.db.session import get_async_db
 from app.models.domain import EntityLink, EntityLinkCreate
 from app.models.events import EventAction
 from app.services.entity_repository import link_from_orm
+from data_api_auth import Right
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field, TypeAdapter
 from sqlalchemy import func, literal, select, true, tuple_, union_all
@@ -21,7 +23,6 @@ from .helpers import (
     StrictJSONRoute,
     broadcast_link_event,
     pg_sqlstate,
-    require_entity_exists,
     validate_no_cycle,
 )
 
@@ -73,11 +74,15 @@ def _normalize_link_type(value: str) -> str:
 async def create_link(
     entity_id: UUID,
     body: EntityLinkCreate,
+    access: Access = Depends(get_access),
     db: AsyncSession = Depends(get_async_db),
 ) -> EntityLink:
+    """A link belongs to its source: it needs metadata write there, and metadata read on the target."""
     link_type = _normalize_link_type(body.link_type)
     if entity_id == body.target_id:
         raise HTTPException(status_code=400, detail="Entity cannot link to itself")
+    await require_entity_access(db, access, entity_id, Right.METADATA_WRITE)
+    await require_entity_access(db, access, body.target_id)
 
     CONTAINS_LINK_TYPE = "contains"
     if link_type == CONTAINS_LINK_TYPE:
@@ -121,8 +126,10 @@ async def create_link(
 async def delete_link(
     source_id: UUID,
     link_id: UUID,
+    access: Access = Depends(get_access),
     db: AsyncSession = Depends(get_async_db),
 ) -> Response:
+    await require_entity_access(db, access, source_id, Right.METADATA_WRITE)
     stmt = select(EntityLinkORM).where(EntityLinkORM.id == link_id, EntityLinkORM.source_id == source_id)
     result = await db.execute(stmt)
     orm = result.scalar_one_or_none()
@@ -149,6 +156,7 @@ async def list_links(
     peer_id: UUID | None = Query(None, description="Only links whose other end is this entity"),
     cursor: str | None = Query(None, description="next_cursor of the previous page"),
     limit: int = Query(100, ge=1, le=1000),
+    access: Access = Depends(get_access),
     db: AsyncSession = Depends(get_async_db),
 ) -> EntityLinkPage:
     """Page through the links whose source (outgoing) or target (incoming) is this entity.
@@ -157,9 +165,13 @@ async def list_links(
     never invalidates it: every link that exists for the whole walk is returned exactly once;
     links created or deleted meanwhile may or may not be. Pages are no snapshot. With other
     filters than the previous page, a cursor yields the matching links after that position.
+
+    A link is visible to whoever can read either end, so every link of a readable entity is listed,
+    also those whose other end the caller cannot read. A link belongs to its source: whoever cannot read
+    the source gets its properties empty.
     """
     after = _decode_cursor(cursor) if cursor is not None else None
-    await require_entity_exists(db, entity_id)
+    await require_entity_access(db, access, entity_id)
     own, peer = (
         (EntityLinkORM.source_id, EntityLinkORM.target_id)
         if direction == "outgoing"
@@ -179,14 +191,23 @@ async def list_links(
     rows = (await db.execute(stmt)).scalars().all()
     page = rows[:limit]
     last = page[-1] if len(rows) > limit else None
+    items = [link_from_orm(orm) for orm in page]
+    scope = access.scope(Right.METADATA_READ)
+    if direction == "incoming" and scope is not None:
+        sources = select(DataEntityORM.id).where(DataEntityORM.id.in_({link.source_id for link in items}))
+        readable = set((await db.execute(restrict(sources, scope))).scalars())
+        items = [link if link.source_id in readable else link.model_copy(update={"properties": {}}) for link in items]
     return EntityLinkPage(
-        items=[link_from_orm(orm) for orm in page],
+        items=items,
         next_cursor=_encode_cursor(last.link_type, getattr(last, peer.key)) if last else None,
     )
 
 
 @router.get("/{entity_id}/links/counts", response_model=EntityLinkCounts, summary="Count an entity's links per type")
-async def count_links(entity_id: UUID, db: AsyncSession = Depends(get_async_db)) -> EntityLinkCounts:
+async def count_links(
+    entity_id: UUID, access: Access = Depends(get_access), db: AsyncSession = Depends(get_async_db)
+) -> EntityLinkCounts:
+    await require_entity_access(db, access, entity_id)
     # One statement, so both directions and the existence check share one snapshot.
     outgoing = literal("outgoing").label("direction")
     links = union_all(

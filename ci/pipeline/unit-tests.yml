@@ -259,7 +259,8 @@ workflow_api_tests:
 # Own job: the suite needs a real Postgres, the platform's version. The
 # *_live.py files need a running API on that database. They get a second pass
 # whose server starts only after the first pass ends, because tests in the
-# first pass may need the database to themselves.
+# first pass may need the database to themselves. That server verifies tokens
+# against the test OpenID provider in tests/tokens.py, whose key the tests sign with.
 data_api_service_tests:
   extends: .pytest_template
   services:
@@ -276,14 +277,17 @@ data_api_service_tests:
     no_proxy: "localhost,127.0.0.1,postgres,.dkfz.de,.dkfz-heidelberg.de"
   script:
     - pip install -r $KAAPANA_DIR/services/base/data-api/docker/tests/requirements.txt
+        "$KAAPANA_DIR/data-processing/base-images/base-python-cpu/files/data_api[auth]"
     - (cd $KAAPANA_DIR/services/base/data-api/docker && DATABASE_URL=$DATA_API_TEST_DATABASE_URL python -m alembic upgrade head)
     # -ra names each skipped or failed test; in CI the suite's conftest fails
     # the run on any skip
     - pytest -ra $KAAPANA_DIR/services/base/data-api/docker/tests --ignore-glob='*_live.py' --junitxml=data_api_service_report.xml
         --cov=services/base/data-api/docker/app --cov-report=term --cov-report=xml:coverage.xml
-    - (cd $KAAPANA_DIR/services/base/data-api/docker && DATABASE_URL=$DATA_API_TEST_DATABASE_URL python -m uvicorn app.main:app --port 8093 > $CI_PROJECT_DIR/data_api_live_server.log 2>&1 &)
+    - (python $KAAPANA_DIR/services/base/data-api/docker/tests/tokens.py 8094 $CI_PROJECT_DIR/data_api_live_key.pem > $CI_PROJECT_DIR/data_api_live_openid.log 2>&1 &)
+    - curl -sf --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:8094/.well-known/openid-configuration
+    - (cd $KAAPANA_DIR/services/base/data-api/docker && DATABASE_URL=$DATA_API_TEST_DATABASE_URL OPENID_CONFIG_URL=http://127.0.0.1:8094/.well-known/openid-configuration python -m uvicorn app.main:app --port 8093 > $CI_PROJECT_DIR/data_api_live_server.log 2>&1 &)
     - curl -sf --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:8093/v1/health
-    - DATA_API_LIVE_URL=http://127.0.0.1:8093/v1 pytest -ra $KAAPANA_DIR/services/base/data-api/docker/tests -o python_files='*_live.py' --junitxml=data_api_live_report.xml
+    - DATA_API_LIVE_URL=http://127.0.0.1:8093/v1 DATA_API_LIVE_SIGNING_KEY=$CI_PROJECT_DIR/data_api_live_key.pem pytest -ra $KAAPANA_DIR/services/base/data-api/docker/tests -o python_files='*_live.py' --junitxml=data_api_live_report.xml
   artifacts:
     paths:
       - data_api_live_server.log

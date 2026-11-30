@@ -11,6 +11,7 @@ import os
 from uuid import UUID, uuid4
 
 import pytest
+import tokens
 from app.api.v1.endpoints import entities, helpers
 from app.models.domain import DataEntity
 from app.models.events import EventAction, EventResource
@@ -21,6 +22,7 @@ from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 DB_URL = os.environ.get("DATA_API_TEST_DATABASE_URL")
+ADMIN = tokens.admin_access()
 
 pytestmark = pytest.mark.skipif(
     not DB_URL,
@@ -72,16 +74,16 @@ async def _get(session: AsyncSession, hub: UUID) -> DataEntity:
 
 
 async def _records_page(session: AsyncSession, hub: UUID) -> DataEntity:
-    return entity_from_orm((await fetch_entity_page(session, cursor=None, limit=1))[0])
+    return entity_from_orm((await fetch_entity_page(session, cursor=None, limit=1, scope=None))[0])
 
 
 async def _query_page(session: AsyncSession, hub: UUID) -> DataEntity:
-    results, _, _ = await execute_entity_query(session, QueryRequest(where=_by_id(hub)))
+    results, _, _ = await execute_entity_query(session, QueryRequest(where=_by_id(hub)), None)
     return results[0]
 
 
 async def _ensure_match(session: AsyncSession, hub: UUID) -> DataEntity:
-    return await find_one_matching(session, QueryRequest(where=_by_id(hub)).where)
+    return await find_one_matching(session, QueryRequest(where=_by_id(hub)).where, None)
 
 
 @pytest.mark.asyncio
@@ -104,7 +106,7 @@ async def test_deleting_a_hub_cascades_its_links_in_the_database_and_broadcasts_
     monkeypatch.setattr(entities, "delete_artifact_files", lambda files: None)
 
     async with _session_with_hub() as (session, hub, statements):
-        await entities.delete_entity(hub, db=session)
+        await entities.delete_entity(hub, access=ADMIN, db=session)
         sent = list(statements)
         left = await session.scalar(
             text("SELECT count(*) FROM entity_links WHERE source_id = :hub OR target_id = :hub"), {"hub": hub}

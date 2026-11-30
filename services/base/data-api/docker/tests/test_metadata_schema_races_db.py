@@ -11,6 +11,7 @@ import os
 from uuid import uuid4
 
 import pytest
+import tokens
 from app.api.v1.endpoints import metadata
 from app.db.models import MetadataSchemaORM
 from app.models.events import EventAction
@@ -18,6 +19,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 DB_URL = os.environ.get("DATA_API_TEST_DATABASE_URL")
+ADMIN = tokens.admin_access()
 
 pytestmark = pytest.mark.skipif(
     not DB_URL,
@@ -42,7 +44,7 @@ async def test_concurrent_first_registrations_of_a_key_all_succeed(monkeypatch) 
 
     async def register(schema: dict) -> dict:
         async with factory() as db:
-            return await metadata.register_metadata_schema(key, schema, db=db)
+            return await metadata.register_metadata_schema(key, schema, access=ADMIN, db=db)
 
     try:
         results = await asyncio.gather(*(register(schema) for schema in schemas), return_exceptions=True)

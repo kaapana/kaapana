@@ -12,6 +12,7 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
+import tokens
 from app.api.v1.endpoints import entities, links
 from app.api.v1.endpoints.helpers import pg_sqlstate
 from app.db.models import DataEntityORM, EntityLinkORM
@@ -22,6 +23,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 DB_URL = os.environ.get("DATA_API_TEST_DATABASE_URL")
+ADMIN = tokens.admin_access()
 
 pytestmark = pytest.mark.skipif(
     not DB_URL,
@@ -73,7 +75,7 @@ async def _paused_delete(factory, entity_id):
         await orm_delete(instance)
 
     db.delete = delete_when_told
-    task = asyncio.create_task(entities.delete_entity(entity_id, db=db))
+    task = asyncio.create_task(entities.delete_entity(entity_id, access=ADMIN, db=db))
     await paused.wait()
     return task, go_on, db
 
@@ -107,7 +109,7 @@ async def test_a_link_to_an_entity_being_deleted_waits_and_then_finds_it_gone(ct
         async with factory() as creator:
             pid = await creator.scalar(select(func.pg_backend_pid()))
             link = EntityLinkCreate(target_id=entity_id, link_type="new")
-            create = asyncio.create_task(links.create_link(peer, link, db=creator))
+            create = asyncio.create_task(links.create_link(peer, link, access=ADMIN, db=creator))
             waited = await _waits_for_a_lock(factory, pid)
             go_on.set()
             [outcome] = await asyncio.gather(create, return_exceptions=True)
@@ -125,7 +127,7 @@ async def test_entities_that_all_link_to_each_other_can_be_deleted_at_once(ctx) 
 
     async def delete_one(entity_id) -> int:
         async with factory() as db:
-            return (await entities.delete_entity(entity_id, db=db)).status_code
+            return (await entities.delete_entity(entity_id, access=ADMIN, db=db)).status_code
 
     for _ in range(10):
         ids = [uuid4() for _ in range(5)]
@@ -152,7 +154,9 @@ async def test_a_link_whose_end_is_deleted_right_after_its_commit_is_still_answe
                 await rival.commit()
 
         db.commit = commit_then_delete_the_target
-        link = await links.create_link(source, EntityLinkCreate(target_id=target, link_type="related"), db=db)
+        link = await links.create_link(
+            source, EntityLinkCreate(target_id=target, link_type="related"), access=ADMIN, db=db
+        )
     assert (link.source_id, link.target_id, link.link_type) == (source, target, "related")
     assert link.created_at is not None
     assert not await _exists(factory, target)

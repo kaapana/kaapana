@@ -14,6 +14,7 @@ from uuid import uuid4
 import httpx
 import pytest
 import pytest_asyncio
+import tokens
 
 LIVE_URL = os.environ.get("DATA_API_LIVE_URL")
 
@@ -22,7 +23,9 @@ pytestmark = pytest.mark.skipif(not LIVE_URL, reason="set DATA_API_LIVE_URL to r
 
 @pytest_asyncio.fixture
 async def client():
-    async with httpx.AsyncClient(base_url=LIVE_URL, timeout=30.0) as c:
+    async with httpx.AsyncClient(
+        base_url=LIVE_URL, headers=tokens.admin_headers(tokens.TEST_PROJECT), timeout=30.0
+    ) as c:
         yield c
 
 

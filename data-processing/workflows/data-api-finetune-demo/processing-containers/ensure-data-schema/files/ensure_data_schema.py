@@ -20,6 +20,7 @@ Manager survives the next run.
 import asyncio
 import logging
 
+import httpx
 from data_api import DataClient
 
 logging.basicConfig(level=logging.INFO)
@@ -53,7 +54,14 @@ async def _amain() -> None:
         if FINETUNE_NOTE_KEY in await data.list_metadata_keys():
             logger.info("'%s' metadata schema is already registered", FINETUNE_NOTE_KEY)
             return
-        await data.register_metadata_schema(FINETUNE_NOTE_KEY, FINETUNE_NOTE_SCHEMA)
+        try:
+            await data.register_metadata_schema(FINETUNE_NOTE_KEY, FINETUNE_NOTE_SCHEMA)
+        except httpx.HTTPStatusError as e:
+            # A concurrent first run registered it in between: re-registering is a replace, refused to non-admins.
+            if e.response.status_code != 403 or FINETUNE_NOTE_KEY not in await data.list_metadata_keys():
+                raise
+            logger.info("'%s' metadata schema was registered concurrently", FINETUNE_NOTE_KEY)
+            return
     logger.info("Registered '%s' metadata schema", FINETUNE_NOTE_KEY)
 
 

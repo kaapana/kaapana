@@ -3,12 +3,14 @@ from __future__ import annotations
 from urllib.parse import quote
 from uuid import UUID
 
+from app.auth import Access, get_access, require_entity_access
 from app.db.models import ArtifactORM, MetadataEntryORM
 from app.db.session import get_async_db
 from app.models.domain import Artifact, DataEntity
 from app.models.events import EventAction
 from app.services.artifact_store import artifact_file_name, check_artifact_name, get_artifact_store
 from app.services.entity_repository import artifact_to_orm
+from data_api_auth import Right
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import StreamingResponse
@@ -40,6 +42,7 @@ async def upload_artifact(
     key: str,
     artifact_id: str,
     file: UploadFile = File(...),
+    access: Access = Depends(get_access),
     db: AsyncSession = Depends(get_async_db),
 ) -> DataEntity:
     # Before anything is written: a refused upload must not have replaced the stored file.
@@ -48,6 +51,7 @@ async def upload_artifact(
     except ValidationError as exc:
         raise RequestValidationError(exc.errors(include_url=False)) from exc
     await lock_entity(db, entity_id)
+    await require_entity_access(db, access, entity_id, Right.METADATA_WRITE)
     entity = await require_entity(db, entity_id)
     before = artifact_files(entity)
 
@@ -92,8 +96,10 @@ async def download_artifact(
     key: str,
     artifact_id: str,
     disposition: str = Query("attachment", regex="^(inline|attachment)$"),
+    access: Access = Depends(get_access),
     db: AsyncSession = Depends(get_async_db),
 ):
+    await require_entity_access(db, access, entity_id)
     entity = await require_entity(db, entity_id)
 
     metadata_entry = next((m for m in entity.metadata_entries if m.key == key), None)

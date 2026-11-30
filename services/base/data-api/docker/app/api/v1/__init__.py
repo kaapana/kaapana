@@ -1,4 +1,5 @@
 from app.api.v1.endpoints import artifacts, entities, links, maintenance, metadata, queries
+from app.auth import authenticate
 from app.db.session import get_async_db
 from app.services.event_bus import get_event_bus
 from fastapi import APIRouter, Depends, WebSocket
@@ -6,13 +7,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.websockets import WebSocketDisconnect
 
 router = APIRouter()
+authenticated = APIRouter(dependencies=[Depends(authenticate)])
 
-router.include_router(entities.router)
-router.include_router(links.router)
-router.include_router(metadata.router)
-router.include_router(artifacts.router)
-router.include_router(queries.router)
-router.include_router(maintenance.router)
+authenticated.include_router(entities.router)
+authenticated.include_router(links.router)
+authenticated.include_router(metadata.router)
+authenticated.include_router(artifacts.router)
+authenticated.include_router(queries.router)
+authenticated.include_router(maintenance.router)
 
 
 @router.get("/health", summary="Health check")
@@ -22,7 +24,7 @@ async def health_check(
     return {"status": "ok"}
 
 
-@router.websocket("/ws/events")
+@authenticated.websocket("/ws/events")
 async def events_websocket(websocket: WebSocket) -> None:
     bus = get_event_bus()
     await bus.connect(websocket)
@@ -34,3 +36,6 @@ async def events_websocket(websocket: WebSocket) -> None:
                 break
     finally:
         await bus.disconnect(websocket)
+
+
+router.include_router(authenticated)

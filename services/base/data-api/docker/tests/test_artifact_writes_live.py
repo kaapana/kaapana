@@ -14,6 +14,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+import tokens
 
 LIVE_URL = os.environ.get("DATA_API_LIVE_URL")
 
@@ -26,7 +27,9 @@ WRITERS = 80
 @pytest.mark.asyncio
 async def test_concurrent_writers_of_one_entity_neither_fail_nor_conflict() -> None:
     key, entity = f"t-{uuid4().hex[:8]}", str(uuid4())
-    async with httpx.AsyncClient(base_url=LIVE_URL, timeout=120.0) as client:
+    async with httpx.AsyncClient(
+        base_url=LIVE_URL, headers=tokens.admin_headers(tokens.TEST_PROJECT), timeout=120.0
+    ) as client:
         (await client.post(f"/metadata/keys/{key}", json={"type": "object"})).raise_for_status()
         (await client.post("/entities", json={"id": entity})).raise_for_status()
         entry_url = f"/entities/{entity}/metadata"

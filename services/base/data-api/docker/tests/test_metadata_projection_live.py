@@ -13,6 +13,7 @@ import os
 import httpx
 import pytest
 import pytest_asyncio
+import tokens
 
 LIVE_URL = os.environ.get("DATA_API_LIVE_URL")
 
@@ -23,7 +24,9 @@ _KEY = "projection-test"
 
 @pytest_asyncio.fixture
 async def client():
-    async with httpx.AsyncClient(base_url=LIVE_URL, timeout=30.0) as c:
+    async with httpx.AsyncClient(
+        base_url=LIVE_URL, headers=tokens.admin_headers(tokens.TEST_PROJECT), timeout=30.0
+    ) as c:
         (await c.post(f"/metadata/keys/{_KEY}", json={"type": "object"})).raise_for_status()
         yield c
 
@@ -31,7 +34,10 @@ async def client():
 @pytest_asyncio.fixture
 async def entity_id(client) -> str:
     """An entity with a ``permissions`` entry and a ``projection-test`` entry."""
-    metadata = [{"key": "permissions", "data": {"project": "p1", "owner": None}}, {"key": _KEY, "data": {}}]
+    metadata = [
+        {"key": "permissions", "data": {"project": tokens.TEST_PROJECT, "owner": None}},
+        {"key": _KEY, "data": {}},
+    ]
     created = await client.post("/entities", json={"metadata": metadata})
     created.raise_for_status()
     return created.json()["id"]

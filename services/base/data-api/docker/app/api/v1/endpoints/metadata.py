@@ -4,15 +4,18 @@ import json
 from typing import Annotated, Any, Dict, Iterable, Literal, Sequence
 from uuid import UUID
 
+from app.auth import Access, get_access, in_scope, permissions_project, require_entity_access
 from app.db.models import MetadataEntryORM, MetadataSchemaORM
 from app.db.session import get_async_db
 from app.models.domain import METADATA_KEY_MAX_LENGTH, DataEntity, MetadataEntry
 from app.models.events import EventAction
 from app.services.entity_repository import metadata_entry_to_orm
+from app.system_schemas import PERMISSIONS_SCHEMA_KEY
+from data_api_auth import Right
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 from jsonschema import Draft7Validator, SchemaError
 from pydantic import BaseModel, Field
-from sqlalchemy import func, literal_column, select
+from sqlalchemy import and_, func, literal_column, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -73,19 +76,30 @@ def _validate_schema_document(schema: dict) -> None:
 async def register_metadata_schema(
     key: Annotated[str, Path(max_length=METADATA_KEY_MAX_LENGTH)],
     schema: dict,
+    access: Access = Depends(get_access),
     db: AsyncSession = Depends(get_async_db),
 ) -> dict:
+    """Schemas are global. Metadata write in any project registers a new key; only admins replace one."""
     # Clients collapse them as URL path segments, and as folder names they would leave the entity's artifacts.
     if key in (".", ".."):
         raise HTTPException(
             status_code=400, detail=f"Metadata key {key!r} is not allowed: '.' and '..' name other paths"
         )
     _validate_schema_document(schema)
+    if access.scope(Right.METADATA_WRITE) == frozenset():
+        raise HTTPException(status_code=403, detail="Registering a metadata schema needs metadata write in a project")
     # One statement, so concurrent first registrations of a key cannot collide on its unique index;
     # xmax is 0 only on a row this statement inserted, not on one it updated.
     stmt = insert(MetadataSchemaORM).values(key=key, schema=schema)
-    stmt = stmt.on_conflict_do_update(index_elements=[MetadataSchemaORM.key], set_={"schema": stmt.excluded["schema"]})
-    is_new = (await db.execute(stmt.returning(literal_column("xmax = 0")))).scalar_one()
+    if access.caller.is_admin:
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[MetadataSchemaORM.key], set_={"schema": stmt.excluded["schema"]}
+        )
+    else:
+        stmt = stmt.on_conflict_do_nothing(index_elements=[MetadataSchemaORM.key])
+    is_new = (await db.execute(stmt.returning(literal_column("xmax = 0")))).scalar_one_or_none()
+    if is_new is None:
+        raise HTTPException(status_code=403, detail=f"Metadata schema '{key}' exists; only admins may replace it")
     await db.commit()
     await broadcast_metadata_key_event(EventAction.CREATED if is_new else EventAction.UPDATED, key, schema)
     return {"key": key, "schema": schema}
@@ -106,7 +120,10 @@ async def get_metadata_schema_endpoint(key: str, db: AsyncSession = Depends(get_
 
 
 @router.delete("/metadata/keys/{key}", status_code=204, summary="Remove a metadata schema by key")
-async def delete_metadata_schema(key: str, db: AsyncSession = Depends(get_async_db)) -> Response:
+async def delete_metadata_schema(
+    key: str, access: Access = Depends(get_access), db: AsyncSession = Depends(get_async_db)
+) -> Response:
+    access.require_admin("delete a metadata schema")
     stmt = select(MetadataSchemaORM).where(MetadataSchemaORM.key == key)
     result = await db.execute(stmt)
     schema = result.scalar_one_or_none()
@@ -135,10 +152,12 @@ async def delete_metadata_schema(key: str, db: AsyncSession = Depends(get_async_
 async def describe_metadata_fields(
     key: str,
     sample_size: int = Query(1000, ge=10, le=5000, description="Maximum metadata entries to sample"),
+    access: Access = Depends(get_access),
     db: AsyncSession = Depends(get_async_db),
 ) -> MetadataFieldListResponse:
-    total_entries = await db.scalar(select(func.count()).where(MetadataEntryORM.key == key)) or 0
-    stmt = select(MetadataEntryORM.data).where(MetadataEntryORM.key == key).limit(sample_size)
+    entries = _readable_entries(key, access)
+    total_entries = await db.scalar(select(func.count()).where(entries)) or 0
+    stmt = select(MetadataEntryORM.data).where(entries).limit(sample_size)
     result = await db.execute(stmt)
     payloads = result.scalars().all()
     sampled_entries = len(payloads)
@@ -166,10 +185,11 @@ async def sample_metadata_field_values(
     path: str = Query(..., description="Dot-delimited path inside the metadata entry"),
     limit: int = Query(25, ge=1, le=100),
     sample_size: int = Query(1000, ge=10, le=5000, description="Maximum metadata entries to analyze"),
+    access: Access = Depends(get_access),
     db: AsyncSession = Depends(get_async_db),
 ) -> MetadataFieldValuesResponse:
     normalized_path = path.strip()
-    stmt = select(MetadataEntryORM.data).where(MetadataEntryORM.key == key).limit(sample_size)
+    stmt = select(MetadataEntryORM.data).where(_readable_entries(key, access)).limit(sample_size)
     result = await db.execute(stmt)
     payloads = result.scalars().all()
 
@@ -221,13 +241,24 @@ async def sample_metadata_field_values(
 async def attach_metadata(
     entity_id: UUID,
     entry: MetadataEntry,
+    access: Access = Depends(get_access),
     db: AsyncSession = Depends(get_async_db),
 ) -> DataEntity:
+    """A new ``permissions`` project moves the entity: the destination needs metadata write by the token
+    alone, as the Project header names the source. The entity keeps its owner unless an admin names one."""
+    destination = permissions_project(entry) if entry.key == PERMISSIONS_SCHEMA_KEY else None
     await validate_metadata_entries(db, [entry])
     await lock_entity(db, entity_id)
+    project = await require_entity_access(db, access, entity_id, Right.METADATA_WRITE)
+    if destination is not None and str(destination) != project:
+        access.require(Right.METADATA_WRITE, destination, narrowed=False)
     entity = await require_entity(db, entity_id)
     before = artifact_files(entity)
     existing_entry = next((m for m in entity.metadata_entries if m.key == entry.key), None)
+    admin_names_owner = access.caller.is_admin and "owner" in entry.data
+    if destination is not None and existing_entry is not None and not admin_names_owner:
+        # The owner is attribution, so moving an entity must not make the mover its owner.
+        entry.data["owner"] = existing_entry.data.get("owner")
     new_entry = metadata_entry_to_orm(entry)
     if existing_entry is not None:
         # An edit re-sends the artifacts it keeps (data-ui does): they keep their files.
@@ -252,8 +283,15 @@ async def attach_metadata(
     response_model=DataEntity,
     summary="Delete a metadata entry for an entity",
 )
-async def delete_metadata_entry(entity_id: UUID, key: str, db: AsyncSession = Depends(get_async_db)) -> DataEntity:
+async def delete_metadata_entry(
+    entity_id: UUID, key: str, access: Access = Depends(get_access), db: AsyncSession = Depends(get_async_db)
+) -> DataEntity:
+    if key == PERMISSIONS_SCHEMA_KEY:
+        raise HTTPException(
+            status_code=400, detail="The permissions entry cannot be deleted; attach one with another project to move"
+        )
     await lock_entity(db, entity_id)
+    await require_entity_access(db, access, entity_id, Right.METADATA_WRITE)
     entity = await require_entity(db, entity_id)
     metadata_entry = next((m for m in entity.metadata_entries if m.key == key), None)
     if metadata_entry is None:
@@ -271,6 +309,13 @@ async def delete_metadata_entry(entity_id: UUID, key: str, db: AsyncSession = De
 # ---------------------------------------------------------------------------
 # Internal helpers for metadata field statistics
 # ---------------------------------------------------------------------------
+
+
+def _readable_entries(key: str, access: Access):
+    scope = access.scope(Right.METADATA_READ)
+    if scope is None:
+        return MetadataEntryORM.key == key
+    return and_(MetadataEntryORM.key == key, in_scope(MetadataEntryORM.entity_id, scope))
 
 
 def _collect_schema_fields(schema: dict[str, Any]) -> Dict[str, Dict[str, Any]]:

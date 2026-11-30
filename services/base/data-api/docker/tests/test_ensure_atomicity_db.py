@@ -25,6 +25,7 @@ import os
 from uuid import uuid4
 
 import pytest
+import tokens
 from app.api.v1.endpoints import entities
 from app.models.domain import DataEntity
 from app.models.query import EnsureEntityRequest, QueryRequest
@@ -94,8 +95,8 @@ async def _interleave(isolation: str) -> tuple[bool, str | None, int]:
         for session in (s1, s2):
             await session.connection(execution_options={"isolation_level": isolation})
         # Both observe "no match" — under SERIALIZABLE this predicate-locks the read.
-        m1 = await find_one_matching(s1, query.where)
-        m2 = await find_one_matching(s2, query.where)
+        m1 = await find_one_matching(s1, query.where, None)
+        m2 = await find_one_matching(s2, query.where, None)
         assert m1 is None and m2 is None, "precondition: nothing matches yet"
 
         s1.add(entity_to_orm(_entity(name, project)))
@@ -111,7 +112,7 @@ async def _interleave(isolation: str) -> tuple[bool, str | None, int]:
             second_sqlstate = getattr(exc.orig, "sqlstate", None)
 
         async with session_factory() as s3:
-            rows, _, _ = await execute_entity_query(s3, QueryRequest(where=where, limit=10))
+            rows, _, _ = await execute_entity_query(s3, QueryRequest(where=where, limit=10), None)
         return second_committed, second_sqlstate, len(rows)
     finally:
         await s1.close()
@@ -158,7 +159,10 @@ async def test_concurrent_ensures_create_exactly_one(monkeypatch) -> None:
             await session.commit()
         results = await asyncio.gather(
             *(
-                entities.ensure_entity(EnsureEntityRequest(where=_where(name, project), entity=_entity(name, project)))
+                entities.ensure_entity(
+                    EnsureEntityRequest(where=_where(name, project), entity=_entity(name, project)),
+                    access=tokens.admin_access(),
+                )
                 for _ in range(24)
             )
         )

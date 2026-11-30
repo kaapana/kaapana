@@ -13,13 +13,18 @@ import pathlib
 import sys
 import types
 
+import httpx
+import pytest
+
 MODULE_PATH = pathlib.Path(__file__).resolve().parents[1] / "files" / "ensure_data_schema.py"
 
 
 class _FakeData:
-    def __init__(self, keys=()):
+    def __init__(self, keys=(), refuse=None, registered_meanwhile=()):
         self.keys = list(keys)
         self.registered = []
+        self.refuse = refuse
+        self.registered_meanwhile = list(registered_meanwhile)
 
     async def __aenter__(self):
         return self
@@ -31,6 +36,12 @@ class _FakeData:
         return self.keys
 
     async def register_metadata_schema(self, key, schema):
+        if self.refuse:
+            self.keys += self.registered_meanwhile
+            request = httpx.Request("POST", f"http://data-api/v1/metadata/keys/{key}")
+            raise httpx.HTTPStatusError(
+                "refused", request=request, response=httpx.Response(self.refuse, request=request)
+            )
         self.registered.append((key, schema))
 
 
@@ -81,3 +92,19 @@ def test_amain_keeps_a_registered_schema(monkeypatch):
     _run(mod, monkeypatch, fake_data)
 
     assert fake_data.registered == []
+
+
+def test_amain_takes_a_refusal_for_a_key_registered_concurrently(monkeypatch):
+    # The other run's register won; a non-admin's second register would be a replace, which is refused.
+    mod = _load()
+    fake_data = _FakeData(refuse=403, registered_meanwhile=[mod.FINETUNE_NOTE_KEY])
+    _run(mod, monkeypatch, fake_data)
+
+    assert fake_data.registered == []
+
+
+@pytest.mark.parametrize("status, meanwhile", [(403, []), (500, ["finetune-note"])], ids=["key-missing", "not-403"])
+def test_amain_raises_other_refusals(monkeypatch, status, meanwhile):
+    mod = _load()
+    with pytest.raises(httpx.HTTPStatusError):
+        _run(mod, monkeypatch, _FakeData(refuse=status, registered_meanwhile=meanwhile))

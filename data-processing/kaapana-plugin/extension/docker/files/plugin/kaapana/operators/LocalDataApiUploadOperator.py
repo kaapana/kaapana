@@ -247,31 +247,20 @@ class LocalDataApiUploadOperator(KaapanaPythonBaseOperator):
                     # ClinicalTrialProtocolID carries the project SHORT_ID (e.g. "admin"), not the project UUID
                     project_short_id = metadata.get(DicomTags.clinical_trial_protocol_id_tag)
                     project = projects.get(project_short_id)
+                    if project is None:
+                        print(f"Warning: Project with short_id '{project_short_id}' not found; using the admin project")
+                        project = projects["admin"]
                     series_identifier = f"dicom-series:{series_uid}"
-                    entity_metadata = [{"key": "dicom-series", "data": metadata, "artifacts": []}]
-                    if project:
-                        entity_metadata.append(
-                            {
-                                "key": "permissions",
-                                "data": {"project": project.get("id"), "owner": None},
-                                "artifacts": [],
-                            }
-                        )
-                        scope = {
-                            "type": "filter",
-                            "field": "metadata.permissions.project",
-                            "op": "eq",
-                            "value": project.get("id"),
-                        }
-                    else:
-                        print(f"Warning: Project with short_id '{project_short_id}' not found")
-                        # Without a project only this task's own earlier entity counts as a duplicate.
-                        scope = {
-                            "type": "filter",
-                            "field": "alternative_identifiers",
-                            "op": "contains",
-                            "value": run_identifier,
-                        }
+                    entity_metadata = [
+                        {"key": "dicom-series", "data": metadata, "artifacts": []},
+                        {"key": "permissions", "data": {"project": project.get("id"), "owner": None}, "artifacts": []},
+                    ]
+                    scope = {
+                        "type": "filter",
+                        "field": "metadata.permissions.project",
+                        "op": "eq",
+                        "value": project.get("id"),
+                    }
 
                     result = await data_api.ensure_entity(
                         where={
@@ -319,30 +308,29 @@ class LocalDataApiUploadOperator(KaapanaPythonBaseOperator):
                         print(f"Successfully uploaded thumbnail for series {series_uid}")
 
                     # Add the series to datasets
-                    if project:
-                        dataset_name = metadata.get(DATASET_NAME_TAG)
-                        if dataset_name:
-                            dataset_id = await _ensure_dataset_entity(
-                                data_api,
-                                dataset_name,
-                                project.get("id"),
-                                dataset_cache,
-                            )
-                            try:
-                                await data_api.create_link(dataset_id, entity_id)
-                                print(
-                                    f"Added series {series_uid} to dataset '{dataset_name}' "
-                                    f"({dataset_id}) in project {project.get('id')}"
-                                )
-                            except httpx.HTTPStatusError as e:
-                                if e.response.status_code != 409:
-                                    raise
-                                # Linked by an earlier attempt of this task.
-                                print(f"Series {series_uid} already linked to dataset '{dataset_name}'")
-                        else:
+                    dataset_name = metadata.get(DATASET_NAME_TAG)
+                    if dataset_name:
+                        dataset_id = await _ensure_dataset_entity(
+                            data_api,
+                            dataset_name,
+                            project.get("id"),
+                            dataset_cache,
+                        )
+                        try:
+                            await data_api.create_link(dataset_id, entity_id)
                             print(
-                                f"No dataset tag ({DATASET_NAME_TAG}) on series {series_uid}; skipping dataset assignment"
+                                f"Added series {series_uid} to dataset '{dataset_name}' "
+                                f"({dataset_id}) in project {project.get('id')}"
                             )
+                        except httpx.HTTPStatusError as e:
+                            if e.response.status_code != 409:
+                                raise
+                            # Linked by an earlier attempt of this task.
+                            print(f"Series {series_uid} already linked to dataset '{dataset_name}'")
+                    else:
+                        print(
+                            f"No dataset tag ({DATASET_NAME_TAG}) on series {series_uid}; skipping dataset assignment"
+                        )
 
                     # Add validation results
                     # Append validation metadata and upload HTML report artifacts.

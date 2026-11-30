@@ -12,6 +12,7 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
+import tokens
 from app.api.v1.endpoints import artifacts, helpers, metadata
 from app.db.models import DataEntityORM, MetadataEntryORM, MetadataSchemaORM
 from app.models.domain import MetadataEntry
@@ -22,6 +23,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 DB_URL = os.environ.get("DATA_API_TEST_DATABASE_URL")
+ADMIN = tokens.admin_access()
 
 pytestmark = pytest.mark.skipif(
     not DB_URL,
@@ -83,7 +85,7 @@ async def test_attach_replaces_the_entry_for_its_key(seeded) -> None:
     factory, entity_id, key = seeded
     for value in (1, 2):
         async with factory() as db:
-            await metadata.attach_metadata(entity_id, MetadataEntry(key=key, data={"v": value}), db=db)
+            await metadata.attach_metadata(entity_id, MetadataEntry(key=key, data={"v": value}), access=ADMIN, db=db)
     assert await _stored(factory, entity_id, key) == [{"v": 2}]
 
 
@@ -93,7 +95,7 @@ async def test_attach_losing_a_race_for_its_key_answers_409(seeded, monkeypatch)
     _commit_rival_entry_after_load(monkeypatch, metadata, factory, key)
     async with factory() as db:
         with pytest.raises(HTTPException) as exc:
-            await metadata.attach_metadata(entity_id, MetadataEntry(key=key, data={}), db=db)
+            await metadata.attach_metadata(entity_id, MetadataEntry(key=key, data={}), access=ADMIN, db=db)
     assert exc.value.status_code == 409
     assert await _stored(factory, entity_id, key) == [{"rival": True}]
 
@@ -105,7 +107,7 @@ async def test_artifact_upload_losing_a_race_for_its_key_answers_409(seeded, mon
     upload = UploadFile(io.BytesIO(b"x"), filename="a1")
     async with factory() as db:
         with pytest.raises(HTTPException) as exc:
-            await artifacts.upload_artifact(entity_id, key, "a1", file=upload, db=db)
+            await artifacts.upload_artifact(entity_id, key, "a1", file=upload, access=ADMIN, db=db)
     assert exc.value.status_code == 409
     assert await _stored(factory, entity_id, key) == [{"rival": True}]
 
@@ -114,7 +116,7 @@ async def _upload(factory, entity_id, key, artifact_id: str) -> dict:
     """Uploads ``<artifact_id> bytes``; returns the entry as an answer lists it."""
     upload = UploadFile(io.BytesIO(f"{artifact_id} bytes".encode()), filename=f"{artifact_id}.html")
     async with factory() as db:
-        entity = await artifacts.upload_artifact(entity_id, key, artifact_id, file=upload, db=db)
+        entity = await artifacts.upload_artifact(entity_id, key, artifact_id, file=upload, access=ADMIN, db=db)
     return next(entry for entry in entity.model_dump(mode="json")["metadata"] if entry["key"] == key)
 
 
@@ -123,7 +125,7 @@ async def _downloads(factory, entity_id, key, artifact_ids) -> dict[str, bytes |
     for artifact_id in artifact_ids:
         async with factory() as db:
             try:
-                response = await artifacts.download_artifact(entity_id, key, artifact_id, db=db)
+                response = await artifacts.download_artifact(entity_id, key, artifact_id, access=ADMIN, db=db)
             except HTTPException as exc:
                 answers[artifact_id] = exc.status_code
                 continue
@@ -148,7 +150,7 @@ async def test_replacing_an_entry_deletes_only_the_files_it_no_longer_lists(seed
     # A dropped artifact is no longer listed, so its download is 404 whether or not a file is left.
     entry = MetadataEntry(key=key, data={"edited": True}, artifacts=[a for a in listed if a["id"] in kept])
     async with factory() as db:
-        await metadata.attach_metadata(entity_id, entry, db=db)
+        await metadata.attach_metadata(entity_id, entry, access=ADMIN, db=db)
 
     assert await _downloads(factory, entity_id, key, ["a1", "a2"]) == downloads
     on_disk = list((helpers.get_artifact_store().base_dir / str(entity_id) / key).glob("*"))
@@ -163,7 +165,7 @@ async def test_a_data_ui_edit_keeps_the_entry_files(seeded) -> None:
     # data-ui (MetadataEntriesAccordion.vue) re-sends the stored artifacts with edited data.
     edit = {"key": key, "data": {**original["data"], "note": "edited"}, "artifacts": original["artifacts"]}
     async with factory() as db:
-        await metadata.attach_metadata(entity_id, MetadataEntry.model_validate(edit), db=db)
+        await metadata.attach_metadata(entity_id, MetadataEntry.model_validate(edit), access=ADMIN, db=db)
 
     answers = await _downloads(factory, entity_id, key, ["thumbnail", "report-validation"])
     assert answers == {"thumbnail": b"thumbnail bytes", "report-validation": b"report-validation bytes"}
@@ -176,6 +178,8 @@ async def test_dropping_an_id_that_shares_a_kept_id_s_file_keeps_the_file(seeded
     uploaded = (await _upload(factory, entity_id, key, "a_b"))["artifacts"]
     for listed in ([{"id": "a/b"}, *uploaded], uploaded):
         async with factory() as db:
-            await metadata.attach_metadata(entity_id, MetadataEntry(key=key, data={}, artifacts=listed), db=db)
+            await metadata.attach_metadata(
+                entity_id, MetadataEntry(key=key, data={}, artifacts=listed), access=ADMIN, db=db
+            )
 
     assert await _downloads(factory, entity_id, key, ["a_b"]) == {"a_b": b"a_b bytes"}

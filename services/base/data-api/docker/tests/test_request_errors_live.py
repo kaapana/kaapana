@@ -17,6 +17,7 @@ from uuid import uuid4
 import httpx
 import pytest
 import pytest_asyncio
+import tokens
 
 LIVE_URL = os.environ.get("DATA_API_LIVE_URL")
 
@@ -52,7 +53,12 @@ async def ctx():
         elif "/metadata/keys/" in path:
             registered.append(response.json()["key"])
 
-    async with httpx.AsyncClient(base_url=LIVE_URL, timeout=60.0, event_hooks={"response": [track]}) as client:
+    async with httpx.AsyncClient(
+        base_url=LIVE_URL,
+        headers=tokens.admin_headers(tokens.TEST_PROJECT),
+        timeout=60.0,
+        event_hooks={"response": [track]},
+    ) as client:
         key = f"t-{uuid4().hex[:8]}"
         (await client.post(f"/metadata/keys/{key}", json={"type": "object"})).raise_for_status()
         entity, peer = str(uuid4()), str(uuid4())
@@ -60,7 +66,9 @@ async def ctx():
             (await client.post("/entities", json={"id": entity_id})).raise_for_status()
         yield client, key, entity, peer
     # A connection of its own: the server closes the test's after a 500.
-    async with httpx.AsyncClient(base_url=LIVE_URL, timeout=60.0) as cleaner:
+    async with httpx.AsyncClient(
+        base_url=LIVE_URL, headers=tokens.admin_headers(tokens.TEST_PROJECT), timeout=60.0
+    ) as cleaner:
         for entity_id in created:
             await cleaner.delete(f"/entities/{entity_id}")
         for registered_key in registered:
@@ -183,7 +191,9 @@ async def test_comparison_with_a_huge_integer_runs(ctx, path: str) -> None:
 async def test_concurrent_first_registrations_of_a_key_all_succeed() -> None:
     key = f"t-{uuid4().hex[:8]}"
     schemas = [{"type": "object", "title": f"v{i}"} for i in range(12)]
-    async with httpx.AsyncClient(base_url=LIVE_URL, timeout=60.0) as client:
+    async with httpx.AsyncClient(
+        base_url=LIVE_URL, headers=tokens.admin_headers(tokens.TEST_PROJECT), timeout=60.0
+    ) as client:
         responses = await asyncio.gather(*(client.post(f"/metadata/keys/{key}", json=schema) for schema in schemas))
         stored = (await client.get(f"/metadata/keys/{key}")).json()["schema"]
         (await client.delete(f"/metadata/keys/{key}")).raise_for_status()
@@ -344,7 +354,9 @@ async def test_upload_refuses_an_artifact_id_that_names_no_file_of_its_own(ctx, 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("key", ["%2E%2E", "%2E"], ids=["dotdot", "dot"])
 async def test_dot_keys_cannot_be_registered(key: str) -> None:
-    async with httpx.AsyncClient(base_url=LIVE_URL, timeout=60.0) as client:
+    async with httpx.AsyncClient(
+        base_url=LIVE_URL, headers=tokens.admin_headers(tokens.TEST_PROJECT), timeout=60.0
+    ) as client:
         resp = await client.post(f"/metadata/keys/{key}", json={"type": "object"})
     assert resp.status_code == 400
     assert "is not allowed" in resp.json()["detail"]

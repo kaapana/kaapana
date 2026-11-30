@@ -6,6 +6,7 @@ import json
 from uuid import uuid4
 
 import pytest
+import tokens
 from app.db.models import DataEntityORM, MetadataEntryORM
 from app.db.session import get_async_db
 from app.main import app
@@ -48,7 +49,7 @@ def client_with_db():
 
     def _client(error: BaseException) -> TestClient:
         app.dependency_overrides[get_async_db] = lambda: _FailingSession(error)
-        return TestClient(app, raise_server_exceptions=False)
+        return TestClient(app, raise_server_exceptions=False, headers=tokens.admin_headers())
 
     yield _client
     app.dependency_overrides.clear()

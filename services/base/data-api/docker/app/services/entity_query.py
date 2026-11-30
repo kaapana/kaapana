@@ -7,6 +7,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
+from app.auth import in_scope, restrict
 from app.config import get_settings
 from app.db.models import DataEntityORM, EntityLinkORM, MetadataEntryORM, MetadataSchemaORM
 from app.models.domain import DataEntity
@@ -63,8 +64,9 @@ class SortResultTooLarge(Exception):
 async def execute_entity_query(
     session: AsyncSession,
     request: QueryRequest,
+    scope: frozenset[UUID] | None,
 ) -> tuple[list[DataEntity], int, UUID | None]:
-    predicate = _build_query_predicate(request.where)
+    predicate = _scoped_predicate(request.where, scope)
     total_count = await _count_entities(session, predicate)
 
     limit = request.limit or 100
@@ -73,11 +75,11 @@ async def execute_entity_query(
         stmt = stmt.where(predicate)
 
     if request.sort is not None:
-        stmt = await _apply_sorted_page(session, stmt, request, total_count, limit)
+        stmt = await _apply_sorted_page(session, stmt, request, total_count, limit, scope)
     else:
         stmt = stmt.order_by(*entity_repository._creation_order()).limit(limit + 1)
         if request.cursor:
-            created_at, cursor_id = await entity_repository._cursor_tuple(session, request.cursor)
+            created_at, cursor_id = await entity_repository._cursor_tuple(session, request.cursor, scope)
             stmt = stmt.where(tuple_(DataEntityORM.created_at, DataEntityORM.id) > tuple_(created_at, cursor_id))
 
     result = await session.execute(stmt)
@@ -88,7 +90,9 @@ async def execute_entity_query(
     return entity_repository.entities_from_orms(page), total_count, next_cursor
 
 
-async def find_one_matching(session: AsyncSession, where: QueryNode | None) -> DataEntity | None:
+async def find_one_matching(
+    session: AsyncSession, where: QueryNode | None, scope: frozenset[UUID] | None
+) -> DataEntity | None:
     """Return the oldest entity matching ``where`` (by ``created_at``, then ``id``), or ``None``.
 
     Reads every match to pick the oldest, with no count or pagination: cheap for the
@@ -97,7 +101,7 @@ async def find_one_matching(session: AsyncSession, where: QueryNode | None) -> D
     ``QueryTranslationError`` / ``ValueError`` for unsupported filters, exactly
     like the paged query path.
     """
-    predicate = _build_query_predicate(where)
+    predicate = _scoped_predicate(where, scope)
     stmt = entity_repository._entity_select()
     if predicate is None:
         stmt = stmt.order_by(*entity_repository._creation_order())
@@ -121,8 +125,9 @@ async def find_one_matching(session: AsyncSession, where: QueryNode | None) -> D
 async def prepare_query_index_statement(
     session: AsyncSession,
     request: QueryIndexRequest,
+    scope: frozenset[UUID] | None,
 ) -> tuple[int, Any]:
-    predicate = _build_query_predicate(request.where)
+    predicate = _scoped_predicate(request.where, scope)
     total_count = await _count_entities(session, predicate)
 
     stmt = (
@@ -132,7 +137,7 @@ async def prepare_query_index_statement(
         stmt = stmt.where(predicate)
 
     if request.cursor:
-        created_at, cursor_id = await entity_repository._cursor_tuple(session, request.cursor)
+        created_at, cursor_id = await entity_repository._cursor_tuple(session, request.cursor, scope)
         stmt = stmt.where(tuple_(DataEntityORM.created_at, DataEntityORM.id) > tuple_(created_at, cursor_id))
 
     return total_count, stmt
@@ -151,6 +156,7 @@ async def _apply_sorted_page(
     request: QueryRequest,
     total_count: int,
     limit: int,
+    scope: frozenset[UUID] | None,
 ) -> Select:
     sort = request.sort
     field = (sort.field or "").strip()
@@ -169,7 +175,7 @@ async def _apply_sorted_page(
     ordered = sort_expr.desc() if sort.direction == "desc" else sort_expr.asc()
     stmt = stmt.order_by(ordered.nulls_last(), DataEntityORM.id.asc()).limit(limit + 1)
     if request.cursor:
-        cursor_value = await _resolve_sort_value(session, sort_expr, request.cursor)
+        cursor_value = await _resolve_sort_value(session, sort_expr, request.cursor, scope)
         stmt = stmt.where(_keyset_after(sort_expr, sort.direction, cursor_value, request.cursor))
     return stmt
 
@@ -256,8 +262,8 @@ def _keyset_after(sort_expr, direction: str, cursor_value: Any, cursor_id: UUID)
     )
 
 
-async def _resolve_sort_value(session: AsyncSession, sort_expr, cursor_id: UUID) -> Any:
-    result = await session.execute(select(sort_expr).where(DataEntityORM.id == cursor_id))
+async def _resolve_sort_value(session: AsyncSession, sort_expr, cursor_id: UUID, scope: frozenset[UUID] | None) -> Any:
+    result = await session.execute(restrict(select(sort_expr).where(DataEntityORM.id == cursor_id), scope))
     row = result.one_or_none()
     if row is None:
         raise ValueError("Cursor ID not found")
@@ -273,16 +279,24 @@ async def _count_entities(session: AsyncSession, predicate: ColumnElement[bool] 
     return int(scalar or 0)
 
 
-def _build_query_predicate(node: QueryNode | None) -> ColumnElement[bool] | None:
+def _scoped_predicate(where: QueryNode | None, scope: frozenset[UUID] | None) -> ColumnElement[bool] | None:
+    predicate = _build_query_predicate(where, scope)
+    if scope is None:
+        return predicate
+    scoped = in_scope(DataEntityORM.id, scope)
+    return scoped if predicate is None else and_(predicate, scoped)
+
+
+def _build_query_predicate(node: QueryNode | None, scope: frozenset[UUID] | None) -> ColumnElement[bool] | None:
     if node is None:
         return None
     if isinstance(node, FilterNode):
-        return _build_filter_predicate(node)
-    return _build_group_predicate(node)
+        return _build_filter_predicate(node, scope)
+    return _build_group_predicate(node, scope)
 
 
-def _build_group_predicate(node: GroupNode) -> ColumnElement[bool] | None:
-    clauses = [clause for child in node.children if (clause := _build_query_predicate(child)) is not None]
+def _build_group_predicate(node: GroupNode, scope: frozenset[UUID] | None) -> ColumnElement[bool] | None:
+    clauses = [clause for child in node.children if (clause := _build_query_predicate(child, scope)) is not None]
     if not clauses:
         return None
     if node.op == "and":
@@ -301,9 +315,9 @@ _LINK_OPS = {
 }
 
 
-def _build_filter_predicate(node: FilterNode) -> ColumnElement[bool]:
+def _build_filter_predicate(node: FilterNode, scope: frozenset[UUID] | None) -> ColumnElement[bool]:
     if node.op in _LINK_OPS:
-        return _build_link_predicate(node.op, node.value)
+        return _build_link_predicate(node.op, node.value, scope)
     field = (node.field or "").strip()
     # str() would turn a list, number or boolean into a pattern nobody typed.
     if node.op is QueryOp.MATCHES and not isinstance(node.value, str):
@@ -318,7 +332,7 @@ def _build_filter_predicate(node: FilterNode) -> ColumnElement[bool]:
     raise QueryTranslationError(f"Unsupported query field '{field}'")
 
 
-def _build_link_predicate(op: QueryOp, value: Any) -> ColumnElement[bool]:
+def _build_link_predicate(op: QueryOp, value: Any, scope: frozenset[UUID] | None) -> ColumnElement[bool]:
     if op is QueryOp.NO_INCOMING_LINK:
         link_type = _coerce_link_type(value)
         stmt = select(1).where(
@@ -343,23 +357,25 @@ def _build_link_predicate(op: QueryOp, value: Any) -> ColumnElement[bool]:
         )
         return exists(stmt)
     if op is QueryOp.DESCENDANT_OF:
-        cte = _build_traversal_cte(entity_id, link_type, forward=True)
+        cte = _build_traversal_cte(entity_id, link_type, scope, forward=True)
         return DataEntityORM.id.in_(select(cte.c.id))
     if op is QueryOp.ANCESTOR_OF:
-        cte = _build_traversal_cte(entity_id, link_type, forward=False)
+        cte = _build_traversal_cte(entity_id, link_type, scope, forward=False)
         return DataEntityORM.id.in_(select(cte.c.id))
     raise QueryTranslationError(f"Unsupported link operator '{op}'")
 
 
-def _build_traversal_cte(anchor_id: UUID, link_type: str, *, forward: bool):
+def _build_traversal_cte(anchor_id: UUID, link_type: str, scope: frozenset[UUID] | None, *, forward: bool):
     """Recursive CTE of every node reachable from anchor via typed edges.
 
     forward=True walks outgoing edges (descendants); False walks incoming
     edges (ancestors). Bounded by _MAX_GRAPH_TRAVERSAL_DEPTH to fail loud
-    on cycles in non-`contains` link types.
+    on cycles in non-`contains` link types. Every step lands on an entity in
+    ``scope``: a path through an unreadable one would reveal its links.
     """
     out_col = EntityLinkORM.target_id if forward else EntityLinkORM.source_id
     join_col = EntityLinkORM.source_id if forward else EntityLinkORM.target_id
+    readable = [] if scope is None else [in_scope(out_col, scope)]
 
     anchor = (
         select(
@@ -369,6 +385,7 @@ def _build_traversal_cte(anchor_id: UUID, link_type: str, *, forward: bool):
         .where(
             join_col == anchor_id,
             EntityLinkORM.link_type == link_type,
+            *readable,
         )
         # Anonymous: two traversal filters in one query would collide on a fixed name.
         .cte(recursive=True)
@@ -382,6 +399,7 @@ def _build_traversal_cte(anchor_id: UUID, link_type: str, *, forward: bool):
         .where(
             EntityLinkORM.link_type == link_type,
             anchor.c.depth < _MAX_GRAPH_TRAVERSAL_DEPTH,
+            *readable,
         )
     )
     # UNION (deduplicated) so diamond DAGs don't yield the same node multiple

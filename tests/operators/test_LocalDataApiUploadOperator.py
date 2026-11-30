@@ -20,6 +20,7 @@ SERIES_TAG = "0020000E SeriesInstanceUID_keyword"
 STUDY_TAG = "0020000D StudyInstanceUID_keyword"
 PROJECT_TAG = "00120020 ClinicalTrialProtocolID_keyword"
 PROJECT = {"id": "4f1c2a9e-0000-4000-8000-000000000001", "short_id": "4f1c2a9e"}
+ADMIN_PROJECT = {"id": "ad000000-0000-4000-8000-000000000001", "short_id": "admin"}
 RUN_IDENTIFIER = "workflow-task:service-process-incoming-dcm/run-1/upload-series-to-data-api"
 SERIES_FILTER = {"type": "filter", "field": "alternative_identifiers", "op": "contains", "value": "dicom-series:1.2.3"}
 
@@ -104,7 +105,7 @@ def run(tmp_path, monkeypatch):
     monkeypatch.setattr(module, "BATCH_NAME", "batch")
     monkeypatch.setattr(module, "ServicesSettings", lambda: types.SimpleNamespace(aii_url="http://aii"), raising=False)
     aii = MagicMock()
-    aii.get.return_value.json.return_value = [PROJECT]
+    aii.get.return_value.json.return_value = [PROJECT, ADMIN_PROJECT]
     monkeypatch.setattr(module, "requests", aii)
 
     def add_series(series_uid, study_uid="1.2"):
@@ -195,16 +196,25 @@ def test_both_clients_ask_kaapanapy_for_a_token_per_request_and_span_all_project
     assert all(kwargs == {"access_token": token} for _, kwargs in run.constructed)
 
 
-def test_series_of_an_unknown_project_is_deduplicated_only_against_its_own_run(run):
-    run.aii.get.return_value.json.return_value = []
+def test_series_of_an_unknown_project_is_filed_under_the_admin_project(run):
+    run.aii.get.return_value.json.return_value = [ADMIN_PROJECT]
     client = FakeDataClient()
     run(client)
 
     [(_, where, entity)] = client.series_ensures()
-    run_filter = {"type": "filter", "field": "alternative_identifiers", "op": "contains", "value": RUN_IDENTIFIER}
-    assert where == {"type": "group", "op": "and", "children": [SERIES_FILTER, run_filter]}
-    assert [entry["key"] for entry in entity["metadata"]] == ["dicom-series"]
-    assert not client.named("link")
+    project_filter = {
+        "type": "filter",
+        "field": "metadata.permissions.project",
+        "op": "eq",
+        "value": ADMIN_PROJECT["id"],
+    }
+    assert where == {"type": "group", "op": "and", "children": [SERIES_FILTER, project_filter]}
+    assert {"key": "permissions", "data": {"project": ADMIN_PROJECT["id"], "owner": None}, "artifacts": []} in entity[
+        "metadata"
+    ]
+    dataset_ensures = [call for call in client.named("ensure") if call not in client.series_ensures()]
+    assert {call[2]["metadata"][1]["data"]["project"] for call in dataset_ensures} == {ADMIN_PROJECT["id"]}
+    assert ("link", "dataset-lung", "series-entity") in client.calls
 
 
 def test_series_already_in_the_project_is_skipped(run):

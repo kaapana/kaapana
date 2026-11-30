@@ -1,4 +1,5 @@
-"""The event relay without a database: payload packing, outages, reconnects, shutdown and what it accepts."""
+"""The event bus without a database: who gets which event, and the relay's payload packing, outages, reconnects,
+shutdown and what it accepts."""
 
 import asyncio
 import json
@@ -6,14 +7,18 @@ import logging
 import time
 from collections import deque
 from types import SimpleNamespace
+from uuid import UUID
 
 import asyncpg
 import pytest
+from app.models.events import EventAction, EventMessage, EventResource
 from app.services import event_bus
 from app.services.event_bus import EventBus
 
 # Postgres refuses a NOTIFY payload of 8000 bytes or more.
 LIMIT = 7999
+P1 = "00000000-0000-4000-8000-000000000001"
+P2 = "00000000-0000-4000-8000-000000000002"
 
 
 def _relaying_bus() -> EventBus:
@@ -163,10 +168,64 @@ async def _stop(relay: asyncio.Task) -> None:
     assert relay.cancelled(), "the relay did not stop when cancelled"
 
 
-async def _client(bus: EventBus) -> _Socket:
+async def _client(bus: EventBus, reads: list[str] | None = None) -> _Socket:
+    """A subscriber reading these projects; None: an unscoped admin."""
     socket = _Socket()
-    await bus.connect(socket)
+    await bus.connect(socket, None if reads is None else frozenset(UUID(p) for p in reads))
     return socket
+
+
+def _entity_event(entity_id: str, *projects: str | None) -> EventMessage:
+    return EventMessage.build(EventResource.DATA_ENTITY, EventAction.UPDATED, projects, id=entity_id)
+
+
+async def _settle(bus: EventBus, sockets) -> None:
+    """Waits until each socket got every event broadcast before that it gets: a schema event reaches all."""
+    await bus.broadcast(EventMessage.build(EventResource.METADATA_KEY, EventAction.DELETED, key="settled"))
+    await _until(lambda: all(s.events and s.events[-1]["data"] == {"key": "settled"} for s in sockets))
+
+
+@pytest.mark.asyncio
+async def test_a_subscriber_gets_the_events_of_the_projects_it_reads_and_every_schema_event() -> None:
+    bus = EventBus()
+    sockets = {
+        "admin": await _client(bus),
+        "p1": await _client(bus, [P1]),
+        "p2": await _client(bus, [P2]),
+        "nothing": await _client(bus, []),
+    }
+    events = [
+        _entity_event("e1", P1),
+        EventMessage.build(EventResource.LINK, EventAction.CREATED, [P1, P2], id="l1"),
+        _entity_event("legacy", None),
+        EventMessage.build(EventResource.METADATA_KEY, EventAction.CREATED, key="k"),
+    ]
+    for event in events:
+        await bus.broadcast(event)
+    await _settle(bus, sockets.values())
+
+    received = {name: [e["data"].get("id", e["data"].get("key")) for e in s.events[:-1]] for name, s in sockets.items()}
+    assert received == {
+        "admin": ["e1", "l1", "legacy", "k"],
+        "p1": ["e1", "l1", "k"],
+        "p2": ["l1", "k"],
+        "nothing": ["k"],
+    }
+    assert [e for s in sockets.values() for e in s.events if "projects" in e] == []
+
+
+@pytest.mark.asyncio
+async def test_the_projects_survive_the_relay_so_every_process_filters() -> None:
+    sender, receiver = _relaying_bus(), EventBus()
+    p1, p2 = await _client(receiver, [P1]), await _client(receiver, [P2])
+    await sender.broadcast(_entity_event("e1", P1))
+
+    for payload in _payloads(sender):
+        receiver._receive(_Driver(pid=1), 2, "data_api_events", payload)
+    await _settle(receiver, [p1, p2])
+
+    assert p1.events[:-1] == [{"resource": "data_entity", "action": "updated", "data": {"id": "e1"}}]
+    assert p2.events[:-1] == []
 
 
 @pytest.mark.asyncio
@@ -342,7 +401,7 @@ async def test_a_slow_client_is_dropped_with_one_warning(caplog) -> None:
     bus = EventBus()
     stalled, other = _Stalled(), _Socket()
     for socket in (stalled, other):
-        await bus.connect(socket)
+        await bus.connect(socket, None)
     await asyncio.sleep(0)
 
     with caplog.at_level(logging.WARNING):
@@ -463,6 +522,7 @@ async def test_only_notifications_data_api_sends_reach_clients(caplog) -> None:
     garbage = ["not json", '"abc"', "5", "null", "[null]", '[1, "x"]', "[" * 3999 + "]" * 3999, '{"a": 1}']
     garbage += [json.dumps([{"resource": "<img>", "action": "created", "data": {"id": "1"}}]), '[{"evil": true}]']
     garbage += ['{"resync": true}']
+    garbage += [json.dumps([{**_event(0, ""), "projects": projects}]) for projects in (None, P1, [1], [None])]
 
     with caplog.at_level(logging.WARNING):
         for payload in garbage:

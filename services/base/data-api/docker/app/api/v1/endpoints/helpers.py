@@ -200,9 +200,11 @@ async def validate_metadata_entries(db: AsyncSession, entries: list[MetadataEntr
             check_artifact_name(artifact.id)
 
 
-def _broadcast_event(resource: EventResource, action: EventAction, **data: Any) -> None:
+def _broadcast_event(
+    resource: EventResource, action: EventAction, projects: tuple[str | UUID | None, ...] = (), **data: Any
+) -> None:
     bus = get_event_bus()
-    event = EventMessage.build(resource=resource, action=action, **data)
+    event = EventMessage.build(resource, action, projects, **data)
 
     async def _send() -> None:
         try:
@@ -213,9 +215,10 @@ def _broadcast_event(resource: EventResource, action: EventAction, **data: Any) 
     asyncio.create_task(_send())
 
 
-async def broadcast_entity_event(action: EventAction, entity: DataEntity | UUID) -> None:
+async def broadcast_entity_event(action: EventAction, entity: DataEntity | UUID, *projects: str | UUID | None) -> None:
+    """``projects``: the entity's, as it was before a delete; a move adds the one it left."""
     entity_id = entity.id if isinstance(entity, DataEntity) else entity
-    _broadcast_event(EventResource.DATA_ENTITY, action, id=str(entity_id))
+    _broadcast_event(EventResource.DATA_ENTITY, action, projects, id=str(entity_id))
 
 
 async def broadcast_metadata_key_event(action: EventAction, key: str, schema: dict | None = None) -> None:
@@ -225,10 +228,12 @@ async def broadcast_metadata_key_event(action: EventAction, key: str, schema: di
     _broadcast_event(EventResource.METADATA_KEY, action, **payload)
 
 
-async def broadcast_link_event(action: EventAction, link: EntityLink) -> None:
+async def broadcast_link_event(action: EventAction, link: EntityLink, *projects: str | UUID | None) -> None:
+    """``projects``: those of both ends, as readers of either see the link."""
     _broadcast_event(
         EventResource.LINK,
         action,
+        projects,
         id=str(link.id),
         source_id=str(link.source_id),
         target_id=str(link.target_id),

@@ -3,15 +3,19 @@
 Each test gets fresh projects: p1 to p3 hold an entity each (e1 to e3, owned by ``creator``), p4 none;
 ``legacy`` has no ``permissions`` entry. Callers: ``admin`` (realm admin); ``member`` reads p1 to p3 and
 writes p1 and p3; ``reader`` reads p1; ``writer`` writes p1 only; ``p2reader`` reads p2; ``outsider`` reads
-p1 and p3 but not p2; ``stranger`` holds nothing.
+p1 and p3 but not p2; ``stranger`` holds nothing. Event subscribers: ``admin`` (unscoped) and a reader of each
+of p1 to p4, named after it.
 
 Skipped unless ``DATA_API_TEST_DATABASE_URL`` points at a throwaway Postgres with the migrations applied.
 """
 
 from __future__ import annotations
 
+import asyncio
 import io
+import json
 import os
+import time
 from dataclasses import dataclass
 from uuid import UUID, uuid4
 
@@ -20,10 +24,13 @@ import pytest
 import pytest_asyncio
 import tokens
 from app.api.v1.endpoints import entities, queries
+from app.api.v1.endpoints.helpers import broadcast_metadata_key_event
 from app.db.session import get_async_db
 from app.main import app
-from app.services import artifact_store
+from app.models.events import EventAction
+from app.services import artifact_store, event_bus
 from app.services.artifact_store import ArtifactStore
+from app.services.event_bus import EventBus
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -543,3 +550,123 @@ async def test_only_admins_replace_or_delete_a_schema(world) -> None:
 @pytest.mark.parametrize("who, project, status", [("admin", None, 200), ("admin", "p1", 200), ("member", None, 403)])
 async def test_pruning_artifacts_is_for_admins(world, who, project, status) -> None:
     assert (await world.call(who, "POST", "/artifacts/prune", project)).status_code == status
+
+
+# ---- events -------------------------------------------------------------------------------------
+
+
+class _Subscriber:
+    """A WebSocket client of the event bus."""
+
+    def __init__(self) -> None:
+        self.events: list[dict] = []
+
+    async def accept(self) -> None:
+        pass
+
+    async def send_text(self, text: str) -> None:
+        payload = json.loads(text)
+        self.events.extend(payload["batch"] if "batch" in payload else [payload])
+
+    async def close(self, code: int = 1000) -> None:
+        pass
+
+
+@pytest_asyncio.fixture
+async def subscribers(world, monkeypatch) -> dict[str, _Subscriber]:
+    bus = EventBus()
+    monkeypatch.setattr(event_bus, "_event_bus", bus)
+    scopes = {"admin": None} | {name: frozenset({world.projects[name]}) for name in ("p1", "p2", "p3", "p4")}
+    subscribers = {name: _Subscriber() for name in scopes}
+    for name, scope in scopes.items():
+        await bus.connect(subscribers[name], scope)
+    return subscribers
+
+
+async def _received(subscribers: dict[str, _Subscriber], resource: str, item_id: str) -> dict[str, list[str]]:
+    """The actions of each subscriber's events about the item (an id, or a schema's key), once those broadcast so
+    far have arrived."""
+    settled = f"settled-{uuid4().hex}"
+    # Broadcast as the endpoints broadcast, so it arrives after their events; every subscriber gets it.
+    await broadcast_metadata_key_event(EventAction.DELETED, settled)
+    deadline = time.monotonic() + 10
+    while not all(any(e["data"].get("key") == settled for e in s.events) for s in subscribers.values()):
+        assert time.monotonic() < deadline, "the events did not arrive"
+        await asyncio.sleep(0.01)
+    return {
+        name: [
+            e["action"]
+            for e in s.events
+            if e["resource"] == resource and e["data"].get("id", e["data"].get("key")) == item_id
+        ]
+        for name, s in subscribers.items()
+    }
+
+
+async def test_an_entity_event_reaches_the_readers_of_its_project_also_its_delete(world, subscribers) -> None:
+    entity_id = (await world.entity(metadata=[world.permissions("p1")]))["id"]
+    world.ids["new"] = entity_id
+    entry = {"key": world.key, "data": {"v": "new"}}
+    (await world.call("admin", "POST", "/entities/{new}/metadata", json=entry)).raise_for_status()
+    upload = "/entities/{new}/metadata/%s/artifacts/a" % world.key
+    (await world.call("admin", "POST", upload, files={"file": io.BytesIO(b"x")})).raise_for_status()
+    (await world.call("admin", "DELETE", "/entities/{new}/metadata/%s" % world.key)).raise_for_status()
+    (await world.call("admin", "DELETE", "/entities/{new}")).raise_for_status()
+
+    every = ["created", "updated", "updated", "updated", "deleted"]
+    expected = {"admin": every, "p1": every, "p2": [], "p3": [], "p4": []}
+    assert await _received(subscribers, "data_entity", entity_id) == expected
+
+
+@pytest.mark.parametrize("header", ["p3", None], ids=["from_the_header", "from_the_permissions_entry"])
+async def test_an_entity_created_by_ensure_reaches_the_readers_of_its_project(world, subscribers, header) -> None:
+    body = _ensure_body(f"id:{uuid4()}", metadata=[] if header else [world.permissions("p3")])
+    response = await world.call("admin", "POST", "/entities/ensure", header, json=body)
+    response.raise_for_status()
+
+    received = await _received(subscribers, "data_entity", response.json()["entity"]["id"])
+    assert received == {"admin": ["created"], "p1": [], "p2": [], "p3": ["created"], "p4": []}
+
+
+@pytest.mark.parametrize("deleted", ["e1", "e2"], ids=["source", "target"])
+async def test_deleting_an_entity_reaches_the_readers_of_its_links_other_ends(world, subscribers, deleted) -> None:
+    link = {"target_id": world.ids["e2"], "link_type": "related"}
+    (await world.call("admin", "POST", "/entities/{e1}/links", json=link)).raise_for_status()
+    (await world.call("admin", "DELETE", "/entities/{%s}" % deleted)).raise_for_status()
+
+    gone = ["deleted"]
+    expected = {"admin": gone, "p1": gone, "p2": gone, "p3": [], "p4": []}
+    assert await _received(subscribers, "data_entity", world.ids[deleted]) == expected
+
+
+async def test_a_move_reaches_the_old_and_the_new_project_and_names_neither(world, subscribers) -> None:
+    (await world.call("admin", "POST", "/entities/{e1}/metadata", json=world.permissions("p2"))).raise_for_status()
+
+    received = await _received(subscribers, "data_entity", world.ids["e1"])
+    assert received == {"admin": ["updated"], "p1": ["updated"], "p2": ["updated"], "p3": [], "p4": []}
+    assert [e for s in subscribers.values() for e in s.events if "projects" in e] == []
+
+
+async def test_a_link_event_reaches_the_readers_of_either_end(world, subscribers) -> None:
+    link = {"target_id": world.ids["e2"], "link_type": "related"}
+    link_id = (await world.call("admin", "POST", "/entities/{e1}/links", json=link)).json()["id"]
+    (await world.call("admin", "DELETE", f"/entities/{{e1}}/links/{link_id}")).raise_for_status()
+
+    both = ["created", "deleted"]
+    assert await _received(subscribers, "link", link_id) == {"admin": both, "p1": both, "p2": both, "p3": [], "p4": []}
+
+
+async def test_a_legacy_entity_event_reaches_unscoped_admins_only_until_it_moves(world, subscribers) -> None:
+    entry = {"key": world.key, "data": {"v": "edited"}}
+    (await world.call("admin", "POST", "/entities/{legacy}/metadata", json=entry)).raise_for_status()
+    (await world.call("admin", "POST", "/entities/{legacy}/metadata", json=world.permissions("p4"))).raise_for_status()
+
+    received = await _received(subscribers, "data_entity", world.ids["legacy"])
+    assert received == {"admin": ["updated", "updated"], "p1": [], "p2": [], "p3": [], "p4": ["updated"]}
+
+
+async def test_a_schema_event_reaches_every_subscriber(world, subscribers) -> None:
+    key = f"new-{uuid4().hex}"
+    (await world.call("member", "POST", f"/metadata/keys/{key}", json={"type": "object"})).raise_for_status()
+
+    assert await _received(subscribers, "metadata_key", key) == {name: ["created"] for name in subscribers}

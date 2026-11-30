@@ -274,7 +274,7 @@ async def attach_metadata(
     dropped = before - artifact_files(entity)
     updated = await commit_metadata_write(db, entity_id, entry.key)
     delete_artifact_files(dropped)
-    await broadcast_entity_event(EventAction.UPDATED, updated)
+    await broadcast_entity_event(EventAction.UPDATED, updated, project, destination)
     return updated
 
 
@@ -291,7 +291,7 @@ async def delete_metadata_entry(
             status_code=400, detail="The permissions entry cannot be deleted; attach one with another project to move"
         )
     await lock_entity(db, entity_id)
-    await require_entity_access(db, access, entity_id, Right.METADATA_WRITE)
+    project = await require_entity_access(db, access, entity_id, Right.METADATA_WRITE)
     entity = await require_entity(db, entity_id)
     metadata_entry = next((m for m in entity.metadata_entries if m.key == key), None)
     if metadata_entry is None:
@@ -302,7 +302,7 @@ async def delete_metadata_entry(
     dropped = before - artifact_files(entity)
     updated = await commit_and_return_entity(db, entity_id)
     delete_artifact_files(dropped)
-    await broadcast_entity_event(EventAction.UPDATED, updated)
+    await broadcast_entity_event(EventAction.UPDATED, updated, project)
     return updated
 
 

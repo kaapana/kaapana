@@ -4,7 +4,7 @@ import base64
 from typing import Literal
 from uuid import UUID
 
-from app.auth import Access, get_access, require_entity_access, restrict
+from app.auth import Access, get_access, home_project, require_entity_access, restrict
 from app.db.models import DataEntityORM, EntityLinkORM
 from app.db.session import get_async_db
 from app.models.domain import EntityLink, EntityLinkCreate
@@ -81,8 +81,8 @@ async def create_link(
     link_type = _normalize_link_type(body.link_type)
     if entity_id == body.target_id:
         raise HTTPException(status_code=400, detail="Entity cannot link to itself")
-    await require_entity_access(db, access, entity_id, Right.METADATA_WRITE)
-    await require_entity_access(db, access, body.target_id)
+    source_project = await require_entity_access(db, access, entity_id, Right.METADATA_WRITE)
+    target_project = await require_entity_access(db, access, body.target_id)
 
     CONTAINS_LINK_TYPE = "contains"
     if link_type == CONTAINS_LINK_TYPE:
@@ -114,7 +114,7 @@ async def create_link(
     await db.refresh(orm)
     link = link_from_orm(orm)
     await db.commit()
-    await broadcast_link_event(EventAction.CREATED, link)
+    await broadcast_link_event(EventAction.CREATED, link, source_project, target_project)
     return link
 
 
@@ -129,17 +129,19 @@ async def delete_link(
     access: Access = Depends(get_access),
     db: AsyncSession = Depends(get_async_db),
 ) -> Response:
-    await require_entity_access(db, access, source_id, Right.METADATA_WRITE)
-    stmt = select(EntityLinkORM).where(EntityLinkORM.id == link_id, EntityLinkORM.source_id == source_id)
-    result = await db.execute(stmt)
-    orm = result.scalar_one_or_none()
-    if orm is None:
+    source_project = await require_entity_access(db, access, source_id, Right.METADATA_WRITE)
+    stmt = select(EntityLinkORM, home_project(EntityLinkORM.target_id)).where(
+        EntityLinkORM.id == link_id, EntityLinkORM.source_id == source_id
+    )
+    row = (await db.execute(stmt)).one_or_none()
+    if row is None:
         raise HTTPException(status_code=404, detail="Link not found")
 
+    orm, target_project = row
     link = link_from_orm(orm)
     await db.delete(orm)
     await db.commit()
-    await broadcast_link_event(EventAction.DELETED, link)
+    await broadcast_link_event(EventAction.DELETED, link, source_project, target_project)
     return Response(status_code=204)
 
 

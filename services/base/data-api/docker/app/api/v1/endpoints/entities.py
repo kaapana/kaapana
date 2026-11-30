@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator
 from typing import Annotated
 from uuid import UUID
 
-from app.auth import Access, get_access, require_entity_access, restrict, stamp_new_entity
+from app.auth import Access, get_access, home_project, require_entity_access, restrict, stamp_new_entity
 from app.db.models import DataEntityORM, EntityLinkORM
 from app.db.session import AsyncSessionLocal, get_async_db
 from app.models.domain import METADATA_KEY_MAX_LENGTH, DataEntity
@@ -23,7 +23,7 @@ from data_api_auth import Right
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_, select, tuple_
+from sqlalchemy import case, distinct, func, or_, select, tuple_
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -84,7 +84,7 @@ async def create_entity(
 ) -> DataEntity:
     """The entity's project is its ``permissions`` entry's, or else the Project header's; it needs metadata write there."""
     _reject_duplicate_metadata_keys(entity)
-    stamp_new_entity(entity, access)
+    project = stamp_new_entity(entity, access)
     await validate_metadata_entries(db, entity.metadata)
     db.add(entity_to_orm(entity))
     try:
@@ -94,7 +94,7 @@ async def create_entity(
         # decides atomically, also between two concurrent creates of one id.
         await db.rollback()
         raise HTTPException(status_code=409, detail=f"Entity {entity.id} already exists") from exc
-    await broadcast_entity_event(EventAction.CREATED, result)
+    await broadcast_entity_event(EventAction.CREATED, result, project)
     return result
 
 
@@ -163,7 +163,7 @@ async def ensure_entity(request: EnsureEntityRequest, access: Access = Depends(g
                 raise
 
             created = await require_entity_response(db, request.entity.id)
-        await broadcast_entity_event(EventAction.CREATED, created)
+        await broadcast_entity_event(EventAction.CREATED, created, project)
         return EnsureEntityResponse(created=True, entity=created)
 
     # Retries exhausted under sustained contention: one last read for the winner.
@@ -286,19 +286,22 @@ async def delete_entity(
     entity_id: UUID, access: Access = Depends(get_access), db: AsyncSession = Depends(get_async_db)
 ) -> Response:
     await lock_entity(db, entity_id)
-    await require_entity_access(db, access, entity_id, Right.METADATA_WRITE)
+    project = await require_entity_access(db, access, entity_id, Right.METADATA_WRITE)
     entity = await require_entity(db, entity_id)
     files = artifact_files(entity)
     # The delete cascades to the entity's links; deletes that meet shared links in different orders deadlock.
     # So every delete locks them here in one order, after the entity's row: a link to or from the entity
     # added from then on waits for this delete, and none escapes the order.
     await db.execute(select(DataEntityORM.id).where(DataEntityORM.id == entity_id).with_for_update())
-    links = select(EntityLinkORM.id).where(
+    # Readers of a link's other end see it vanish, without a link event: the delete goes to their projects too.
+    peer = case((EntityLinkORM.source_id == entity_id, EntityLinkORM.target_id), else_=EntityLinkORM.source_id)
+    links = select(peer.label("peer")).where(
         or_(EntityLinkORM.source_id == entity_id, EntityLinkORM.target_id == entity_id)
     )
-    await db.execute(select(func.count()).select_from(links.order_by(EntityLinkORM.id).with_for_update().subquery()))
+    locked = links.order_by(EntityLinkORM.id).with_for_update().subquery()
+    peers = await db.scalar(select(func.array_agg(distinct(home_project(locked.c.peer)))).select_from(locked)) or []
     await db.delete(entity)
     await db.commit()
     delete_artifact_files(files)
-    await broadcast_entity_event(EventAction.DELETED, entity_id)
+    await broadcast_entity_event(EventAction.DELETED, entity_id, project, *peers)
     return Response(status_code=204)

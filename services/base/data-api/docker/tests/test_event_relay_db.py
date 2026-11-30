@@ -141,15 +141,14 @@ async def servers(db, tmp_path, openid_provider):
 
 
 class _Subscriber:
-    def __init__(self, server: _Server) -> None:
+    def __init__(self, server: _Server, headers: dict[str, str] | None = None) -> None:
         self.url = server.url.replace("http://", "ws://") + "/v1/ws/events"
+        self.headers = headers or tokens.admin_headers()
         self.events: list[dict] = []
         self.closed = asyncio.Event()
 
     async def __aenter__(self) -> _Subscriber:
-        self._ws = await websockets.connect(
-            self.url, proxy=None, open_timeout=10, additional_headers=tokens.admin_headers()
-        )
+        self._ws = await websockets.connect(self.url, proxy=None, open_timeout=10, additional_headers=self.headers)
         self._task = asyncio.create_task(self._read())
         return self
 
@@ -174,16 +173,14 @@ class _Subscriber:
         return self.count("data_entity", "id", entity_id)
 
 
-async def _post(server: _Server, path: str, body: dict) -> httpx.Response:
-    async with httpx.AsyncClient(
-        base_url=server.url, trust_env=False, headers=tokens.admin_headers(tokens.TEST_PROJECT)
-    ) as client:
+async def _post(server: _Server, path: str, body: dict, project: str = tokens.TEST_PROJECT) -> httpx.Response:
+    async with httpx.AsyncClient(base_url=server.url, trust_env=False, headers=tokens.admin_headers(project)) as client:
         return await client.post(f"/v1{path}", json=body)
 
 
-async def _create(server: _Server, entity_id: str | None = None) -> str:
+async def _create(server: _Server, entity_id: str | None = None, project: str = tokens.TEST_PROJECT) -> str:
     entity_id = entity_id or str(uuid4())
-    response = await _post(server, "/entities", {"id": entity_id, "alternative_identifiers": [MARK]})
+    response = await _post(server, "/entities", {"id": entity_id, "alternative_identifiers": [MARK]}, project)
     response.raise_for_status()
     return entity_id
 
@@ -218,6 +215,21 @@ async def test_events_reach_the_clients_of_every_process_exactly_once(servers) -
 
         for subscriber in (on_a, on_b):
             assert [subscriber.created(entity_id) for entity_id in ids + burst] == [1] * 42
+
+
+@pytest.mark.asyncio
+async def test_a_subscriber_gets_the_events_of_the_projects_it_reads_from_every_process(servers) -> None:
+    a, b = servers
+    reader = tokens.headers(tokens.token("reader", read=[tokens.TEST_PROJECT]))
+    async with asyncio.timeout(60), _Subscriber(b, reader) as reading, _Subscriber(a) as on_a, _Subscriber(b) as on_b:
+        assert await _crosses(a, on_b) and await _crosses(b, on_a)
+
+        readable = [await _create(a), await _create(b)]
+        other = [await _create(server, project=str(uuid4())) for server in (a, b)]
+        last = await _create(a)
+        await _until(lambda: reading.created(last) and all(on_b.created(entity_id) for entity_id in other))
+
+        assert [reading.created(entity_id) for entity_id in readable + other] == [1, 1, 0, 0]
 
 
 @pytest.mark.asyncio

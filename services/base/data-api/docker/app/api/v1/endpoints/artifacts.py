@@ -51,7 +51,7 @@ async def upload_artifact(
     except ValidationError as exc:
         raise RequestValidationError(exc.errors(include_url=False)) from exc
     await lock_entity(db, entity_id)
-    await require_entity_access(db, access, entity_id, Right.METADATA_WRITE)
+    project = await require_entity_access(db, access, entity_id, Right.METADATA_WRITE)
     entity = await require_entity(db, entity_id)
     before = artifact_files(entity)
 
@@ -83,7 +83,7 @@ async def upload_artifact(
     await db.commit()
     delete_artifact_files(replaced)
     updated = await require_entity_response(db, entity_id)
-    await broadcast_entity_event(EventAction.UPDATED, updated)
+    await broadcast_entity_event(EventAction.UPDATED, updated, project)
     return updated
 
 

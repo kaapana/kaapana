@@ -6,9 +6,10 @@ import json
 import logging
 from collections import deque
 from typing import Any, Dict
+from uuid import UUID
 
 import asyncpg
-from app.models.events import EventMessage
+from app.models.events import EventMessage, EventResource
 from fastapi import WebSocket
 from sqlalchemy import URL
 from sqlalchemy.exc import DBAPIError
@@ -36,15 +37,19 @@ _CONNECTION_ERRORS = (OSError, TimeoutError, asyncpg.PostgresError, asyncpg.Inte
 
 
 class _ConnectionState:
-    def __init__(self, websocket: WebSocket) -> None:
+    def __init__(self, websocket: WebSocket, scope: frozenset[UUID] | None) -> None:
         self.websocket = websocket
+        # Text, as events carry projects; None: an unscoped admin, who also gets legacy entities' events.
+        self.scope = None if scope is None else frozenset(str(project) for project in scope)
         self.queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=_QUEUE_MAXSIZE)
         self.sender_task: asyncio.Task[None] | None = None
         self.dropped = False
 
 
 class EventBus:
-    """Broadcast channel for lightweight frontend updates, relayed between server processes."""
+    """Broadcast channel for lightweight frontend updates, relayed between server processes.
+
+    Each subscriber gets the events its read scope allows (see ``EventMessage``)."""
 
     def __init__(self) -> None:
         self._connections: dict[WebSocket, _ConnectionState] = {}
@@ -56,14 +61,15 @@ class EventBus:
         self._publishing = False
         self._dropping = False
 
-    async def connect(self, websocket: WebSocket) -> None:
+    async def connect(self, websocket: WebSocket, scope: frozenset[UUID] | None) -> None:
+        """``scope``: the projects whose events the subscriber may read; None: all."""
         await websocket.accept()
-        state = _ConnectionState(websocket)
+        state = _ConnectionState(websocket, scope)
         state.sender_task = asyncio.create_task(self._connection_worker(state))
         async with self._lock:
             self._connections[websocket] = state
 
-    async def disconnect(self, websocket: WebSocket) -> None:
+    async def disconnect(self, websocket: WebSocket, code: int = 1000) -> None:
         async with self._lock:
             state = self._connections.pop(websocket, None)
 
@@ -79,7 +85,7 @@ class EventBus:
                 pass
 
         try:
-            await websocket.close()
+            await websocket.close(code)
         except Exception:  # pragma: no cover - best effort
             logger.debug("Websocket already closed", exc_info=True)
 
@@ -107,9 +113,15 @@ class EventBus:
             self._drop()
 
     def _deliver(self, payload: dict[str, Any]) -> None:
+        projects = payload.get("projects", [])
+        everyone = payload.get("resource") == EventResource.METADATA_KEY
+        # Readers of the project a moved entity left must not learn where it went.
+        event = {key: value for key, value in payload.items() if key != "projects"}
         for state in list(self._connections.values()):
+            if not everyone and state.scope is not None and state.scope.isdisjoint(projects):
+                continue
             try:
-                state.queue.put_nowait(payload)
+                state.queue.put_nowait(event)
             except asyncio.QueueFull:
                 if not state.dropped:
                     state.dropped = True

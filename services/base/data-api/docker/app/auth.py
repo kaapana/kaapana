@@ -25,6 +25,7 @@ from sqlalchemy import Select, and_, literal_column, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql.elements import ColumnElement
+from sqlalchemy.sql.selectable import ScalarSelect
 from starlette.requests import HTTPConnection
 
 # Literals, not bind parameters: a generic plan matches the partial index of migration 0013 only on these.
@@ -43,17 +44,28 @@ def get_token_verifier() -> TokenVerifier:
     )
 
 
-def authenticate(connection: HTTPConnection) -> Caller:
+def _unauthenticated() -> HTTPException:
+    return HTTPException(
+        status_code=401, detail="Missing or invalid access token", headers={"WWW-Authenticate": "Bearer"}
+    )
+
+
+def token_claims(connection: HTTPConnection) -> dict[str, Any]:
     """A plain def, so the blocking JWKS fetch runs in a worker thread; HTTPConnection serves the WebSocket too."""
     token = extract_token(connection.headers.get("authorization"), connection.headers.get("x-forwarded-access-token"))
     if token is not None:
         try:
-            return caller_from_claims(get_token_verifier().verify(token))
+            return get_token_verifier().verify(token)
         except (InvalidToken, ValueError):
             pass
-    raise HTTPException(
-        status_code=401, detail="Missing or invalid access token", headers={"WWW-Authenticate": "Bearer"}
-    )
+    raise _unauthenticated()
+
+
+async def authenticate(claims: dict[str, Any] = Depends(token_claims)) -> Caller:
+    try:
+        return caller_from_claims(claims)
+    except ValueError:
+        raise _unauthenticated() from None
 
 
 @dataclass(frozen=True)
@@ -97,6 +109,16 @@ def in_scope(entity_id: ColumnElement[Any], scope: frozenset[UUID]) -> ColumnEle
     projects = sorted(str(project) for project in scope)
     homes = select(permissions.entity_id).where(permissions.key == _PERMISSIONS, _project_of(permissions).in_(projects))
     return entity_id.in_(homes)
+
+
+def home_project(entity_id: ColumnElement[Any]) -> ScalarSelect[str]:
+    """The project of the entity ``entity_id`` names; NULL for a legacy one."""
+    permissions = aliased(MetadataEntryORM)
+    return (
+        select(_project_of(permissions))
+        .where(permissions.entity_id == entity_id, permissions.key == _PERMISSIONS)
+        .scalar_subquery()
+    )
 
 
 def restrict(stmt: Select, scope: frozenset[UUID] | None) -> Select:

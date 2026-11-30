@@ -101,7 +101,7 @@ async def test_reading_a_hub_loads_none_of_its_links(read) -> None:
 async def test_deleting_a_hub_cascades_its_links_in_the_database_and_broadcasts_the_entity(monkeypatch) -> None:
     events = []
     monkeypatch.setattr(
-        helpers, "_broadcast_event", lambda resource, action, **data: events.append((resource, action, data))
+        helpers, "_broadcast_event", lambda resource, action, projects, **data: events.append((resource, action, data))
     )
     monkeypatch.setattr(entities, "delete_artifact_files", lambda files: None)
 
@@ -112,8 +112,8 @@ async def test_deleting_a_hub_cascades_its_links_in_the_database_and_broadcasts_
             text("SELECT count(*) FROM entity_links WHERE source_id = :hub OR target_id = :hub"), {"hub": hub}
         )
 
-    # One statement locks the links (it answers a count, not the links); the database deletes them.
+    # One statement locks the links (it answers their other ends' projects); the database deletes them.
     [locks] = [sql for sql in sent if "entity_links" in sql]
-    assert locks.startswith("SELECT count(*)") and "FOR UPDATE" in locks
+    assert locks.startswith("SELECT array_agg(DISTINCT") and "FOR UPDATE" in locks
     assert left == 0
     assert events == [(EventResource.DATA_ENTITY, EventAction.DELETED, {"id": str(hub)})]

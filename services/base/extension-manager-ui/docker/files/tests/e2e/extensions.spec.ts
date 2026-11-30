@@ -146,18 +146,6 @@ test('an extension whose repository was removed is shown as detached and can be 
   await expect(dialog(page).getByTestId('uninstall')).toBeEnabled()
 })
 
-test('an uninstalled extension shows no uninstall action', async ({ page }) => {
-  const data: MockData = {
-    ...defaultMockData(),
-    extensions: [installation(PUBLIC_REPO, TOTALSEG, 'uninstalled', TOTALSEG_ID, 'uninstalled')],
-  }
-  await openView(page, 'extensions', data)
-  await card(page, 'totalsegmentator').click()
-
-  await expect(dialog(page).getByTestId('status').first()).toContainText('Uninstalled')
-  await expect(dialog(page).getByTestId('uninstall')).toHaveCount(0)
-})
-
 test('running operations are polled until they settle, then polling stops', async ({ page }) => {
   const data: MockData = {
     ...defaultMockData(),
@@ -245,10 +233,10 @@ test('a failed load is an error, a failed refresh keeps the list with a warning'
 test('an uninstalled extension disappears once the service drops its record', async ({ page }) => {
   const data: MockData = {
     ...defaultMockData(),
-    extensions: [installation(PUBLIC_REPO, TOTALSEG, 'uninstalled', TOTALSEG_ID, 'uninstalled')],
+    extensions: [installation(PUBLIC_REPO, TOTALSEG, 'uninstalling', TOTALSEG_ID, 'uninstalled')],
   }
   const state = await openView(page, 'extensions', data)
-  await expect(card(page, 'totalsegmentator')).toContainText('Uninstalled')
+  await expect(card(page, 'totalsegmentator')).toContainText('Uninstalling')
 
   state.extensions = []
   await expect(page.getByTestId('empty-state')).toContainText('No extensions installed yet', {

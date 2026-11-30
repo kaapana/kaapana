@@ -15,7 +15,6 @@ export const extensionStatus: Record<ExtensionStatus, StatusPresentation> = {
   installing_failed: { label: 'Installation failed', tone: 'error' },
   installed: { label: 'Installed', tone: 'success' },
   uninstalling: { label: 'Uninstalling', tone: 'progress' },
-  uninstalled: { label: 'Uninstalled', tone: 'neutral' },
   uninstalling_failed: { label: 'Uninstall failed', tone: 'error' },
   updating: { label: 'Updating', tone: 'progress' },
   update_failed: { label: 'Update failed', tone: 'error' },
@@ -56,10 +55,6 @@ export const RETRYABLE_INSTALL_STATUSES: readonly ExtensionStatus[] = [
 
 export function isTransitional(status: string): boolean {
   return presentExtensionStatus(status).tone === 'progress'
-}
-
-export function isChanging(status: string): boolean {
-  return isTransitional(status) || status === 'uninstalled'
 }
 
 export function plural(count: number, singular: string, pluralForm = `${singular}s`): string {

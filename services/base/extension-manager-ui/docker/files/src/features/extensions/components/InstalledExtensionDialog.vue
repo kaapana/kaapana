@@ -29,7 +29,6 @@ const status = computed(() =>
 const canBeUninstalled = computed(() =>
   Boolean(props.extension && UNINSTALLABLE_STATUSES.includes(props.extension.status)),
 )
-const showsUninstall = computed(() => props.extension?.status !== 'uninstalled')
 const pendingUpdateText = computed(() => {
   const target = props.extension?.pending_update?.manifest.version
   if (!target) return null
@@ -95,7 +94,6 @@ const advancedSourceRows = computed<SourceDetailsRow[]>(() => {
       <div class="d-flex flex-wrap align-center ga-3 px-6 py-3">
         <StatusIndicator :status="status" class="flex-grow-1 text-body-1" />
         <v-btn
-          v-if="showsUninstall"
           color="error"
           variant="tonal"
           :loading="props.uninstalling"
@@ -107,7 +105,7 @@ const advancedSourceRows = computed<SourceDetailsRow[]>(() => {
         </v-btn>
       </div>
       <p
-        v-if="showsUninstall && !canBeUninstalled"
+        v-if="!canBeUninstalled"
         class="px-6 pb-3 text-body-2 text-medium-emphasis"
         data-testid="uninstall-unavailable"
       >

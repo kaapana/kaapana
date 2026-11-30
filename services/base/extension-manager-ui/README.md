@@ -73,7 +73,7 @@ Everything in `src/shared/` stays local to this view; nothing is moved to
   extension stays installed.
 - **Uninstall** — from the extension's dialog, after a confirmation that names
   the version, the repository and the installed items. Unavailable, with an
-  explanation, while an operation runs; hidden for uninstalled extensions.
+  explanation, while an operation runs.
 - **Repositories** — add, edit and remove OCI repositories. Fields are
   validated with messages that say how to fix the value. When editing, the
   stored credentials are kept unless both username and password are entered.
@@ -112,37 +112,6 @@ All calls go to `extension-manager-service` through the
 **Legacy APIs:** none. The app calls no `kaapana-backend`, `kube-helm-api`,
 `/aii` or `/oauth2` endpoint; authentication is enforced by the gateway in
 front of the iframe. It reads only the shell's `localStorage["settings"]`.
-
-### Known backend limitations
-
-This is in `extension-manager-service`; the UI works around it today.
-
-#### A just-uninstalled version cannot be reinstalled for 30 s
-
-When an uninstall finishes, the record moves to `uninstalled`, which has no
-allowed transition, and the background task deletes it after `sleep(30)`. A
-reinstall of the same repository and tag in that window answers `409`
-(`uq_repository_id_tag`). The UI keeps polling while a record is
-`uninstalled`, disables _Install_ with "It can be installed again in a
-moment", and enables it once the record is gone.
-
-Allowing `UNINSTALLED → PENDING` (and `UNINSTALLED → INSTALLING` for the
-contents) does **not** interrupt an uninstall: the record only reaches
-`uninstalled` after every content was uninstalled. The hazard is the delayed
-cleanup. `delete_extension` reads the status, then deletes in a separate
-statement without a row lock. A reinstall that moves the record to `pending`
-between the two lets the cleanup delete a record whose installation is
-running; its contents could then be installed in the target service with no
-record left to uninstall them.
-
-| Option                              | Change                                                                                                     | Effect                                                                                                                   |
-| ----------------------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| **A. Leave it**                     | None.                                                                                                      | 30 s wait, handled by the UI.                                                                                            |
-| **B. Reinstall + drop the cleanup** | Allow the two transitions; remove `sleep(30)` and `delete_extension`.                                      | Immediate reinstall; `uninstalled` records stay and are reused. The _Extensions_ page then shows them (or filters them). |
-| **C. Reinstall + atomic cleanup**   | Allow the two transitions; make the cleanup a single `DELETE … WHERE id = :id AND status = 'uninstalled'`. | Immediate reinstall inside the window; the record still disappears after 30 s when nobody reinstalled it.                |
-
-Recommendation: **A** for now; **C** if the wait matters. Do not allow the
-transitions without changing the cleanup.
 
 ## Development
 

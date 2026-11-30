@@ -30,7 +30,6 @@ export type ExtensionStatus =
   | 'installing_failed'
   | 'installed'
   | 'uninstalling'
-  | 'uninstalled'
   | 'uninstalling_failed'
   | 'updating'
   | 'update_failed'

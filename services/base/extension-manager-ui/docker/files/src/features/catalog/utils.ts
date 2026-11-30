@@ -81,10 +81,7 @@ export function findInstallation(
   installed: InstalledExtension[],
 ): InstalledExtension | undefined {
   return (
-    installed.find(
-      (extension) =>
-        extension.manifest.id === entry.manifest.id && extension.status !== 'uninstalled',
-    ) ??
+    installed.find((extension) => extension.manifest.id === entry.manifest.id) ??
     installed.find(
       (extension) => extension.repository_id === entry.repository.id && extension.tag === entry.tag,
     )
@@ -188,13 +185,6 @@ function belowFailedTargetConfirmation(
 }
 
 function sameVersionAvailability(status: ExtensionStatus): InstallAvailability {
-  if (status === 'uninstalled') {
-    return {
-      kind: 'unavailable',
-      label: 'Install',
-      reason: 'This version was just uninstalled. It can be installed again in a moment.',
-    }
-  }
   if (RETRYABLE_INSTALL_STATUSES.includes(status)) {
     return {
       kind: 'retry',

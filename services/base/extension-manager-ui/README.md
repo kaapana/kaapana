@@ -80,8 +80,10 @@ Everything in `src/shared/` stays local to this view; nothing is moved to
   Closing an edited form asks before discarding, and an edited form reports
   the view as dirty to the shell. The built-in _Upload_ repository is shown
   without Edit and Remove. Removing a repository is confirmed. Extensions
-  installed from it stay installed and are shown as _Detached_; they can
-  still be uninstalled.
+  installed from it stay installed and are shown as _Detached_. They can
+  still be uninstalled. If an extension from the repository is still being
+  downloaded or updated, the confirmation warns that removing the repository
+  now makes that download or update fail.
 - **Empty and failure states** — each section distinguishes "nothing yet"
   (with the next step), "nothing matches" (catalog: clear filters) and "could
   not load" (retry and details). A failed refresh keeps the last list with an
@@ -210,8 +212,7 @@ leave the Experimental section once:
    workflows), so `extensions-ui` has no remaining use case.
 2. The extensions currently published as Helm charts are available as OCI
    extensions in a default repository that a fresh platform registers.
-3. The backend limitations above are resolved (reinstall after uninstall,
-   repository removal with installed extensions).
+3. The backend limitation above is resolved (reinstall after uninstall).
 4. Access is decided for non-admin users. Today OPA grants
    `/extension-manager-ui` and `/extensions-api` to the admin role only; if
    other roles get read access, the view must hide the write controls

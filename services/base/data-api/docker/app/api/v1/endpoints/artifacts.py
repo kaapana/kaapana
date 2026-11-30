@@ -143,9 +143,14 @@ async def download_artifact(
     content_disposition = (
         f'{dispo}; filename="{filename}"' if encoded == filename else f"{dispo}; filename*=utf-8''{encoded}"
     )
+    # The uploader picks the content type, so an HTML or SVG artifact would otherwise run scripts on the platform
+    # origin with the viewer's session; a CSP sandbox adds to any iframe sandbox, so it holds in data-ui too.
+    headers = {"Content-Disposition": content_disposition, "X-Content-Type-Options": "nosniff"}
+    if dispo == "inline":
+        headers["Content-Security-Policy"] = "sandbox"
 
     return StreamingResponse(
         fileobj,
         media_type=artifact.content_type or "application/octet-stream",
-        headers={"Content-Disposition": content_disposition},
+        headers=headers,
     )

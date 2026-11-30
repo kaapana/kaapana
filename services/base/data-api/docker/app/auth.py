@@ -131,14 +131,17 @@ def _covers(scope: frozenset[UUID] | None, project: str | None) -> bool:
 
 
 async def require_entity_access(
-    db: AsyncSession, access: Access, entity_id: UUID, right: Right = Right.METADATA_READ
+    db: AsyncSession, access: Access, entity_id: UUID, right: Right = Right.METADATA_READ, *, narrowed: bool = True
 ) -> str | None:
-    """The entity's project, once it is readable (else 404) and ``right`` is held there (else 403).
+    """The entity's project, once it is readable (else 404) and ``right`` is held there (else 403); unless
+    ``narrowed``, both by the token alone, without the Project header.
 
     A column query: loading the entity would leave the request's session a projected copy (see
     ``_entity_select``). Writes of the entity or its metadata call it after ``lock_entity``, so no move slips
     in between; link writes take no lock, as a move racing one ends as if the link had been written first.
     """
+    if not narrowed:
+        access = Access(access.caller, None)
     permissions = aliased(MetadataEntryORM)
     home = and_(permissions.entity_id == DataEntityORM.id, permissions.key == _PERMISSIONS)
     stmt = select(_project_of(permissions)).select_from(DataEntityORM).outerjoin(permissions, home)

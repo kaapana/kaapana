@@ -2,9 +2,9 @@
 
 Each test gets fresh projects: p1 to p3 hold an entity each (e1 to e3, owned by ``creator``), p4 none;
 ``legacy`` has no ``permissions`` entry. Callers: ``admin`` (realm admin); ``member`` reads p1 to p3 and
-writes p1 and p3; ``reader`` reads p1; ``writer`` writes p1 only; ``p2reader`` reads p2; ``outsider`` reads
-p1 and p3 but not p2; ``stranger`` holds nothing. Event subscribers: ``admin`` (unscoped) and a reader of each
-of p1 to p4, named after it.
+writes p1 and p3; ``p1member`` reads and writes p1; ``reader`` reads p1; ``writer`` writes p1 only;
+``p2reader`` reads p2; ``outsider`` reads p1 and p3 but not p2; ``stranger`` holds nothing. Event subscribers:
+``admin`` (unscoped) and a reader of each of p1 to p4, named after it.
 
 Skipped unless ``DATA_API_TEST_DATABASE_URL`` points at a throwaway Postgres with the migrations applied.
 """
@@ -52,6 +52,7 @@ class World:
         rights = {
             "admin": {"admin": True},
             "member": {"read": [p["p1"], p["p2"], p["p3"]], "write": [p["p1"], p["p3"]]},
+            "p1member": {"read": [p["p1"]], "write": [p["p1"]]},
             "reader": {"read": [p["p1"]]},
             "writer": {"write": [p["p1"]]},
             "p2reader": {"read": [p["p2"]]},
@@ -459,7 +460,9 @@ async def test_ensure_needs_read_and_write_in_the_project(world, who, project, s
     [
         ("member", None, "e1", "e2", 200),
         ("member", None, "e2", "e1", 403),
-        ("member", "p1", "e1", "e2", 404),
+        ("member", "p1", "e1", "e2", 200),
+        ("p1member", "p1", "e1", "e2", 404),
+        ("member", "p3", "e1", "e3", 404),
         ("member", None, "e1", "legacy", 404),
         ("reader", None, "e1", "e2", 403),
         ("p2reader", None, "e1", "e2", 404),

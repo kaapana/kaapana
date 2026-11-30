@@ -77,12 +77,13 @@ async def create_link(
     access: Access = Depends(get_access),
     db: AsyncSession = Depends(get_async_db),
 ) -> EntityLink:
-    """A link belongs to its source: it needs metadata write there, and metadata read on the target."""
+    """A link belongs to its source: it needs metadata write there, and metadata read on the target by the
+    token alone, as the Project header names the source."""
     link_type = _normalize_link_type(body.link_type)
     if entity_id == body.target_id:
         raise HTTPException(status_code=400, detail="Entity cannot link to itself")
     source_project = await require_entity_access(db, access, entity_id, Right.METADATA_WRITE)
-    target_project = await require_entity_access(db, access, body.target_id)
+    target_project = await require_entity_access(db, access, body.target_id, narrowed=False)
 
     CONTAINS_LINK_TYPE = "contains"
     if link_type == CONTAINS_LINK_TYPE:

@@ -175,29 +175,6 @@ async def test_an_update_fails_when_the_manifest_changes_after_the_request(
 
 
 @pytest.mark.asyncio
-async def test_an_uninstalled_row_with_the_target_tag_does_not_block_the_update(
-    client: AsyncClient, session: AsyncSession, mocked_installer
-):
-    repository_id = await _create_repository(client)
-    location = (await _install(client, repository_id, "extension-v1")).headers["Location"]
-    manifest = (await client.get(location)).json()["manifest"]
-    db_repository = await crud.get_registered_repository(session, UUID(repository_id))
-    db_uninstalled = await crud.create_extension(
-        session, repository=db_repository, tag="extension-v2", manifest={**manifest, "version": "1.1.0"}
-    )
-    db_uninstalled.status = ExtensionStatus.UNINSTALLED
-    await session.commit()
-
-    response = await _install(client, repository_id, "extension-v2")
-    assert response.status_code == 202
-
-    extension = (await client.get(location)).json()
-    assert extension["status"] == "installed"
-    assert extension["tag"] == "extension-v2"
-    assert len((await client.get("/extensions")).json()) == 1
-
-
-@pytest.mark.asyncio
 async def test_an_update_interrupted_by_a_restart_can_be_retried(
     client: AsyncClient, session: AsyncSession, mocked_installer, monkeypatch
 ):

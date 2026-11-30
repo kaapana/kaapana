@@ -1,4 +1,3 @@
-import asyncio
 import json
 import shutil
 from pathlib import Path
@@ -268,8 +267,4 @@ async def uninstall_extension_background_task(
                 content_exceptions,
             )
 
-        await crud.update_extension(db, extension_id=extension_id, status=models.ExtensionStatus.UNINSTALLED)
-
-    await asyncio.sleep(30)
-    async with database.async_session() as db2:
-        await crud.delete_extension(db2, extension_id=extension_id)
+        await crud.delete_extension(db, extension_id=extension_id)

@@ -367,7 +367,7 @@ sequenceDiagram
 2. **Uninstall contents** — Each `InstalledContent` that is not already `UNINSTALLED` is moved to `UNINSTALLING`, then the dispatcher calls the appropriate consumer which issues a `DELETE` to the stored `location` URL. Content still in `PENDING` state is driven through `UNINSTALLING → UNINSTALLED` as well (its `location` is `null`, the dispatcher throws a warning but succeeds).
 3. **Remove record** — Once every content is `UNINSTALLED`, the extension row and its cascaded content rows are deleted in the same task. A successful uninstall leaves no record, a failed one stays in `UNINSTALLING_FAILED`.
 
-Older versions kept the extension row in the status `uninstalled` for 30 seconds before deleting it. The migration `c4431f94a3e1` deletes rows that are still left in that status.
+Older versions kept the extension row in the status `uninstalled` for 30 seconds before deleting it. The migration `c4431f94a3e1` deletes rows that are still left in that status and removes `uninstalled` from the `extension_status` type. `content_status` keeps it.
 
 ### Update path
 

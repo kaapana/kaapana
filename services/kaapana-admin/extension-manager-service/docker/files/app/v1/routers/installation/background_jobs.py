@@ -267,4 +267,16 @@ async def uninstall_extension_background_task(
                 content_exceptions,
             )
 
-        await crud.delete_extension(db, extension_id=extension_id)
+        try:
+            await crud.delete_extension(db, extension_id=extension_id)
+        except Exception:
+            logger.error("Failed to delete uninstalled extension id=%s", extension_id, exc_info=True)
+            try:
+                await crud.update_extension(
+                    db,
+                    extension_id=extension_id,
+                    status=models.ExtensionStatus.UNINSTALLING_FAILED,
+                )
+            except (NoResultFound, NotSupportedExtensionStateTransition):
+                pass
+            raise

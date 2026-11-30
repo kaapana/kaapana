@@ -33,8 +33,6 @@ async def get_users(project_id: str, access_service):
         raise HTTPException(502, "Upstream AII request failed")
     if users is None:
         raise HTTPException(404, f"Project {project_id} not found")
-    if not users:
-        raise HTTPException(422, f"Project {project_id} has no non-system users")
     return users
 
 

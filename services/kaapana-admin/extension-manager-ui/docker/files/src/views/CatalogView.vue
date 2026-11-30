@@ -30,7 +30,7 @@ import type {
   Repository,
 } from '@/shared/types/apiSchemas'
 import { notifyFailure, notifySuccess } from '@/shared/utils/notify'
-import { isChanging, plural, presentExtensionStatus } from '@/shared/utils/status'
+import { isTransitional, plural, presentExtensionStatus } from '@/shared/utils/status'
 
 interface RepositoryFailure {
   repository: Repository
@@ -87,14 +87,14 @@ const repositoryFailureText = computed(() => {
 })
 
 const anyTransitional = computed(() =>
-  installed.value.some((extension) => isChanging(extension.status)),
+  installed.value.some((extension) => isTransitional(extension.status)),
 )
 usePolling(refreshInstalled, anyTransitional)
 
 function latestInstallation(group: CatalogEntryGroup) {
   const entry = group.entries[0]
   const installation = entry ? findInstallation(entry, installed.value) : undefined
-  if (!installation || installation.status === 'uninstalled') return null
+  if (!installation) return null
   return {
     version: installation.manifest.version,
     status: presentExtensionStatus(installation.status),

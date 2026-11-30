@@ -29,10 +29,10 @@ Manager uses the registry credentials of the deployment to access it.
   this name is changed into the default repository on the next start.
 - Do not rename the repository. On the next start, a second repository with
   the same URL is created.
-- Do not delete the repository while extensions from it are installed. The
-  Extension Manager forgets these extensions, but their workflows stay
-  installed. After the next start, the repository exists again, but these
-  extensions cannot be installed again, because their workflows already exist.
+- If you delete the repository, the extensions installed from it stay
+  installed and are detached, see `Removing a Repository`_. After the next
+  start, the repository exists again, but it does not take over the detached
+  extensions.
 - The URL uses HTTPS. If the platform was deployed with
   ``kaapanactl.sh --plain-http``, it uses HTTP.
 - The default repository does not work if the registry is called ``localhost``
@@ -137,8 +137,8 @@ To remove an upload, open its catalog entry and click **Remove upload**. This
 only takes it out of the catalog. An installed extension stays installed and
 can still be uninstalled.
 
-The same version cannot be installed from the Upload repository and from
-another repository at the same time.
+An extension that is installed from one repository, the Upload repository
+included, cannot be installed from another repository until it is uninstalled.
 
 
 Uninstalling an Extension
@@ -156,7 +156,30 @@ Updating an Extension
 ----------------------
 
 The Extension Manager does not automatically update installed extensions. To
-update to a newer version:
+update to a newer version, install it from the repository the extension was
+installed from. The extension is updated in place, and its workflows keep
+their IDs and runs. Older versions cannot be installed over a newer one.
 
-1. Uninstall the currently installed version.
-2. Install the new version.
+A detached extension cannot be updated. Uninstall it, then install the new
+version from a registered repository.
+
+
+Removing a Repository
+----------------------
+
+1. In the **Repositories** tab, find the repository.
+2. Click **Remove** and confirm.
+
+The repository no longer appears in the catalog, and its stored credentials
+are deleted. Extensions installed from it are not uninstalled:
+
+- They stay installed and are shown as **Detached** in the **Extensions** tab.
+  The name and URL of the removed repository are still shown.
+- They can be uninstalled, but not updated.
+- Adding the same repository again does not take them over. To install the
+  extension from that repository, uninstall the detached extension first.
+
+If an extension from the repository is still being downloaded or updated, the
+confirmation says so. Removing the repository anyway makes that download or
+update fail, and the extension can then be uninstalled. An update that already
+downloaded the new version finishes, and the extension is detached.

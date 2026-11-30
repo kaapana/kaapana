@@ -1,4 +1,5 @@
 import asyncio
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
@@ -314,3 +315,46 @@ async def test_uninstall_interrupted_before_the_delete_can_be_retried(
     response = await client.get(extension_location)
     assert response.status_code == 404
     mocked_installer.uninstall_content.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_an_extension_another_job_marked_failed_is_not_deleted(
+    client: AsyncClient, session: AsyncSession, mocked_installer
+):
+    repository_id, tag = await _register_repository(client)
+    response = await client.post(f"/extensions/install?repository_id={repository_id}&tag={tag}")
+    extension_id = UUID(response.headers["Location"].split("/")[-1])
+    db_extension = await crud.get_extension(session, extension_id=extension_id)
+    assert db_extension is not None
+    db_extension.status = ExtensionStatus.UNINSTALLING
+    for content in db_extension.contents:
+        content.status = ContentStatus.UNINSTALLED
+    await session.commit()
+
+    async with database.async_session() as other_session:
+        await crud.update_extension(
+            other_session, extension_id=extension_id, status=ExtensionStatus.UNINSTALLING_FAILED
+        )
+
+    with pytest.raises(Exception, match="was not deleted"):
+        await crud.delete_extension(session, extension_id=extension_id)
+
+    async with database.async_session() as other_session:
+        db_extension = await crud.get_extension(other_session, extension_id=extension_id)
+    assert db_extension is not None
+    assert db_extension.status is ExtensionStatus.UNINSTALLING_FAILED
+
+
+@pytest.mark.asyncio
+async def test_a_failed_delete_marks_the_uninstall_failed(client: AsyncClient, mocked_installer, monkeypatch):
+    repository_id, tag = await _register_repository(client)
+    response = await client.post(f"/extensions/install?repository_id={repository_id}&tag={tag}")
+    extension_location = response.headers["Location"]
+    monkeypatch.setattr(crud, "delete_extension", AsyncMock(side_effect=RuntimeError("database unavailable")))
+
+    with pytest.raises(RuntimeError):
+        await client.post(extension_location + "/uninstall")
+
+    response = await client.get(extension_location)
+    assert response.status_code == 200
+    assert response.json()["status"] == "uninstalling_failed"

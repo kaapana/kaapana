@@ -7,7 +7,11 @@ import type {
   QueryResponse,
 } from '../../../src/types/domain'
 
-export const VIEW_PATH = '/data-ui/'
+/** short_id of the project the shell has selected; served under its prefix like on the platform. */
+export const PROJECT = 'c0ffee42'
+export const VIEW_PATH = `/project/${PROJECT}/data-ui/`
+/** The view outside the shell, without a selected project. */
+export const STANDALONE_VIEW_PATH = '/data-ui/'
 
 // Mock shapes are the app's own src/types/domain.ts types, so a contract
 // change fails the type-check of this suite.

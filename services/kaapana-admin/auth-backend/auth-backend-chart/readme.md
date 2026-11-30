@@ -6,6 +6,15 @@
   `kaapana.ai/ui.*` annotations across all namespaces), including entries their
   roles cannot open. Accepted trade-off — only menu metadata leaks, the targets
   themselves stay gated.
+- `^/data-api/.*` and `^/storage-api/.*` are granted to every authenticated
+  user, like `^/dicom-web-filter/.*`. Both services verify the token and
+  enforce the project rights in it themselves. OPA sees the path with
+  `/project/<id>` stripped, so the grant covers the project-scoped routes
+  too; auth-backend still refuses a non-member's prefix and a prefix that
+  does not resolve.
+- `^/data-ui($|[/?])`, the view of those two services, is granted to every
+  user. `/workflow-ui` stays admin-only for now; opening it to users is a
+  follow-up together with workflow-api.
 
 ## Install
 ```bash

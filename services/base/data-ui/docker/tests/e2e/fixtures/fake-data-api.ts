@@ -43,6 +43,8 @@ interface Row {
   id: string
   dataset?: string
   notes?: number
+  /** Id of a PNG artifact under the key `scan`. */
+  image?: string
 }
 
 interface HeldRequests {
@@ -122,6 +124,15 @@ export async function installFakeDataApi(
           ? []
           : [{ key: 'dataset', data: { name: row.dataset }, artifacts: [] }]),
         ...(row.notes ? [{ key: 'note', data: { n: row.notes }, artifacts: [] }] : []),
+        ...(row.image
+          ? [
+              {
+                key: 'scan',
+                data: {},
+                artifacts: [{ id: row.image, filename: 'scan.png', content_type: 'image/png' }],
+              },
+            ]
+          : []),
       ],
     }
   }
@@ -348,8 +359,10 @@ export async function installFakeDataApi(
   let connect!: (socket: WebSocketRoute) => void
   let socket = new Promise<WebSocketRoute>((resolve) => (connect = resolve))
   let connections = 0
+  let socketUrl = ''
   await page.routeWebSocket(/\/data-api\/v1\/ws\/events$/, (ws) => {
     connections += 1
+    socketUrl = ws.url()
     connect(ws)
     socket = Promise.resolve(ws)
   })
@@ -397,8 +410,8 @@ export async function installFakeDataApi(
     calls,
     /** false answers `POST /entities/query/index` with 404, which switches the view to cursor paging. */
     indexStreaming: true,
-    entity(id: string) {
-      rows.push({ id })
+    entity(id: string, image?: string) {
+      rows.push({ id, image })
     },
     dataset(id: string, name: string) {
       rows.push({ id, dataset: name })
@@ -481,6 +494,8 @@ export async function installFakeDataApi(
     },
     /** Number of times the view has opened its event socket. */
     connections: () => connections,
+    /** URL of the event socket the view opened last. */
+    socketUrl: () => socketUrl,
     linkEvent(action: 'created' | 'deleted', link: EntityLink): EventMessage {
       const { id, source_id, target_id, link_type } = link
       return { resource: 'link', action, data: { id, source_id, target_id, link_type } }

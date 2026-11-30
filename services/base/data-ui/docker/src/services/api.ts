@@ -16,16 +16,22 @@ import type {
   QueryIndexRequest,
 } from '@/types/domain'
 import type { StorageFile, StorageLocation } from '@/types/storage'
+import { getProjectBase } from '@/services/projectBase'
 
 const configuredBaseUrl = import.meta.env.VITE_API_BASE_URL?.trim()
+// Under the project prefix the gateway sets the Project header, so data-api and storage-api narrow
+// every call to the selected project and create into it.
+export const DATA_API_BASE_URL = configuredBaseUrl
+  ? `${getProjectBase()}${configuredBaseUrl}`
+  : undefined
 
 const api = axios.create({
   // Use configured base URL when provided, otherwise rely on same-origin relative paths via Vite proxy
-  baseURL: configuredBaseUrl || undefined,
+  baseURL: DATA_API_BASE_URL,
 })
 
 // storage-api is served beside data-api on the platform origin.
-const STORAGE_API_BASE_URL = '/storage-api'
+const STORAGE_API_BASE_URL = `${getProjectBase()}/storage-api`
 
 const storageApi = axios.create({ baseURL: STORAGE_API_BASE_URL })
 
@@ -59,7 +65,7 @@ async function detailAsMessage(error: unknown) {
 api.interceptors.response.use(undefined, detailAsMessage)
 storageApi.interceptors.response.use(undefined, detailAsMessage)
 
-function buildAbsoluteUrl(path: string, base = configuredBaseUrl): string {
+function buildAbsoluteUrl(path: string, base = DATA_API_BASE_URL): string {
   const configuredBase = base?.trim()
 
   if (configuredBase && typeof window !== 'undefined') {

@@ -55,9 +55,7 @@ async def fetch_project(identifier: str) -> dict | None:
     return JSON *lists*, so a 2xx alone is not enough: the response must be a
     project object. Validate the shape before it can reach the trusted Project
     header — a Right/Role list or any non-project payload resolves to None,
-    treated exactly like not-found: no project is attached and the path stays
-    unstripped. That is not a policy deny (see auth_check); the guarantee is the
-    missing `Project` header and the 400 the service answers with.
+    treated exactly like not-found: auth_check refuses a service path under it.
     """
     # Bounded: this runs on the auth path of every project-scoped request, so
     # a hung AII must not hang the whole platform.
@@ -120,14 +118,14 @@ async def auth_check(request: Request, response: Response):
     }
     # The project context comes from the /project/<id>/... URL prefix. It is
     # stripped before policy evaluation so the OPA rules keep matching the
-    # plain service paths. An unresolvable id leaves the path UNSTRIPPED and
-    # attaches no project, so no `Project` header is set and the service's own
-    # `get_project` dependency answers 400. That missing header is what makes
-    # it safe -- NOT a policy miss: role `admin`'s catch-all `^/.*` in data.rego
-    # matches an unstripped /project/<bogus>/... path just fine. Requests
-    # without the prefix carry no project context at all: the URL is now the
-    # only source, the legacy `Project` cookie having gone with the UI that
-    # wrote it.
+    # plain service paths. A service path under an id that does not resolve
+    # (unknown id, AII error or timeout) is refused with 403: without the
+    # `Project` header data-api and storage-api serve an admin across all
+    # projects, and role `admin`'s catch-all `^/.*` in data.rego matches the
+    # unstripped path. The bare /project/<id> document instead goes to OPA
+    # unstripped. Requests without the prefix carry no project context at all:
+    # the URL is now the only source, the legacy `Project` cookie having gone
+    # with the UI that wrote it.
     #
     # Enrichment additionally requires a token. The bare /project/<id> shape
     # normalizes to requested_prefix "/", which auth-policies.rego allows
@@ -146,6 +144,8 @@ async def auth_check(request: Request, response: Response):
     # *response* header, so it never travels back to the client. Dropping the
     # exemption is not the fix: the shell document is served from that route.
     project_identifier, stripped_prefix = split_project_prefix(requested_prefix)
+    is_scoped_service_request = project_identifier is not None and stripped_prefix.partition("?")[0] != "/"
+    project = None
     try:
         if access_token is not None and project_identifier is not None:
             project = await fetch_project(project_identifier)
@@ -177,7 +177,6 @@ async def auth_check(request: Request, response: Response):
                 # token has no short_id, only id/name), so string comparison is
                 # robust. Fail closed -- a missing/null/malformed claim yields an
                 # empty member set, so a non-admin is denied rather than crashing.
-                is_scoped_service_request = stripped_prefix.partition("?")[0] != "/"
                 # `roles` must be a list before `in` is applied: on a str it
                 # matches substrings ("xadminx"), on a dict it matches keys —
                 # either would hand out admin and skip the check below — and a
@@ -199,14 +198,12 @@ async def auth_check(request: Request, response: Response):
                 input["input"]["project"] = project
                 input["input"]["requested_prefix"] = stripped_prefix
     except httpx.RequestError as e:
-        # No enrichment: the path stays unstripped and no project is attached.
-        # That is NOT a blanket deny. On the unstripped path `opa eval` measures
-        # allow=false for `user` and `project-manager`, so a non-admin's scoped
-        # request 403s at OPA -- but role `admin`'s catch-all `^/.*` matches it,
-        # so an admin's scoped request proceeds UNSCOPED and the service's own
-        # `get_project` answers 400 on the missing `Project` header.
         # Loud, because an AII outage breaks every project-scoped request.
         logger.warning(f"Could not fetch the project information from aii: {e}")
+
+    if is_scoped_service_request and project is None:
+        logger.warning(f"Project {project_identifier} did not resolve -> restricting access to {requested_prefix}")
+        return HTMLResponse(content=error_page, status_code=status.HTTP_403_FORBIDDEN)
 
     if await check_endpoint(input):
         message = f"Policies satisfied for {method} {requested_prefix} -> ok"

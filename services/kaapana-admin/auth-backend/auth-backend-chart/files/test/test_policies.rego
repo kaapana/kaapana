@@ -144,6 +144,38 @@ test_deny_user_extensions_api {
     not allow with input as {"access_token": {"realm_access" : {"roles": ["user"] } }, "requested_prefix": "/extensions-api/extensions", "method": "GET"}
 }
 
+# OPA sees the path with /project/<id> stripped, so these cover both routes.
+test_allow_user_data_and_storage_api {
+    allow with input as {"access_token": {"realm_access" : {"roles": ["user"] } }, "requested_prefix": "/data-api/v1/entities/query", "method": "POST"}
+    allow with input as {"access_token": {"realm_access" : {"roles": ["user"] } }, "requested_prefix": "/data-api/v1/entities/abc", "method": "DELETE"}
+    allow with input as {"access_token": {"realm_access" : {"roles": ["user"] } }, "requested_prefix": "/data-api/v1/ws/events", "method": "GET"}
+    allow with input as {"access_token": {"realm_access" : {"roles": ["user"] } }, "requested_prefix": "/storage-api/v1/entities/abc/upload", "method": "POST"}
+    allow with input as {"access_token": {"realm_access" : {"roles": ["user"] } }, "requested_prefix": "/storage-api/v1/entities/abc/locations/l1/download", "method": "GET"}
+}
+
+test_deny_user_paths_that_only_contain_data_or_storage_api {
+    not allow with input as {"access_token": {"realm_access" : {"roles": ["user"] } }, "requested_prefix": "/project/c0ffee42/data-api/v1/entities/query", "method": "POST"}
+    not allow with input as {"access_token": {"realm_access" : {"roles": ["user"] } }, "requested_prefix": "/workflow-api/data-api/x", "method": "GET"}
+    not allow with input as {"access_token": {"realm_access" : {"roles": ["user"] } }, "requested_prefix": "/storage-x/y", "method": "GET"}
+}
+
+test_deny_data_and_storage_api_without_user_role {
+    not allow with input as {"requested_prefix": "/data-api/v1/entities/query", "method": "POST"}
+    not allow with input as {"access_token": {"realm_access" : {"roles": [] } }, "requested_prefix": "/storage-api/v1/download", "method": "POST"}
+    not allow with input as {"access_token": {"realm_access" : {"roles": ["project-manager"] } }, "requested_prefix": "/data-api/v1/entities/query", "method": "POST"}
+}
+
+test_allow_user_data_ui {
+    allow with input as {"access_token": {"realm_access" : {"roles": ["user"] } }, "requested_prefix": "/data-ui/", "method": "GET"}
+    allow with input as {"access_token": {"realm_access" : {"roles": ["user"] } }, "requested_prefix": "/data-ui/assets/x.js", "method": "GET"}
+}
+
+test_deny_user_workflow_ui_and_look_alikes_of_data_ui {
+    not allow with input as {"access_token": {"realm_access" : {"roles": ["user"] } }, "requested_prefix": "/workflow-ui/workflows", "method": "GET"}
+    not allow with input as {"access_token": {"realm_access" : {"roles": ["user"] } }, "requested_prefix": "/data-uix", "method": "GET"}
+    not allow with input as {"access_token": {"realm_access" : {"roles": ["user"] } }, "requested_prefix": "/workflow-ui/data-ui/x", "method": "GET"}
+}
+
 # split_project_prefix normalizes /project/<id>?<query> to "/?<query>"; the
 # bare-root rule must accept that, or every shell deep link is a 403.
 test_allow_shell_root_with_query {

@@ -9,8 +9,11 @@
 //
 // The data-api is reached through the platform reverse proxy at /data-api; the
 // browser is already authenticated by the platform, so no token wiring here.
+// Under the shell's /project/<short_id> prefix the gateway sets the Project
+// header, so previews and resolved selections stay inside the selected project.
 
 import axios from 'axios'
+import { getProjectBase } from '@kaapana/base-ui'
 import type {
   DataEntity,
   JsonSchema,
@@ -27,7 +30,8 @@ interface QueryIndexResponse {
   total_count: number
 }
 
-const DATA_API_BASE = (import.meta.env.VITE_DATA_API_URL || '/data-api').replace(/\/$/, '')
+const DATA_API_BASE =
+  getProjectBase() + (import.meta.env.VITE_DATA_API_URL || '/data-api').replace(/\/$/, '')
 
 const dataApiClient = axios.create({
   baseURL: DATA_API_BASE,

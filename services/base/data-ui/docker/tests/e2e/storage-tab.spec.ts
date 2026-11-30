@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
-import { VIEW_PATH } from './fixtures/mock-backend'
+import { PROJECT, VIEW_PATH } from './fixtures/mock-backend'
 import { installFakeDataApi } from './fixtures/fake-data-api'
 import { installFakeStorageApi, type FakeLocation } from './fixtures/fake-storage-api'
 
@@ -118,7 +118,7 @@ test.describe('storage tab', () => {
       s3Location('loc/b'),
     ])
     const origin = new URL(page.url()).origin
-    const base = `${origin}/storage-api/v1/entities/${ENTITY}/locations`
+    const base = `${origin}/project/${PROJECT}/storage-api/v1/entities/${ENTITY}/locations`
 
     const links = rows(page).getByRole('link', { name: 'Download location' })
     await expect(links.nth(0)).toHaveAttribute('href', `${base}/loc-a/download`)

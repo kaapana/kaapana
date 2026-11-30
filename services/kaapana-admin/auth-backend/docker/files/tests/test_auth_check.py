@@ -9,6 +9,7 @@ guards (shape validation, deny-safe fetch failures, auth gating).
 import asyncio
 import json
 
+import httpx
 import jwt
 import main
 import pytest
@@ -57,52 +58,87 @@ def _auth_check(uri, *, token=TOKEN, extra_headers=None):
     return client.get("/auth-check", headers=headers)
 
 
-def test_resolved_project_strips_prefix_and_sets_header(monkeypatch, opa_recorder):
+@pytest.mark.parametrize(
+    "uri, expected_prefix",
+    [
+        ("/project/11111111/data-gallery-ui?limit=10", "/data-gallery-ui?limit=10"),
+        ("/project/11111111/data-api/v1/ws/events", "/data-api/v1/ws/events"),
+        ("/project/11111111/storage-api/v1/entities/abc/upload", "/storage-api/v1/entities/abc/upload"),
+    ],
+)
+def test_resolved_project_strips_prefix_and_sets_header(monkeypatch, opa_recorder, uri, expected_prefix):
     async def fake_fetch(identifier):
         assert identifier == "11111111"
         return PROJECT
 
     monkeypatch.setattr(main, "fetch_project", fake_fetch)
 
-    resp = _auth_check("/project/11111111/data-gallery-ui?limit=10")
+    resp = _auth_check(uri)
 
     assert resp.status_code == 200
-    assert opa_recorder["input"]["requested_prefix"] == "/data-gallery-ui?limit=10"
+    assert opa_recorder["input"]["requested_prefix"] == expected_prefix
     assert opa_recorder["input"]["project"] == PROJECT
     # (c) Project header present only when a project was resolved.
     assert json.loads(resp.headers["Project"]) == PROJECT
 
 
-def test_unresolvable_id_leaves_prefix_unstripped_and_no_header(monkeypatch, opa_recorder):
-    # (a) authenticated so the finding-2 gate does not mask the None path:
-    # this isolates fetch_project returning None (unknown id).
-    async def fake_fetch(identifier):
-        return None
+def _aii_answers(monkeypatch, answer):
+    """AII's answer to the real fetch_project: an httpx.Response, or an exception to raise."""
 
-    monkeypatch.setattr(main, "fetch_project", fake_fetch)
+    async def fake_get(url, timeout=None):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
-    resp = _auth_check("/project/deadbeef/data-gallery-ui")
-
-    assert resp.status_code == 200
-    assert opa_recorder["input"]["requested_prefix"] == "/project/deadbeef/data-gallery-ui"
-    assert "project" not in opa_recorder["input"]
-    assert "Project" not in resp.headers
+    monkeypatch.setattr(main.client, "get", fake_get)
 
 
-def test_aii_request_exception_is_deny_safe(monkeypatch, opa_recorder):
-    # (b) AII unreachable -> no enrichment; request is still evaluated, and
-    # with the path unstripped the (mocked) policy denies -> 403.
-    async def boom(identifier):
-        raise main.httpx.RequestError("aii down")
+UNRESOLVED = pytest.mark.parametrize(
+    "answer",
+    [
+        httpx.Response(404, json={"detail": "Project not found"}),
+        httpx.Response(503),
+        httpx.ReadTimeout("aii timed out"),
+        httpx.ConnectError("aii down"),
+    ],
+    ids=["unknown-id", "aii-5xx", "aii-timeout", "aii-down"],
+)
 
-    monkeypatch.setattr(main, "fetch_project", boom)
-    opa_recorder["decision"] = False
 
-    resp = _auth_check("/project/11111111/data-gallery-ui")
+@UNRESOLVED
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "/project/deadbeef/data-gallery-ui",
+        "/project/deadbeef/data-api/v1/entities/query",
+        "/project/deadbeef/data-api/v1/ws/events",
+        "/project/deadbeef/storage-api/v1/download",
+    ],
+)
+def test_service_path_under_unresolved_project_is_denied(monkeypatch, opa_recorder, answer, uri):
+    # An admin, whom OPA allows everything: without the Project header data-api would serve all projects.
+    _aii_answers(monkeypatch, answer)
+
+    resp = _auth_check(uri, token=ADMIN_TOKEN)
 
     assert resp.status_code == 403
-    assert opa_recorder["input"]["requested_prefix"] == "/project/11111111/data-gallery-ui"
+    assert "Project" not in resp.headers
+    assert "input" not in opa_recorder
+
+
+@UNRESOLVED
+@pytest.mark.parametrize("uri", ["/project/stale", "/project/stale/", "/project/stale?x=1"])
+@pytest.mark.parametrize("decision", [True, False])
+def test_bare_document_of_unresolved_project_is_left_to_opa(monkeypatch, opa_recorder, answer, uri, decision):
+    _aii_answers(monkeypatch, answer)
+    opa_recorder["decision"] = decision
+
+    resp = _auth_check(uri, token=ADMIN_TOKEN)
+
+    assert resp.status_code == (200 if decision else 403)
+    assert opa_recorder["input"]["requested_prefix"] == uri
     assert "project" not in opa_recorder["input"]
+    assert "Project" not in resp.headers
 
 
 def test_aii_list_response_is_not_treated_as_project(monkeypatch, opa_recorder):
@@ -121,9 +157,7 @@ def test_aii_list_response_is_not_treated_as_project(monkeypatch, opa_recorder):
 
     resp = _auth_check("/project/rights/x")
 
-    assert resp.status_code == 200
-    assert opa_recorder["input"]["requested_prefix"] == "/project/rights/x"
-    assert "project" not in opa_recorder["input"]
+    assert resp.status_code == 403
     assert "Project" not in resp.headers
 
 
@@ -140,17 +174,23 @@ def test_unauthenticated_request_is_not_enriched(monkeypatch, opa_recorder):
 
     resp = _auth_check("/project/11111111/data-gallery-ui", token=None)
 
-    assert resp.status_code == 200
+    assert resp.status_code == 403
     assert called is False
-    assert opa_recorder["input"]["requested_prefix"] == "/project/11111111/data-gallery-ui"
-    assert "project" not in opa_recorder["input"]
     assert "Project" not in resp.headers
 
 
 # --- gateway membership enforcement (finding-3 fix) ---
 
 
-def test_non_member_scoped_service_request_is_denied(monkeypatch, opa_recorder):
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "/project/11111111/data-gallery-ui",
+        "/project/11111111/data-api/v1/ws/events",
+        "/project/11111111/storage-api/v1/download",
+    ],
+)
+def test_non_member_scoped_service_request_is_denied(monkeypatch, opa_recorder, uri):
     # Non-admin who is not a member of the resolved project: 403 before OPA,
     # and crucially no Project header leaked in the response.
     async def fake_fetch(identifier):
@@ -158,7 +198,7 @@ def test_non_member_scoped_service_request_is_denied(monkeypatch, opa_recorder):
 
     monkeypatch.setattr(main, "fetch_project", fake_fetch)
 
-    resp = _auth_check("/project/11111111/data-gallery-ui", token=NON_MEMBER_TOKEN)
+    resp = _auth_check(uri, token=NON_MEMBER_TOKEN)
 
     assert resp.status_code == 403
     assert "Project" not in resp.headers

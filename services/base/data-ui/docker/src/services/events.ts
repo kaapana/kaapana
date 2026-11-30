@@ -1,4 +1,5 @@
 import type { EventMessage } from '@/types/domain'
+import { DATA_API_BASE_URL } from '@/services/api'
 
 export interface EventStreamHandle {
   start(): void
@@ -13,7 +14,7 @@ interface EventStreamOptions {
 const DEFAULT_RECONNECT_DELAY = 2000
 
 function buildWebSocketUrl(): string {
-  const configuredBase = import.meta.env.VITE_API_BASE_URL?.trim()
+  const configuredBase = DATA_API_BASE_URL
 
   if (configuredBase && typeof window !== 'undefined') {
     // Ensure base URL ends with / so path segments are appended, not replaced

@@ -26,6 +26,8 @@ allowed_user_endpoints := [
     {"path": "^/minio-console.*", "methods": ["GET","POST","PUT","DELETE"]},
     {"path": "^/ohif.*", "methods": ["GET","POST","PUT","DELETE"]},
     {"path": "^/dicom-web-filter/.*", "methods": ["GET","POST","PUT","DELETE"]},
+    {"path": "^/data-api/.*", "methods": ["GET","POST","PUT","DELETE"]},
+    {"path": "^/storage-api/.*", "methods": ["GET","POST","PUT","DELETE"]},
     {"path": "^/meta/.*", "methods": ["GET","POST","PUT","DELETE"]},
     {"path": "^/slim.*", "methods": ["GET","POST","PUT","DELETE"]},
     {"path": "^/mitk-workbench-chart-.*", "methods": ["GET","POST","PUT","DELETE"]},
@@ -61,6 +63,7 @@ allowed_user_endpoints := [
     {"path": "^/results-ui", "methods": ["GET","POST","PUT","DELETE"]},
     {"path": "^/app-ui", "methods": ["GET","POST","PUT","DELETE"]},
     {"path": "^/extensions-ui", "methods": ["GET","POST","PUT","DELETE"]},
+    {"path": "^/data-ui($|[/?])", "methods": ["GET","POST","PUT","DELETE"]},
     {"path": "^/web/workflows/.*", "methods": ["GET","POST","PUT","DELETE"]},
     {"path": "^/web/-/extensions", "methods": ["GET","POST","PUT","DELETE"]},
     # prefix-less shell routes (/web/* kept above only for old bookmarks);

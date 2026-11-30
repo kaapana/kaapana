@@ -9,6 +9,7 @@ Kaapana contains strong authorization features that allow to control access to t
     * DICOM Data stored in PACS
     * Files stored in MinIO
     * Metadata stored in OpenSearch
+    * Entities and stored files of the Data API (see :ref:`concepts_data_access_model`)
 * Objects
     * Workflows
     * Jobs 
@@ -44,7 +45,7 @@ Two Levels of Roles
 Kaapana has two role types:
 
 * **Realm roles** -- ``user``, ``project-manager``, ``admin``. Global, assigned via :ref:`Keycloak group membership<keycloak_groups>`. ``user`` is the default role for every account. ``admin`` grants unrestricted access to all projects and platform features. ``project-manager`` grants access to the project-managing API (``System > Projects``); rarely assigned without ``admin``.
-* **Project roles** -- ``scientist``, ``principal-investigator`` by default. Assigned per project: a user can hold a different project role in each project. Each project role maps to a fixed set of :ref:`AII rights<aii>`.
+* **Project roles** -- ``scientist``, ``principal-investigator`` and ``viewer`` (read-only access to Data API entities and their files) by default. Assigned per project: a user can hold a different project role in each project. Each project role maps to a fixed set of :ref:`AII rights<aii>`.
 
 A realm role determines which projects and platform areas a user can reach. A project role determines what a user can do inside a project they have access to. ``admin`` bypasses project-role checks (see note below).
 

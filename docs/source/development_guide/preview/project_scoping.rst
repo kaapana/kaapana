@@ -40,11 +40,9 @@ forward-auth middleware, which calls **auth-backend**:
    has run yet and nothing sets ``x-forwarded-prefix``; a client-supplied value
    must never influence authorization.
 2. On a match it resolves the id via AII, and validates that the response really
-   is a project object. An unresolvable id leaves the path **unstripped** and
-   attaches no project, so the service receives no ``Project`` header and its
-   ``get_project`` dependency answers **400**. That missing header is what makes
-   it safe — *not* a policy miss: role ``admin``'s catch-all ``^/.*`` matches an
-   unstripped ``/project/<bogus>/…`` path.
+   is a project object. A service path under an id that does not resolve
+   (unknown id, AII error or timeout) is refused with **403** at the gateway;
+   only the bare ``/project/<id>`` document still goes to OPA.
 
    Enrichment additionally requires an access token, and the URL prefix is now
    the only thing that triggers it (see the note below), so an unauthenticated
@@ -71,8 +69,8 @@ forward-auth middleware, which calls **auth-backend**:
    service's own strip-prefix) remove both URL prefixes, so the service
    receives the plain path plus the trusted, enriched ``Project`` header.
 
-Services never parse URLs or query AII themselves — they read the ``Project``
-request header (see ``kaapana-backend``'s ``get_project`` dependency for the
+Services never parse URLs or query AII themselves to find their scope — they
+read the ``Project`` request header (see ``kaapana-backend``'s ``get_project`` dependency for the
 canonical example).
 
 .. warning::
@@ -147,10 +145,16 @@ In the service, read the project from the enriched header:
        return json.loads(project_header)
 
 Currently scoped services: ``kaapana-backend``, ``kube-helm-api``,
-``workflow-api`` and ``dicom-web-filter``, which read the header; the two
+``workflow-api`` and ``dicom-web-filter``, which read the header; ``data-api``
+and ``storage-api`` (see below); the two
 ``path``-scoped viewers ``ohif`` and ``slim`` (below); and every UI served
-under the prefix — the ``portal-ui`` shell and the nine ``*-ui`` view charts,
+under the prefix — the ``portal-ui`` shell and the ``*-ui`` view charts,
 which take their scope from their own document URL rather than from the header.
+
+``data-api`` and ``storage-api`` narrow to the header's project but also answer
+without one (see :ref:`concepts_data_access_model`). The UIs that call them write
+the prefix themselves; ``@kaapana/base-ui``'s ``httpClient`` and the Python
+client's ``KaapanaApiService`` leave them out and send them unprefixed.
 
 OHIF and Slim are ``path``-scoped viewers: their document URL decides the scope.
 Served under ``/project/<id>/ohif/`` or ``/project/<id>/slim/`` their runtime

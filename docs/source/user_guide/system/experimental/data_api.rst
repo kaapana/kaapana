@@ -72,3 +72,4 @@ More details
 ************
 
 - Concept, data model, query model and implementation notes: ``services/base/data-api/README.md``.
+- Access control (rights, project scope, Storage API): :ref:`concepts_data_access_model`.

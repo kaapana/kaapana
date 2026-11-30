@@ -1,5 +1,4 @@
 import asyncio
-import time
 from uuid import UUID, uuid4
 
 import pytest
@@ -7,6 +6,7 @@ from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 from v1.routers.installation.background_jobs import install_extension_background_task
 from v1.services.database import crud, database
+from v1.services.database.models import ContentStatus, ExtensionStatus
 
 
 @pytest.mark.asyncio
@@ -63,16 +63,8 @@ async def test_post_repo_read_extensions_install_extension(client: AsyncClient, 
 
 @pytest.mark.asyncio
 async def test_post_repo_read_extensions_install_extension_uninstall_extension(
-    client: AsyncClient, session: AsyncSession, mocked_installer, monkeypatch
+    client: AsyncClient, session: AsyncSession, mocked_installer
 ):
-
-    ### Patch asyncio.sleep
-    ### Otherwise the background task uninstall takes 30 seconds
-    async def fast_sleep(seconds):
-        pass
-
-    monkeypatch.setattr(asyncio, "sleep", fast_sleep)
-
     response = await client.post(
         "/repositories",
         json={
@@ -108,11 +100,8 @@ async def test_post_repo_read_extensions_install_extension_uninstall_extension(
     db_extension = await crud.get_extension(session, extension_id=UUID(extension["id"]))
     assert db_extension is not None
     content_ids = [content.id for content in db_extension.contents]
-    t0 = time.time()
     response = await client.post(extension_location + "/uninstall")
     assert response.status_code == 202
-
-    assert abs(t0 - time.time()) < 2
 
     response = await client.get(extension_location)
     assert response.status_code == 404
@@ -253,3 +242,75 @@ async def test_a_download_whose_repository_was_removed_fails_and_can_be_uninstal
 
     response = await client.post(f"/extensions/{db_extension.id}/uninstall")
     assert response.status_code == 202
+
+
+async def _register_repository(client: AsyncClient) -> tuple[str, str]:
+    response = await client.post(
+        "/repositories",
+        json={
+            "name": "Test Repository",
+            "description": "",
+            "username": "test",
+            "password": "test",
+            "repository_url": "https://example.com/oci",
+        },
+    )
+    assert response.status_code == 201
+    location = response.headers["Location"]
+    repository_id = (await client.get(location)).json()["id"]
+    tag = (await client.get(location + "/extensions")).json()[0]
+    return repository_id, tag
+
+
+@pytest.mark.asyncio
+async def test_extension_can_be_installed_again_right_after_uninstall(client: AsyncClient, mocked_installer):
+    repository_id, tag = await _register_repository(client)
+
+    response = await client.post(f"/extensions/install?repository_id={repository_id}&tag={tag}")
+    assert response.status_code == 201
+    response = await asyncio.wait_for(client.post(response.headers["Location"] + "/uninstall"), timeout=5)
+    assert response.status_code == 202
+
+    response = await client.post(f"/extensions/install?repository_id={repository_id}&tag={tag}")
+    assert response.status_code == 201
+    response = await client.get(response.headers["Location"])
+    assert response.json()["status"] == "installed"
+
+
+@pytest.mark.asyncio
+async def test_failed_uninstall_keeps_the_extension(client: AsyncClient, mocked_installer):
+    repository_id, tag = await _register_repository(client)
+    response = await client.post(f"/extensions/install?repository_id={repository_id}&tag={tag}")
+    extension_location = response.headers["Location"]
+    mocked_installer.uninstall_content.side_effect = RuntimeError("workflow API unavailable")
+
+    with pytest.raises(ExceptionGroup):
+        await client.post(extension_location + "/uninstall")
+
+    response = await client.get(extension_location)
+    assert response.status_code == 200
+    assert response.json()["status"] == "uninstalling_failed"
+    assert [content["status"] for content in response.json()["contents"]] == ["uninstallation_failed"]
+
+
+@pytest.mark.asyncio
+async def test_uninstall_interrupted_before_the_delete_can_be_retried(
+    client: AsyncClient, session: AsyncSession, mocked_installer
+):
+    repository_id, tag = await _register_repository(client)
+    response = await client.post(f"/extensions/install?repository_id={repository_id}&tag={tag}")
+    extension_location = response.headers["Location"]
+    db_extension = await crud.get_extension(session, extension_id=UUID(extension_location.split("/")[-1]))
+    assert db_extension is not None
+    db_extension.status = ExtensionStatus.UNINSTALLING
+    for content in db_extension.contents:
+        content.status = ContentStatus.UNINSTALLED
+    await session.commit()
+    mocked_installer.uninstall_content.reset_mock()
+
+    response = await client.post(extension_location + "/uninstall")
+    assert response.status_code == 202
+
+    response = await client.get(extension_location)
+    assert response.status_code == 404
+    mocked_installer.uninstall_content.assert_not_awaited()

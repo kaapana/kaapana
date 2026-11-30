@@ -13,6 +13,7 @@ from app.models import S3Locator
 from app.services.backends.base import StorageError
 from conftest import DCM4CHEE, ENTITY, MINIO, PROJECT, ScriptedBackend, dicom_file
 from fastapi.testclient import TestClient
+from tokens import admin_headers, token
 
 pytestmark = pytest.mark.usefixtures("stores", "data_api", "locations")
 
@@ -29,7 +30,7 @@ def _upload(entity_id=ENTITY, files=(("model.bin", b"weights"),), headers=None, 
         f"/v1/entities/{entity_id}/upload",
         data=_descriptor(**descriptor),
         files=[("files", (name, content, "application/octet-stream")) for name, content in files],
-        headers=headers,
+        headers=admin_headers() if headers is None else headers,
     )
 
 
@@ -69,16 +70,14 @@ def test_upload_that_fails_records_no_location(stores, locations) -> None:
     assert locations == []
 
 
-@pytest.mark.parametrize(
-    "headers, token",
-    [({"x-forwarded-access-token": "tok-1"}, "tok-1"), ({"Authorization": "Bearer tok-2"}, "tok-2"), ({}, None)],
-)
-def test_upload_looks_the_entity_up_with_the_caller_token(data_api, headers, token) -> None:
-    assert _upload(headers=headers).status_code == 200
+@pytest.mark.parametrize("header", ["x-forwarded-access-token", "Authorization"])
+def test_upload_looks_the_entity_up_with_the_caller_token(data_api, header) -> None:
+    sent = token(admin=True)
+    assert _upload(headers={header: f"Bearer {sent}" if header == "Authorization" else sent}).status_code == 200
 
     [lookup] = data_api.requests
     assert lookup.url == f"http://data-api.services.svc/v1/entities/{ENTITY}?metadata_keys=permissions"
-    assert lookup.headers.get("x-forwarded-access-token") == token
+    assert lookup.headers.get("x-forwarded-access-token") == sent
 
 
 def test_upload_for_an_unknown_entity_is_404_before_anything_is_written(s3, locations) -> None:
@@ -412,7 +411,9 @@ def test_upload_logs_only_store_side_failures(stores, caplog, status, logged) ->
     "descriptor", ['{"store": "minio", "bucket": "b"}', '{"unit": "files"}', '{"immutable": "maybe"}', "not-json"]
 )
 def test_upload_rejects_invalid_descriptor(s3, descriptor) -> None:
-    resp = TestClient(app).post(_URL, data={"descriptor": descriptor}, files=[("files", ("f.bin", b"x"))])
+    resp = TestClient(app, headers=admin_headers()).post(
+        _URL, data={"descriptor": descriptor}, files=[("files", ("f.bin", b"x"))]
+    )
 
     assert resp.status_code == 422
     assert resp.json()["detail"].startswith("Invalid descriptor")
@@ -427,7 +428,7 @@ def _limit(monkeypatch, max_upload_bytes: int) -> None:
 
 
 _BOUNDARY = "b0undary"
-_HEADERS = {"content-type": f"multipart/form-data; boundary={_BOUNDARY}", "x-forwarded-access-token": "tok"}
+_HEADERS = {"content-type": f"multipart/form-data; boundary={_BOUNDARY}", "x-forwarded-access-token": token(admin=True)}
 
 
 def _field(name: str, value: bytes) -> bytes:
@@ -642,7 +643,9 @@ def test_uploads_beyond_the_limit_wait_and_leave_threads_for_other_requests(monk
             uploads.append(asyncio.ensure_future(client.post(_URL, content=chunks(), headers=_HEADERS)))
             await asyncio.sleep(0.5)
             health = await asyncio.wait_for(client.get("/v1/health"), 2)
-            download = await asyncio.wait_for(client.post("/v1/download", json={"entity_ids": [ENTITY]}), 2)
+            download = await asyncio.wait_for(
+                client.post("/v1/download", json={"entity_ids": [ENTITY]}, headers=admin_headers()), 2
+            )
             running, pulled_while_waiting = len(stored), len(pulled)
             release.set()
             answers = await asyncio.gather(*uploads)

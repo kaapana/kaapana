@@ -30,6 +30,9 @@ services:
       - STORE_REGISTRY_FILE=/etc/storage-api/stores.yaml
       - DATA_API_URL=http://data-api.services.svc/v1
       - AII_URL=http://aii-service.services.svc:8080
+      # Every route but /health needs a token from this Keycloak. Its JWKS URL is at the platform hostname: with a
+      # self-signed platform certificate, mount it and set OPENID_CA_FILE to its path.
+      - OPENID_CONFIG_URL=http://keycloak-external-service.admin.svc:80/auth/realms/kaapana/.well-known/openid-configuration
     configs:
       - source: stores
         target: /etc/storage-api/stores.yaml

@@ -351,6 +351,27 @@ test.describe('storage tab', () => {
     })
   }
 
+  test('says why a 403 of storage-api hides the files instead of showing an error', async ({
+    page,
+  }) => {
+    const data = await installFakeDataApi(page)
+    data.entity(ENTITY)
+    await page.route('**/storage-api/**', (route) =>
+      route.fulfill({ status: 403, json: { detail: 'DATA_READ is not granted in project p' } }),
+    )
+    await page.goto(VIEW_PATH)
+    await page.locator('.entity-card').getByRole('button', { name: 'View details' }).click()
+    const detail = page.getByRole('dialog')
+    await detail.getByRole('tab', { name: 'Storage' }).click()
+
+    await expect(
+      detail.getByText(
+        'You can see this entity but not its files: that needs the data read right in its project.',
+      ),
+    ).toBeVisible()
+    await expect(detail.getByText(/Could not load/)).toHaveCount(0)
+  })
+
   test('shows that no locations are recorded', async ({ page }) => {
     await openStorageTab(page, [])
 

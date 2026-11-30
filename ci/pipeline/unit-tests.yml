@@ -301,6 +301,8 @@ data_api_service_tests:
 ##############################################
 # Own job: the database tests need a real Postgres, and the service resolves
 # entities through the data_api client, which its image gets from the base image.
+# The app verifies tokens against the test OpenID provider tests/tokens.py
+# serves in-process, so no provider process is started here.
 storage_api_service_tests:
   extends: .pytest_template
   services:
@@ -317,7 +319,7 @@ storage_api_service_tests:
     no_proxy: "localhost,127.0.0.1,postgres,.dkfz.de,.dkfz-heidelberg.de"
   script:
     - pip install -r $KAAPANA_DIR/services/base/storage-api/docker/tests/requirements.txt
-        "$KAAPANA_DIR/data-processing/base-images/base-python-cpu/files/data_api"
+        "$KAAPANA_DIR/data-processing/base-images/base-python-cpu/files/data_api[auth]"
     - (cd $KAAPANA_DIR/services/base/storage-api/docker && DATABASE_URL=$STORAGE_API_TEST_DATABASE_URL python -m alembic upgrade head)
     # -ra names each skipped or failed test; in CI the suite's conftest fails
     # the run on any skip

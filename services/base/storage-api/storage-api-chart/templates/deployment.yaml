@@ -55,6 +55,14 @@ spec:
         # Also sets the multipart part size (cap / 10000, at least 8 MiB); an S3 upload holds about five parts in memory.
         - name: MAX_UPLOAD_BYTES
           value: "10737418240"
+        # Token verification; the discovery document names the issuer and the JWKS URL, the latter at the
+        # platform hostname, so the platform certificate must be trusted.
+        - name: OPENID_CONFIG_URL
+          value: "http://keycloak-external-service.{{ .Values.global.admin_namespace }}.svc:80/auth/realms/kaapana/.well-known/openid-configuration"
+        - name: OPENID_AUDIENCE
+          value: "kaapana"
+        - name: OPENID_CA_FILE
+          value: /etc/certs/kaapana.pem
 {{- if .Values.global.dev_files }}
         - name: DEV_FILES
           value: "True"
@@ -65,6 +73,9 @@ spec:
         - name: stores
           mountPath: /etc/storage-api
           readOnly: true
+        - name: kaapana-cert
+          mountPath: /etc/certs/kaapana.pem
+          subPath: tls.crt
 {{- if .Values.global.dev_files }}
         - name: storage-api-dev
           mountPath: /app
@@ -87,6 +98,10 @@ spec:
       - name: stores
         secret:
           secretName: storage-api-stores
+      - name: kaapana-cert
+        secret:
+          secretName: certificate
+          defaultMode: 420
 {{- if .Values.global.dev_files }}
       - name: storage-api-dev
         persistentVolumeClaim:

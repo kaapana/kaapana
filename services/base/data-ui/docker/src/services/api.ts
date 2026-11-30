@@ -267,7 +267,7 @@ function storageFilePath(entityId: string, locationId: string, path: string): st
   return `${storageLocationPath(entityId, locationId)}/files/${segments}`
 }
 
-// Until storage-api has an ingress, the platform may answer its paths with an HTML page.
+// The platform may answer a path with an HTML page instead of the API's JSON.
 function asList<T>(data: unknown): T[] {
   if (!Array.isArray(data)) {
     throw new Error('storage-api did not answer with a list')

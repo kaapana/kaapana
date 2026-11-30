@@ -17,10 +17,16 @@ from app.models import DownloadRequest
 from app.services.backends.base import StorageError
 from conftest import ENTITY, MINIO, PROJECT, ListSession, ScriptedBackend
 from fastapi.testclient import TestClient
+from tokens import admin_access, admin_headers, token
 
 pytestmark = pytest.mark.usefixtures("stores", "data_api", "locations")
 
 _BODY = {"entity_ids": [ENTITY]}
+_TOKEN = token(admin=True)
+
+
+def _client(**kwargs) -> TestClient:
+    return TestClient(app, headers=admin_headers(), **kwargs)
 
 
 def _located(locations, entity_id=ENTITY, store="minio", **locator) -> None:
@@ -52,7 +58,7 @@ def test_download_streams_every_location_of_the_entities_in_request_order(s3, da
     _located(locations, other, key="p/o/report.txt", is_prefix=False)
     _located(locations, key="p/e/", is_prefix=True)
 
-    resp = TestClient(app).post("/v1/download", json={"entity_ids": [ENTITY, other], "format": format})
+    resp = _client().post("/v1/download", json={"entity_ids": [ENTITY, other], "format": format})
 
     assert resp.status_code == 200
     expected = {f"{ENTITY}/model.bin": b"weights", f"{ENTITY}/sub/layer.bin": b"L1", f"{other}/report.txt": b"report"}
@@ -69,12 +75,12 @@ def test_download_streams_every_location_of_the_entities_in_request_order(s3, da
 
 def test_download_names_uploaded_files_by_their_path(s3, locations) -> None:
     for path in ("a/x", "b/x"):
-        resp = TestClient(app).post(
+        resp = _client().post(
             f"/v1/entities/{ENTITY}/upload", data={"descriptor": '{"unit": "file"}'}, files=[("files", (path, path))]
         )
         assert resp.status_code == 200
 
-    resp = TestClient(app).post("/v1/download", json=_BODY)
+    resp = _client().post("/v1/download", json=_BODY)
 
     with tarfile.open(fileobj=io.BytesIO(resp.content), mode="r") as tar:
         assert {name: tar.extractfile(name).read() for name in tar.getnames()} == {
@@ -89,7 +95,7 @@ def test_download_takes_a_name_from_the_newest_location_that_has_it(s3, location
     _located(locations, key="p/e/", is_prefix=True)
     _located(locations, key="q/e/x", is_prefix=False)
 
-    resp = TestClient(app).post("/v1/download", json={**_BODY, "format": format})
+    resp = _client().post("/v1/download", json={**_BODY, "format": format})
 
     expected = {f"{ENTITY}/x": b"newer", f"{ENTITY}/y": b"y"}
     if format == "tar":
@@ -135,7 +141,7 @@ def test_download_reads_only_the_stores_of_the_highest_precedence(s3, install_st
     for store in ("a", "b") if newer == "b" else ("b", "a"):
         _located(locations, store=store, key=f"{store}/1/", is_prefix=True)
 
-    resp = TestClient(app).post("/v1/download", json=_BODY)
+    resp = _client().post("/v1/download", json=_BODY)
 
     assert _members(resp) == {f"{ENTITY}/x": b"a", f"{ENTITY}/w": b"a"}
     assert fetched == ["a"]
@@ -147,7 +153,7 @@ def test_download_merges_stores_of_equal_precedence_newest_location_first(s3, in
     _located(locations, store="a", key="a/1/", is_prefix=True)
     _located(locations, store="b", key="b/1/", is_prefix=True)
 
-    resp = TestClient(app).post("/v1/download", json=_BODY)
+    resp = _client().post("/v1/download", json=_BODY)
 
     assert _members(resp) == {f"{ENTITY}/x": b"b", f"{ENTITY}/y": b"b", f"{ENTITY}/w": b"a"}
     assert fetched == ["b", "a"]
@@ -161,7 +167,7 @@ def test_download_takes_the_top_stores_of_each_entity_on_its_own(s3, install_sto
     _located(locations, store="b", key="b/1/", is_prefix=True)
     _located(locations, other, store="b", key="b/2/", is_prefix=True)
 
-    resp = TestClient(app).post("/v1/download", json={"entity_ids": [ENTITY, other]})
+    resp = _client().post("/v1/download", json={"entity_ids": [ENTITY, other]})
 
     assert _members(resp) == {f"{ENTITY}/x": b"a", f"{other}/y": b"b"}
     assert fetched == ["a", "b"]
@@ -189,14 +195,14 @@ def test_download_releases_the_database_session_before_streaming(stores, locatio
     _serving(stores, locations, fetch)
     app.dependency_overrides[get_async_db] = session
 
-    assert TestClient(app).post("/v1/download", json=_BODY).status_code == 200
+    assert _client().post("/v1/download", json=_BODY).status_code == 200
     assert events == ["session closed", "streamed"]
 
 
 def test_download_takes_each_entity_once(stores, data_api, locations) -> None:
     _serving(stores, locations, _names(["f.bin"]))
 
-    resp = TestClient(app).post("/v1/download", json={"entity_ids": [ENTITY, ENTITY]})
+    resp = _client().post("/v1/download", json={"entity_ids": [ENTITY, ENTITY]})
 
     with tarfile.open(fileobj=io.BytesIO(resp.content), mode="r") as tar:
         assert tar.getnames() == [f"{ENTITY}/f.bin"]
@@ -205,7 +211,7 @@ def test_download_takes_each_entity_once(stores, data_api, locations) -> None:
 
 @pytest.mark.parametrize(
     "headers, token",
-    [({"x-forwarded-access-token": "tok-1"}, "tok-1"), ({"Authorization": "Bearer tok-2"}, "tok-2"), ({}, None)],
+    [({"x-forwarded-access-token": _TOKEN}, _TOKEN), ({"Authorization": f"Bearer {_TOKEN}"}, _TOKEN)],
 )
 def test_download_looks_the_entities_up_with_the_caller_token(data_api, headers, token) -> None:
     resp = TestClient(app).post("/v1/download", json=_BODY, headers=headers)
@@ -218,7 +224,7 @@ def test_download_looks_the_entities_up_with_the_caller_token(data_api, headers,
 def test_download_looks_the_entities_up_in_one_query(data_api) -> None:
     ids = [data_api.add() for _ in range(3)][::-1] + [ENTITY]  # not in creation order
 
-    resp = TestClient(app).post("/v1/download", json={"entity_ids": ids})
+    resp = _client().post("/v1/download", json={"entity_ids": ids})
 
     assert resp.status_code == 200
     [query] = data_api.requests
@@ -231,7 +237,7 @@ def test_download_queries_data_api_in_chunks(monkeypatch, data_api) -> None:
     monkeypatch.setattr("app.services.entities._QUERY_LIMIT", 2)
     ids = [ENTITY] + [data_api.add() for _ in range(4)]
 
-    resp = TestClient(app).post("/v1/download", json={"entity_ids": ids})
+    resp = _client().post("/v1/download", json={"entity_ids": ids})
 
     assert resp.status_code == 200
     queries = [json.loads(request.content) for request in data_api.requests]
@@ -248,13 +254,13 @@ def test_home_projects_come_by_entity_id_in_request_order(data_api) -> None:
     projects = [PROJECT, None, "0b1e2f3a-4b5c-4d6e-8f70-112233445566"]
     ids = [UUID(data_api.add(project=project)) for project in projects]
 
-    found = asyncio.run(home_projects(ids[::-1], None))
+    found = asyncio.run(home_projects(ids[::-1], admin_access()))
 
     assert list(found.items()) == list(zip(ids[::-1], projects[::-1]))
 
 
 def test_download_of_no_entities_is_an_empty_archive_without_asking_data_api(data_api) -> None:
-    resp = TestClient(app).post("/v1/download", json={"entity_ids": []})
+    resp = _client().post("/v1/download", json={"entity_ids": []})
 
     assert resp.status_code == 200
     with tarfile.open(fileobj=io.BytesIO(resp.content), mode="r") as tar:
@@ -279,7 +285,7 @@ def test_download_of_an_unknown_entity_is_404_before_any_store_call(stores, loca
 
     _serving(stores, locations, fetch)
 
-    resp = TestClient(app, raise_server_exceptions=False).post("/v1/download", json={"entity_ids": ids})
+    resp = _client(raise_server_exceptions=False).post("/v1/download", json={"entity_ids": ids})
 
     first_unknown = next(entity_id for entity_id in ids if entity_id != ENTITY)
     assert (resp.status_code, resp.json()) == (404, {"detail": f"Entity {first_unknown} not found"})
@@ -309,20 +315,20 @@ def test_download_data_api_failure_keeps_a_4xx_and_is_502_otherwise(monkeypatch,
     monkeypatch.setattr("data_api._http.backoff_delay", lambda attempt, factor: 0)
     monkeypatch.setattr(entities, "DataClient", functools.partial(DataClient, transport=httpx.MockTransport(handle)))
 
-    resp = TestClient(app, raise_server_exceptions=False).post("/v1/download", json=_BODY)
+    resp = _client(raise_server_exceptions=False).post("/v1/download", json=_BODY)
 
     assert (resp.status_code, resp.json()) == (status, {"detail": detail})
 
 
 @pytest.mark.parametrize("entity_id", ["e", "..", "../x", ""])
 def test_download_entity_ids_must_be_uuids(entity_id) -> None:
-    assert TestClient(app).post("/v1/download", json={"entity_ids": [entity_id]}).status_code == 422
+    assert _client().post("/v1/download", json={"entity_ids": [entity_id]}).status_code == 422
 
 
 def test_download_location_in_a_store_no_longer_configured_is_500_before_streaming(locations) -> None:
     _located(locations, store="retired")
 
-    resp = TestClient(app, raise_server_exceptions=False).post("/v1/download", json=_BODY)
+    resp = _client(raise_server_exceptions=False).post("/v1/download", json=_BODY)
 
     assert (resp.status_code, resp.json()) == (500, {"detail": "Store 'retired' of a location is not configured"})
 
@@ -334,7 +340,7 @@ def test_download_maps_store_failure_before_streaming(stores, locations, status)
         yield  # a generator, lazy like the real backends
 
     _serving(stores, locations, fetch)
-    resp = TestClient(app, raise_server_exceptions=False).post("/v1/download", json=_BODY)
+    resp = _client(raise_server_exceptions=False).post("/v1/download", json=_BODY)
 
     assert resp.status_code == status
     assert resp.json() == {"detail": "store refused"}
@@ -355,7 +361,7 @@ def test_download_prefetches_only_the_first_member(stores, locations) -> None:
     _serving(stores, locations, fetch)
 
     async def scenario():
-        response = await download(DownloadRequest.model_validate(_BODY), None, None, ListSession(), stores)
+        response = await download(DownloadRequest.model_validate(_BODY), admin_access(), ListSession(), stores)
         answered = list(events)
         return answered, b"".join([chunk async for chunk in response.body_iterator])
 
@@ -369,7 +375,7 @@ def test_download_prefetches_only_the_first_member(stores, locations) -> None:
 
 @pytest.mark.parametrize("format", ["tar", "zip"])
 def test_download_without_members_is_an_empty_archive(format) -> None:
-    resp = TestClient(app, raise_server_exceptions=False).post("/v1/download", json={**_BODY, "format": format})
+    resp = _client(raise_server_exceptions=False).post("/v1/download", json={**_BODY, "format": format})
 
     assert resp.status_code == 200
     if format == "tar":
@@ -404,7 +410,7 @@ def test_download_mid_stream_failure_aborts_body(stores, locations) -> None:
         raise StorageError(502, "Object store request failed")
 
     _serving(stores, locations, fetch)
-    with _serve(app) as base_url, httpx.Client(trust_env=False) as client:
+    with _serve(app) as base_url, httpx.Client(trust_env=False, headers=admin_headers()) as client:
         with client.stream("POST", f"{base_url}/v1/download", json=_BODY) as resp:
             assert resp.status_code == 200
             with pytest.raises(httpx.RemoteProtocolError):
@@ -430,7 +436,7 @@ def test_download_mid_stream_failure_aborts_body(stores, locations) -> None:
 )
 def test_download_rejects_unsafe_first_member_name(stores, locations, relpath, format) -> None:
     _serving(stores, locations, _names([relpath]))
-    resp = TestClient(app, raise_server_exceptions=False).post("/v1/download", json={**_BODY, "format": format})
+    resp = _client(raise_server_exceptions=False).post("/v1/download", json={**_BODY, "format": format})
 
     assert resp.status_code == 400
     assert resp.json()["detail"] == f"Unsafe archive member name {f'{ENTITY}/' + relpath!r}"
@@ -449,7 +455,7 @@ def test_download_keeps_legitimate_member_names(stores, locations, format) -> No
         "report:final.txt",
     ]
     _serving(stores, locations, _names(names))
-    resp = TestClient(app).post("/v1/download", json={**_BODY, "format": format})
+    resp = _client().post("/v1/download", json={**_BODY, "format": format})
 
     assert resp.status_code == 200
     expected = [f"{ENTITY}/{name}" for name in names]
@@ -465,7 +471,7 @@ def test_download_unsafe_later_member_aborts_body(stores, locations, bad) -> Non
     # After the 200 the only signal left is a cut body; the unsafe name must never reach the wire.
     _serving(stores, locations, _names(["good.bin", bad]))
     received = bytearray()
-    with _serve(app) as base_url, httpx.Client(trust_env=False) as client:
+    with _serve(app) as base_url, httpx.Client(trust_env=False, headers=admin_headers()) as client:
         with client.stream("POST", f"{base_url}/v1/download", json=_BODY) as resp:
             assert resp.status_code == 200
             with pytest.raises(httpx.RemoteProtocolError):
@@ -520,7 +526,7 @@ def test_download_lets_go_of_the_first_member_when_the_response_lingers(monkeypa
     _serving(stores, locations, fetch)
     gc.disable()
     try:
-        resp = TestClient(app).post("/v1/download", json={**_BODY, "format": format})
+        resp = _client().post("/v1/download", json={**_BODY, "format": format})
         assert resp.status_code == 200 and lingering
         assert [stream() for stream in streams] == [None]
     finally:
@@ -558,7 +564,11 @@ def test_download_closes_the_store_stream_when_the_client_leaves(stores, locatio
         "raw_path": b"/v1/download",
         "query_string": b"",
         "root_path": "",
-        "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())],
+        "headers": [
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(body)).encode()),
+            (b"authorization", admin_headers()["Authorization"].encode()),
+        ],
         "client": ("127.0.0.1", 1),
         "server": ("s", 80),
     }

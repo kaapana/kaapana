@@ -29,6 +29,7 @@ from app.main import app
 from app.services.locations import add_location, get_location, list_locations
 from conftest import DB_URL, ENTITY
 from fastapi.testclient import TestClient
+from tokens import admin_headers
 
 pytestmark = pytest.mark.usefixtures("db", "stores", "data_api")
 
@@ -85,7 +86,7 @@ async def test_locations_are_listed_for_the_entities_asked_oldest_first(db) -> N
 
 
 def _client() -> TestClient:
-    return TestClient(app, raise_server_exceptions=False)
+    return TestClient(app, raise_server_exceptions=False, headers=admin_headers())
 
 
 def test_register_and_list_locations(data_api) -> None:

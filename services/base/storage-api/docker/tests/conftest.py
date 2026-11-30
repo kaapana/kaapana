@@ -1,6 +1,7 @@
 """What the storage-api suite runs, by environment.
 
-- No variable set: the unit tests; stores, data-api and the locations are fakes.
+- No variable set: the unit tests; stores, data-api and the locations are fakes, and the app verifies tokens
+  against the OpenID provider ``tests/tokens.py`` serves.
 - ``STORAGE_API_TEST_DATABASE_URL``, a migrated Postgres whose role may create databases: the database tests.
 - ``CI`` set: a skipped test fails the run.
 """
@@ -20,6 +21,10 @@ import pytest
 # Make `app` importable whatever directory pytest is invoked from.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import tokens  # noqa: E402
+from app.auth import get_token_verifier  # noqa: E402
+from app.config import get_settings  # noqa: E402
+
 DB_URL = os.environ.get("STORAGE_API_TEST_DATABASE_URL")
 PROJECT = "6c1b0f4e-2d4a-4f3e-9b5a-1c2d3e4f5a6b"
 ENTITY = "3f1c2a9e-7b4d-4e8a-9c61-0d2b5f8e7a13"
@@ -34,6 +39,15 @@ MINIO = {
 }
 DCM4CHEE = {"id": "dcm4chee", "type": "pacs", "dicomweb_url": "http://pacs/rs"}
 REGISTRY = {"default_upload_store": "minio", "stores": [MINIO, DCM4CHEE]}
+
+
+@pytest.fixture(scope="session", autouse=True)
+def openid_provider() -> str:
+    """The discovery URL the app verifies tokens against."""
+    with tokens.serve() as url:
+        get_settings().openid_config_url = url
+        get_token_verifier.cache_clear()
+        yield url
 
 
 def _skips(config: pytest.Config) -> list:
@@ -178,7 +192,8 @@ class ScriptedBackend:
 
 class FakeDataApi:
     """data-api's entity lookup and ``id in`` query behind the real client, each answering only the metadata keys
-    asked for (all without ``metadata_keys``); ``ENTITY`` in ``PROJECT`` is there from the start."""
+    asked for (all without ``metadata_keys``); ``ENTITY`` in ``PROJECT`` is there from the start. It answers every
+    caller, whatever the token and ``Project`` header: what storage-api checks itself stays visible."""
 
     def __init__(self) -> None:
         self.entities: dict = {}

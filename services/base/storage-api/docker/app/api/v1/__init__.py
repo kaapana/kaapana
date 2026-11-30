@@ -4,17 +4,19 @@ import itertools
 import logging
 from collections import defaultdict
 from contextlib import contextmanager
-from typing import Iterator, List, Literal, Optional, Tuple
+from typing import Iterator, List, Literal, Tuple
 from urllib.parse import quote
 from uuid import UUID
 
 import anyio.to_thread
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
+from data_api_auth import Right
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import ClientDisconnect
 
+from app.auth import Access, authenticate, get_access
 from app.config import get_settings
 from app.db.session import get_async_db
 from app.models import DownloadRequest, Location, LocationFile, RecordedLocation, UploadDescriptor
@@ -29,15 +31,7 @@ from app.services.upload import SLOT_WAIT_SECONDS, MultipartUpload, UploadsBusy
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-
-
-def _resolve_token(x_forwarded_access_token: Optional[str], authorization: Optional[str]) -> Optional[str]:
-    """Prefer the forwarded token, else the bearer in Authorization."""
-    if x_forwarded_access_token:
-        return x_forwarded_access_token
-    if authorization and authorization.lower().startswith("bearer "):
-        return authorization[len("bearer ") :].strip()
-    return None
+authenticated = APIRouter(dependencies=[Depends(authenticate)])
 
 
 @contextmanager
@@ -128,11 +122,10 @@ def _iter_files(
                 yield name, size, chunks
 
 
-@router.post("/download")
+@authenticated.post("/download")
 async def download(
     request: DownloadRequest,
-    x_forwarded_access_token: Optional[str] = Header(default=None),
-    authorization: Optional[str] = Header(default=None),
+    access: Access = Depends(get_access),
     # Function scope: the session and its connection are released before the archive streams, not after it.
     session: AsyncSession = Depends(get_async_db, scope="function"),
     stores: Stores = Depends(get_stores),
@@ -140,13 +133,17 @@ async def download(
     """Stream the bytes of the entities as one archive of ``<entity_id>/<relpath>`` members.
 
     Of an entity's locations only those in its stores of the highest ``download_precedence`` are read: a file that
-    only a lower store holds is left out, and a failing top store fails the download.
+    only a lower store holds is left out, and a failing top store fails the download. One entity the caller may not
+    read fails it too, before anything is streamed: 404 for the first not found, else 403 for the first without
+    data read.
     """
     entity_ids = list(dict.fromkeys(request.entity_ids))
     # Only failures raised before answering can set the status (see ``_archive``): resolve every entity and its
     # locations up front.
     with _storage_errors():
-        await home_projects(entity_ids, _resolve_token(x_forwarded_access_token, authorization))
+        projects = await home_projects(entity_ids, access)
+    for entity_id, project in projects.items():
+        access.require(Right.DATA_READ, entity_id, project)
     by_entity = defaultdict(list)
     for row in reversed(await list_locations(session, entity_ids)):
         backend = stores.backends.get(row.store_id)
@@ -205,12 +202,13 @@ _UPLOAD_BODY = {
 }
 
 
-@router.post("/entities/{entity_id}/upload", response_model=Location, openapi_extra={"requestBody": _UPLOAD_BODY})
+@authenticated.post(
+    "/entities/{entity_id}/upload", response_model=Location, openapi_extra={"requestBody": _UPLOAD_BODY}
+)
 async def upload(
     entity_id: UUID,
     request: Request,
-    x_forwarded_access_token: Optional[str] = Header(default=None),
-    authorization: Optional[str] = Header(default=None),
+    access: Access = Depends(get_access),
     session: AsyncSession = Depends(get_async_db),
     stores: Stores = Depends(get_stores),
 ) -> Location | Response:
@@ -255,8 +253,8 @@ async def upload(
         immutable = store.immutability == "always" or (store.immutability == "optional" and descriptor.immutable)
 
         with _storage_errors():
-            token = _resolve_token(x_forwarded_access_token, authorization)
-            entity = await get_entity(entity_id, token, upload_metadata_keys(store))
+            entity = await get_entity(entity_id, access, upload_metadata_keys(store))
+            access.require(Right.DATA_WRITE, entity_id, home_project(entity))
             if not store.serves(home_project(entity)):
                 raise StorageError(403, f"Store '{store_id}' does not serve the entity's project")
             prefix = None if store.layout is None else render_prefix(store.layout, await layout_values(store, entity))
@@ -275,16 +273,16 @@ async def upload(
     return location
 
 
-@router.post("/entities/{entity_id}/locations", response_model=Location, tags=["admin"])
+@authenticated.post("/entities/{entity_id}/locations", response_model=Location, tags=["admin"])
 async def register_location(
     entity_id: UUID,
     location: Location,
-    x_forwarded_access_token: Optional[str] = Header(default=None),
-    authorization: Optional[str] = Header(default=None),
+    access: Access = Depends(get_access),
     session: AsyncSession = Depends(get_async_db),
     stores: Stores = Depends(get_stores),
 ) -> Location:
     """Record bytes that already lie in a store, for ingest and institutional data. Admin endpoint."""
+    access.require_admin("register locations")
     backend = stores.backends.get(location.store)
     if backend is None:
         raise HTTPException(status_code=400, detail=f"Unknown store '{location.store}'")
@@ -293,24 +291,24 @@ async def register_location(
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=f"Invalid locator for store '{location.store}': {exc}")
     with _storage_errors():
-        await get_entity(entity_id, _resolve_token(x_forwarded_access_token, authorization))
+        await get_entity(entity_id, access)
     location = Location(store=location.store, locator=locator.model_dump())
     await add_location(session, entity_id, location.store, location.locator)
     return location
 
 
-@router.get("/entities/{entity_id}/locations", response_model=List[RecordedLocation])
+@authenticated.get("/entities/{entity_id}/locations", response_model=List[RecordedLocation])
 async def get_locations(
     entity_id: UUID,
-    x_forwarded_access_token: Optional[str] = Header(default=None),
-    authorization: Optional[str] = Header(default=None),
+    access: Access = Depends(get_access),
     session: AsyncSession = Depends(get_async_db),
     stores: Stores = Depends(get_stores),
 ) -> List[RecordedLocation]:
     """The entity's locations in the order a download reads them: highest store ``download_precedence`` first, then
     newest first; a location in a store no longer in the registry comes last, without type and precedence."""
     with _storage_errors():
-        await get_entity(entity_id, _resolve_token(x_forwarded_access_token, authorization))
+        entity = await get_entity(entity_id, access)
+    access.require(Right.DATA_READ, entity_id, home_project(entity))
     listed = []
     for row in reversed(await list_locations(session, [entity_id])):
         backend = stores.backends.get(row.store_id)
@@ -331,11 +329,12 @@ async def get_locations(
 
 
 async def _location(
-    session: AsyncSession, stores: Stores, entity_id: UUID, location_id: UUID, token: Optional[str]
+    session: AsyncSession, stores: Stores, entity_id: UUID, location_id: UUID, access: Access
 ) -> Tuple[StorageBackend, BaseModel]:
-    """The backend and locator of the entity's location ``location_id``, the entity looked up as the caller."""
+    """The backend and locator of the entity's location ``location_id``, once the caller may read the entity's bytes."""
     with _storage_errors():
-        await get_entity(entity_id, token)
+        entity = await get_entity(entity_id, access)
+    access.require(Right.DATA_READ, entity_id, home_project(entity))
     row = await get_location(session, entity_id, location_id)
     await session.close()  # as in ``download``
     if row is None:
@@ -346,31 +345,28 @@ async def _location(
     return backend, backend.locator_model.model_validate(row.locator)
 
 
-@router.get("/entities/{entity_id}/locations/{location_id}/files", response_model=List[LocationFile])
+@authenticated.get("/entities/{entity_id}/locations/{location_id}/files", response_model=List[LocationFile])
 async def get_location_files(
     entity_id: UUID,
     location_id: UUID,
-    x_forwarded_access_token: Optional[str] = Header(default=None),
-    authorization: Optional[str] = Header(default=None),
+    access: Access = Depends(get_access),
     session: AsyncSession = Depends(get_async_db),
     stores: Stores = Depends(get_stores),
 ) -> List[LocationFile]:
     """The files of the entity's location ``location_id``, by the paths ``download_location`` names its members;
     a PACS series lists its instances as ``<SOPInstanceUID>.dcm`` without a size."""
-    token = _resolve_token(x_forwarded_access_token, authorization)
-    backend, locator = await _location(session, stores, entity_id, location_id, token)
+    backend, locator = await _location(session, stores, entity_id, location_id, access)
     with _storage_errors():
         files = await anyio.to_thread.run_sync(backend.list_files, locator)
     return [LocationFile(path=path, size=size, readable=_readable(entity_id, path)) for path, size in files]
 
 
-@router.get("/entities/{entity_id}/locations/{location_id}/files/{path:path}")
+@authenticated.get("/entities/{entity_id}/locations/{location_id}/files/{path:path}")
 async def download_location_file(
     entity_id: UUID,
     location_id: UUID,
     path: str,
-    x_forwarded_access_token: Optional[str] = Header(default=None),
-    authorization: Optional[str] = Header(default=None),
+    access: Access = Depends(get_access),
     session: AsyncSession = Depends(get_async_db, scope="function"),  # as for ``download``
     stores: Stores = Depends(get_stores),
 ) -> StreamingResponse:
@@ -381,8 +377,7 @@ async def download_location_file(
     """
     with _storage_errors():
         _check_member_name(f"{entity_id}/{path}")
-    token = _resolve_token(x_forwarded_access_token, authorization)
-    backend, locator = await _location(session, stores, entity_id, location_id, token)
+    backend, locator = await _location(session, stores, entity_id, location_id, access)
     with _storage_errors():
         size, chunks = await anyio.to_thread.run_sync(backend.open_file, locator, path)
     # As Starlette's FileResponse builds it (RFC 6266): a plain name quoted, any other percent-encoded.
@@ -393,18 +388,19 @@ async def download_location_file(
     return _ClosingStreamingResponse(chunks, (), media_type="application/octet-stream", headers=headers)
 
 
-@router.get("/entities/{entity_id}/locations/{location_id}/download")
+@authenticated.get("/entities/{entity_id}/locations/{location_id}/download")
 async def download_location(
     entity_id: UUID,
     location_id: UUID,
     format: Literal["tar", "zip"] = "zip",
-    x_forwarded_access_token: Optional[str] = Header(default=None),
-    authorization: Optional[str] = Header(default=None),
+    access: Access = Depends(get_access),
     session: AsyncSession = Depends(get_async_db, scope="function"),  # as for ``download``
     stores: Stores = Depends(get_stores),
 ) -> StreamingResponse:
     """Stream the files of the entity's location ``location_id`` as one archive of ``<entity_id>/<relpath>`` members,
     whatever the precedence of its store. A GET, so that a link saves it straight to disk."""
-    token = _resolve_token(x_forwarded_access_token, authorization)
-    backend, locator = await _location(session, stores, entity_id, location_id, token)
+    backend, locator = await _location(session, stores, entity_id, location_id, access)
     return await _archive(_iter_files([(entity_id, [(backend, locator)])]), format, str(entity_id))
+
+
+router.include_router(authenticated)

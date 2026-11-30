@@ -12,6 +12,7 @@ from app.services.backends.base import StorageError
 from conftest import DCM4CHEE, ENTITY, MINIO
 from fastapi.testclient import TestClient
 from test_backends import _FakeSession, _series_listing, _wado
+from tokens import admin_headers, token
 
 pytestmark = pytest.mark.usefixtures("stores", "data_api", "locations")
 
@@ -33,7 +34,7 @@ def _located(locations, entity_id=ENTITY, store="minio", age=0, **locator) -> st
 
 
 def _client() -> TestClient:
-    return TestClient(app, raise_server_exceptions=False)
+    return TestClient(app, raise_server_exceptions=False, headers=admin_headers())
 
 
 def _url(location: str, endpoint: str, entity_id: str = ENTITY) -> str:
@@ -179,11 +180,12 @@ def test_the_entity_is_looked_up_with_the_caller_token(s3, data_api, locations, 
     s3.objects = {"p/e/a.json": b"{}"}
     location = _located(locations)
 
-    resp = _client().get(_url(location, endpoint), headers={"x-forwarded-access-token": "tok-1"})
+    sent = token(admin=True)
+    resp = TestClient(app).get(_url(location, endpoint), headers={"x-forwarded-access-token": sent})
 
     assert resp.status_code == 200
     [lookup] = data_api.requests
-    assert lookup.headers.get("x-forwarded-access-token") == "tok-1"
+    assert lookup.headers.get("x-forwarded-access-token") == sent
 
 
 @pytest.mark.parametrize("endpoint", _ENDPOINTS)

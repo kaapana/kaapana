@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isAxiosError } from 'axios'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { DataEntity } from '@/types/domain'
 import type { StorageFile, StorageLocation } from '@/types/storage'
@@ -43,6 +44,7 @@ const STORE_ICONS: Record<string, string> = {
 
 const locations = ref<StorageLocation[] | null>(null)
 const locationsError = ref<string | null>(null)
+const noDataRead = ref(false)
 const selectedLocationId = ref<string | null>(null)
 const files = ref<StorageFile[] | null>(null)
 const filesError = ref<string | null>(null)
@@ -184,7 +186,11 @@ async function loadLocations() {
     }
   } catch (error) {
     if (seq === locationsSeq) {
-      locationsError.value = errorMessage(error, 'Failed to load the locations')
+      if (isAxiosError(error) && error.response?.status === 403) {
+        noDataRead.value = true
+      } else {
+        locationsError.value = errorMessage(error, 'Failed to load the locations')
+      }
     }
   }
 }
@@ -252,6 +258,7 @@ watch(
   () => {
     locations.value = null
     locationsError.value = null
+    noDataRead.value = false
     selectedLocationId.value = null
     void loadLocations()
   },
@@ -281,7 +288,10 @@ onBeforeUnmount(clearPreview)
 
 <template>
   <div class="storage-tab">
-    <v-alert v-if="locationsError" type="error" variant="tonal" density="compact">
+    <v-alert v-if="noDataRead" type="info" variant="tonal" density="compact">
+      You can see this entity but not its files: that needs the data read right in its project.
+    </v-alert>
+    <v-alert v-else-if="locationsError" type="error" variant="tonal" density="compact">
       Could not load the storage locations: {{ locationsError }}
     </v-alert>
     <div v-else-if="!locations" class="d-flex justify-center py-6">

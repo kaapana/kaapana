@@ -10,6 +10,7 @@ from uuid import UUID
 import httpx
 from data_api import DataClient
 
+from app.auth import Access
 from app.config import get_settings
 from app.registry import PacsStore, S3Store, check_folder_name, layout_variables
 
@@ -33,12 +34,16 @@ def _data_api_errors() -> Iterator[None]:
         raise StorageError(502, "Data API unreachable") from exc
 
 
-async def get_entity(
-    entity_id: UUID, access_token: Optional[str], metadata_keys: Sequence[str] = (_PERMISSIONS,)
-) -> dict:
+def _data_api(access: Access) -> DataClient:
+    """A client of data-api as the caller, narrowed by the caller's ``Project`` header."""
+    project = None if access.project is None else str(access.project)
+    return DataClient(base_url=get_settings().data_api_url, access_token=access.token, project=project)
+
+
+async def get_entity(entity_id: UUID, access: Access, metadata_keys: Sequence[str] = (_PERMISSIONS,)) -> dict:
     """The entity record with only the metadata under ``metadata_keys``, by default its home project's, read from
     data-api as the caller; a StorageError with data-api's status if that fails."""
-    async with DataClient(base_url=get_settings().data_api_url, access_token=access_token) as client:
+    async with _data_api(access) as client:
         with _data_api_errors():
             try:
                 return await client.get_entity(str(entity_id), metadata_keys=list(metadata_keys))
@@ -48,13 +53,13 @@ async def get_entity(
                 raise
 
 
-async def home_projects(entity_ids: List[UUID], access_token: Optional[str]) -> Dict[UUID, Optional[str]]:
+async def home_projects(entity_ids: List[UUID], access: Access) -> Dict[UUID, Optional[str]]:
     """The home project of each entity by id in request order, read from data-api as the caller in one query per
     ``_QUERY_LIMIT`` ids; 404 for the first id it does not return, a StorageError with data-api's status if a
     query fails. Only the projects are kept, not the records with all their metadata.
     """
     projects: Dict[UUID, Optional[str]] = {}
-    async with DataClient(base_url=get_settings().data_api_url, access_token=access_token) as client:
+    async with _data_api(access) as client:
         for start in range(0, len(entity_ids), _QUERY_LIMIT):
             chunk = entity_ids[start : start + _QUERY_LIMIT]
             where = {"type": "filter", "field": "id", "op": "in", "value": [str(entity_id) for entity_id in chunk]}

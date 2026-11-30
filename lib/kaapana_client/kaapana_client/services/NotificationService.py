@@ -32,37 +32,32 @@ class NotificationService:
         :user_ids: List of user ids to send notifications to.
 
         """
-        try:
-            data = notification.model_dump()
-            if not user_ids:
+        data = notification.model_dump()
+        if not user_ids:
+            response = requests.post(
+                f"{NOTIFICATION_SERVICE_URL}/v2/{project_id}",
+                json=data,
+            )
+            response.raise_for_status()
+        else:
+            failed_for_users = []
+            for user_id in user_ids:
                 response = requests.post(
-                    f"{NOTIFICATION_SERVICE_URL}/v2/{project_id}",
+                    f"{NOTIFICATION_SERVICE_URL}/v2/{project_id}/{user_id}",
+                    json=data,
+                )
+                try:
+                    response.raise_for_status()
+                except requests.exceptions.HTTPError as e:
+                    if response.status_code == 404:
+                        failed_for_users.append(user_id)
+                        logger.warning(f"Could not send notification to user with {user_id=} in this project context.")
+                    else:
+                        raise e
+            if failed_for_users:
+                data["receivers"] = failed_for_users
+                response = requests.post(
+                    f"{NOTIFICATION_SERVICE_URL}/v2/",
                     json=data,
                 )
                 response.raise_for_status()
-            else:
-                failed_for_users = []
-                for user_id in user_ids:
-                    response = requests.post(
-                        f"{NOTIFICATION_SERVICE_URL}/v2/{project_id}/{user_id}",
-                        json=data,
-                    )
-                    try:
-                        response.raise_for_status()
-                    except requests.exceptions.HTTPError as e:
-                        if response.status_code == 404:
-                            failed_for_users.append(user_id)
-                            logger.warning(
-                                f"Could not send notification to user with {user_id=} in this project context."
-                            )
-                        else:
-                            raise e
-                if failed_for_users:
-                    data["receivers"] = failed_for_users
-                    response = requests.post(
-                        f"{NOTIFICATION_SERVICE_URL}/v2/",
-                        json=data,
-                    )
-                    response.raise_for_status()
-        except Exception as e:
-            logger.warning(f"Failed to send notification: {e}")

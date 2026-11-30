@@ -1,8 +1,9 @@
 """Async client for the Kaapana Storage API.
 
 Materialises entity bytes onto disk without knowing PACS from S3: it sends entity
-ids to the storage-api, which streams back a tar archive of every location
-recorded for them. The archive is unpacked into the output directory as
+ids to the storage-api, which streams back a tar archive of each entity's
+locations in its stores of the highest download precedence. The archive is
+unpacked into the output directory as
 ``<entity_id>/<files>``. Uploads and location records are addressed by entity id
 as well.
 """

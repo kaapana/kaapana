@@ -209,14 +209,14 @@ Web interfaces
 
 The Data view (``/data-ui``) calls the Data API and the Storage API, and the workflow view (``/workflow-ui``) calls the Data API.
 Opened from the portal, both call them under the ``/project/<id>/`` prefix of the selected project and work within that project only, for admins too, so entities without a home project do not appear in them.
-Opened directly at ``/data-ui``, the Data view covers every project the caller holds the right in.
+Opened directly at ``/data-ui``, the Data view covers every project the caller holds the right in, and creating a dataset there is refused with **400**, because a new entity needs a project.
 ``/data-ui`` is open to every user; ``/workflow-ui`` is restricted to admins for now.
 
 Workflows and ingest
 ======================
 
 * :term:`Processing-containers<processing-container>` of a project's workflow authenticate as that project's system user, who holds the role ``principal-investigator`` there.
-  The ``data_api`` clients narrow a call only when given ``project=``, as the shipped data-api containers do; without it, a call covers every project the system user holds rights in.
+  The ``data_api`` clients narrow a call only when given ``project=``, as the demo workflow's ``data-api-download`` and ``data-api-upload`` containers do; without it, a call covers every project the system user holds rights in.
   A workflow acts as its project, not as the user who started the run.
 * Containers in the services namespace and Python operators inside Airflow act as the ``system`` user, a realm admin.
 * Ingest runs inside Airflow as ``system`` and checks no Data API right of the sender.
@@ -234,4 +234,8 @@ Not yet covered
 * **Acting as the launching user** inside workflows (Keycloak token exchange).
 * **Schema lifecycle**: reserved keys, versions, migrations and retirement of schemas are still open; until then any project writer can register a key that is still free.
 * **Deleting stored files**: deleting an entity leaves its files and their locations in the Storage API.
+  Locations are kept by entity id, so an entity created later with the id of a deleted one gets the deleted entity's locations.
   Whether one stored object may belong to several entities is open as well; ingest already registers one PACS series for each project's entity.
+* **PACS uploads trust the UIDs in the files**: the Storage API does not check that the series named in uploaded DICOM files is new or already the entity's own.
+  As the location of a PACS upload covers the whole series, an upload naming the study and series of another project's series makes that series readable through the uploader's entity and adds the uploaded instance to it; DICOMweb uploads through dicom-web-filter trust the UIDs in the same way.
+  Until this is decided, an operator can switch uploads off for a PACS store with ``uploads: false`` in the store registry; the shipped ``dcm4chee`` store has ``uploads: true``, though no shipped workflow uploads to it.

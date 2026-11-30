@@ -23,7 +23,8 @@ dependency); pass `base_url` explicitly to override.
 | `KAAPANA_STORAGE_API_URL` | Storage API base URL | `http://storage-api.<ns>.svc` |
 | `KAAPANA_SERVICES_NAMESPACE` / `SERVICES_NAMESPACE` | `<ns>` above | `services` |
 
-`access_token` is a token or a callable returning one; it is sent as
+`access_token` is a token or a callable returning one (both services answer
+401 without one); it is sent as
 `Authorization: Bearer` and `x-forwarded-access-token`. A callable is asked
 before every request, retries included, so a long run is not stuck with an
 expired token; it is called synchronously and should cache, as kaapanapy's
@@ -36,6 +37,7 @@ it a request covers every project the token grants.
 ```python
 import asyncio
 from data_api import DataClient, StorageClient
+from kaapanapy.helper import get_project_user_access_token
 
 
 async def main(get_token, project_id):
@@ -61,7 +63,10 @@ Writing entities (e.g. an ingestion operator). storage-api needs the entity
 before its bytes: it renders the store layout from the entity's project.
 
 ```python
-async with DataClient() as data, StorageClient() as storage:
+async with (
+    DataClient(access_token=get_project_user_access_token) as data,
+    StorageClient(access_token=get_project_user_access_token) as storage,
+):
     await data.register_metadata_schema("dicom-series", schema)
     entity = await data.create_entity({"metadata": [{"key": "permissions", "data": {"project": pid, "owner": None}}]})
     eid = entity["id"]

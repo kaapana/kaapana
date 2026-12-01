@@ -20,6 +20,15 @@ spec:
         image: "{{ .Values.global.registry_url }}/squid:{{ .Values.global.kaapana_build_version  }}"
         ports:
         - containerPort: 3128
+        # Without its own values squid gets the namespace default of 50Mi; large
+        # downloads push it past that, and the OOM kill cuts every pod's outgoing
+        # connections. The limit also leaves room for squid's default in-memory
+        # cache (cache_mem 256 MB).
+        resources:
+          requests:
+            memory: 100Mi
+          limits:
+            memory: 500Mi
         env:
         - name: SQUID_CACHE_LOG
           value: "/dev/stdout"

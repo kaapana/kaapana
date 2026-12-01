@@ -34,7 +34,7 @@ Keycloak writes them into the token as claims, one list per claim key, e.g. ``"k
      - Allows, in that project
    * - ``metadata_read``
      - ``kaapana.ai/metadata``: ``read``
-     - listing, querying and reading entities, their metadata, links and artifacts
+     - listing, querying, grouping and reading entities, their metadata, links and artifacts
    * - ``metadata_write``
      - ``kaapana.ai/metadata``: ``write``
      - creating, changing, moving and deleting them
@@ -116,7 +116,7 @@ Entities from before this model, without the entry, are visible only to realm ad
 What a caller sees
 ====================
 
-* Lists, queries, counts, ID indexes and samples of metadata fields contain only entities whose home project is in the request's scope.
+* Lists, queries, groupings (the aggregate query), counts, ID indexes and samples of metadata fields contain only entities whose home project is in the request's scope.
   Link traversals in queries do not pass through an entity outside it.
 * An entity the caller cannot read is answered with **404**, exactly like an unknown id.
   An entity the caller can read but lacks the right for (for example a delete without ``metadata_write``) is answered with **403**.

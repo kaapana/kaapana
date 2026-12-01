@@ -4,9 +4,11 @@
 callers (operators, processing containers, backend services). It ships two async
 clients built on `httpx.AsyncClient`:
 
-- **`DataClient`** — entities & metadata: query / index / get-entity /
-  resolve-dataset-members, plus writes (create entity, register metadata schema,
-  attach metadata, upload artifact).
+- **`DataClient`** — entities & metadata: query / aggregate (group entities by a
+  metadata value, one page of groups) / index / get-entity /
+  resolve-dataset-members / list metadata keys / get a key's schema, plus writes
+  (create or ensure entity, register metadata schema, attach metadata, link,
+  upload artifact).
 - **`StorageClient`** — the bytes of entities, addressed by entity id:
   store-agnostic bulk download (stream the storage-api tar archive and unpack it
   as `<entity_id>/<files>`, with a completeness check), upload, and registering
@@ -30,7 +32,10 @@ before every request, retries included, so a long run is not stuck with an
 expired token; it is called synchronously and should cache, as kaapanapy's
 `get_project_user_access_token` does. `project` (a project UUID) narrows every
 request to that project via the `Project` header (`{"id": "<uuid>"}`); without
-it a request covers every project the token grants.
+it a request covers every project the token grants. `retries` (default 6) is how
+often a request is resent after a transport error or a 429/5xx answer, with
+backoff; a 503 that carries `Retry-After` is returned to the caller instead.
+Streamed uploads and downloads follow rules of their own (see the docstrings).
 
 ## Usage
 

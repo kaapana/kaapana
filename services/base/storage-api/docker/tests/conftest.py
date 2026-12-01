@@ -275,6 +275,7 @@ def locations(monkeypatch):
 
     monkeypatch.setattr("app.api.v1.add_location", add_location)
     monkeypatch.setattr("app.api.v1.list_locations", list_locations)
+    monkeypatch.setattr("app.api.v1.helpers.list_locations", list_locations)
     monkeypatch.setattr("app.api.v1.get_location", get_location)
     app.dependency_overrides[get_async_db] = ListSession
     yield rows

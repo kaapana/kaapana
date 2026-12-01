@@ -5,17 +5,22 @@ import re
 import uuid
 from contextlib import contextmanager
 from io import BytesIO
-from typing import BinaryIO, Iterable, Iterator, List, Literal, Optional, Tuple
+from typing import BinaryIO, Dict, Iterable, Iterator, List, Literal, Optional, Tuple
+from urllib.parse import urlsplit
 
-from app.models import UID_PATTERN, PacsLocator
+from app.models import BULKDATA_PATH_PATTERN, FRAMES_PATTERN, SOP_UID_PATTERN, UID_PATTERN, PacsLocator
 
-from .base import StorageBackend, StorageError
+from .base import DicomReader, StorageBackend, StorageError
 
 logger = logging.getLogger(__name__)
 
 _TIMEOUT = 300
 _QIDO_PAGE = 5000  # instances requested per QIDO page
 _UID = re.compile(UID_PATTERN)
+_SOP_UID = re.compile(SOP_UID_PATTERN)
+_FRAMES = re.compile(FRAMES_PATTERN)
+_BULKDATA_PATH = re.compile(BULKDATA_PATH_PATTERN)
+_RETRIEVE_URL = "00081190"
 _CHUNK_SIZE = 1 << 20  # bytes of an instance read and sent at a time
 _HEADER_STEP = 64 << 10  # the first read of an instance; each further read doubles what is buffered
 _MAX_HEADER_BYTES = 16 << 20  # a file whose SeriesInstanceUID lies further in is refused
@@ -42,15 +47,18 @@ def _translate_http_errors() -> Iterator[None]:
 
 
 def _list_instance_uids(session, series_url: str) -> List[str]:
-    """Page QIDO ``/instances`` until exhausted, returning every SOPInstanceUID.
+    return list(_list_instances(session, series_url))
+
+
+def _list_instances(session, series_url: str) -> Dict[str, dict]:
+    """Page QIDO ``/instances`` until exhausted, returning each instance's entry by its SOPInstanceUID.
 
     ``offset`` advances by the count actually returned, so a server-side result
     cap (dcm4chee ``QidoMaxNumberOfResults``, unlimited in Kaapana's own config)
     can truncate a page but never the series. A missing or malformed
     SOPInstanceUID is a loud failure, never a silent skip.
     """
-    uids: List[str] = []
-    seen: set = set()
+    instances: Dict[str, dict] = {}
     offset = 0
     while True:
         qido = session.get(
@@ -72,14 +80,13 @@ def _list_instance_uids(session, series_url: str) -> List[str]:
                 raise StorageError(502, "QIDO listing has an entry without a SOPInstanceUID") from exc
             if not isinstance(sop_uid, str) or not _UID.fullmatch(sop_uid):
                 raise StorageError(502, "QIDO listing has an invalid SOPInstanceUID")
-            if sop_uid not in seen:
-                seen.add(sop_uid)
-                uids.append(sop_uid)
+            if sop_uid not in instances:
+                instances[sop_uid] = entry
                 added += 1
         offset += len(page)
         if added == 0:  # server ignored offset / only returned dups — stop, no loop
             break
-    return uids
+    return instances
 
 
 def _retrieve_instance(session, url: str) -> bytes:
@@ -95,6 +102,99 @@ def _retrieve_instance(session, url: str) -> bytes:
         return decoder.MultipartDecoder.from_response(response).parts[0].content
     except (decoder.NonMultipartContentTypeException, decoder.ImproperBodyPartContentException, IndexError) as exc:
         raise StorageError(502, "WADO-RS response is not a DICOM multipart") from exc
+
+
+def _below_series(url: object, instances_path: str) -> Optional[str]:
+    """``url`` relative to the series if it names one of its instances, their metadata, frames or bulk data, else
+    None.
+
+    The host and base path are not compared: dcm4chee remaps them to the platform's (``dcmRemapRetrieveURL``).
+    """
+    if not isinstance(url, str):
+        return None
+    try:
+        split = urlsplit(url)
+    except ValueError:  # e.g. an unclosed IPv6 host, which a stored header can carry
+        return None
+    _, found, rest = split.path.partition(instances_path)
+    sop_uid, below, resource = rest.partition("/")
+    kind, _, value = resource.partition("/")
+    named = (
+        not below
+        or resource == "metadata"
+        or (kind == "frames" and _FRAMES.fullmatch(value))
+        or (kind == "bulkdata" and _BULKDATA_PATH.fullmatch(value))
+    )
+    if not found or split.query or split.fragment or not _SOP_UID.fullmatch(sop_uid) or not named:
+        return None
+    return f"instances/{rest}"
+
+
+def _relative_urls(datasets: list, instances_path: str) -> list:
+    """``datasets`` with each BulkDataURI and RetrieveURL made relative to the series; one that names nothing the
+    DICOM routes serve is dropped, so that no answer gives the PACS address away."""
+    for dataset in datasets:
+        for tag, attribute in dataset.items():
+            if "BulkDataURI" in attribute:
+                relative = _below_series(attribute.pop("BulkDataURI"), instances_path)
+                if relative is not None:
+                    attribute["BulkDataURI"] = relative
+            elif tag == _RETRIEVE_URL and "Value" in attribute:
+                kept = [relative for url in attribute.pop("Value") if (relative := _below_series(url, instances_path))]
+                if kept:
+                    attribute["Value"] = kept
+            elif attribute.get("vr") == "SQ":
+                _relative_urls(attribute.get("Value", []), instances_path)
+    return datasets
+
+
+class _ResponseChunks:
+    """The body of a streamed answer; closing it releases the connection, also before its first chunk is read."""
+
+    def __init__(self, session, response) -> None:
+        self._session, self._response = session, response
+        self._chunks = response.iter_content(_CHUNK_SIZE)
+
+    def __iter__(self) -> "_ResponseChunks":
+        return self
+
+    def __next__(self) -> bytes:
+        try:
+            return next(self._chunks)
+        except StopIteration:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        self._response.close()
+        self._session.close()
+
+
+def _stream(url: str, accept: Optional[str], missing: str) -> Tuple[str, Iterator[bytes]]:
+    """GET ``url`` with the caller's ``accept`` and hand out its body as it arrives.
+
+    404 (``missing``) and 406 keep their status; every other answer but 200, a 206 for a partly unavailable series
+    included, is a 502.
+    """
+    import requests
+
+    headers = None if accept is None else {"Accept": accept}
+    session = requests.Session()
+    try:
+        with _translate_http_errors():
+            response = session.get(url, headers=headers, stream=True, timeout=_TIMEOUT)
+    except BaseException:
+        session.close()
+        raise
+    if response.status_code != 200:
+        response.close()
+        session.close()
+        if response.status_code == 404:
+            raise StorageError(404, missing)
+        if response.status_code == 406:
+            raise StorageError(406, f"The PACS answers in none of the media types of Accept: {accept}")
+        raise StorageError(502, f"DICOMweb request failed with HTTP {response.status_code}")
+    return response.headers.get("Content-Type", "application/octet-stream"), _ResponseChunks(session, response)
 
 
 def _parse_header(head: bytes) -> Tuple[Optional[object], bool]:
@@ -171,8 +271,9 @@ def _stow(session, studies_url: str, filename: str, head: bytes, reader: BinaryI
         raise StorageError(502, f"DICOMweb STOW-RS answered HTTP {response.status_code}")
 
 
-class PacsBackend(StorageBackend):
-    """Fetch a DICOM series from the store's DICOMweb endpoint via WADO-RS, store one via STOW-RS.
+class PacsBackend(StorageBackend, DicomReader):
+    """Fetch a DICOM series from the store's DICOMweb endpoint via WADO-RS, store one via STOW-RS, and pass the
+    DICOMweb reads below the series on to that endpoint.
 
     Ported (intentionally, to keep storage-api standalone) from the DICOMweb
     download logic in ``kaapanapy.helper.HelperDcmWeb``. No credentials are sent:
@@ -222,6 +323,67 @@ class PacsBackend(StorageBackend):
         with requests.Session() as session, _translate_http_errors():
             content = _retrieve_instance(session, f"{self._series_url(locator)}/instances/{sop_uid}")
         return len(content), iter([content])
+
+    def _relative_urls(self, datasets, locator: PacsLocator) -> List[dict]:
+        try:
+            return _relative_urls(datasets, f"/studies/{locator.study_uid}/series/{locator.series_uid}/instances/")
+        except (AttributeError, TypeError) as exc:
+            raise StorageError(502, "DICOMweb endpoint answered with invalid DICOM JSON") from exc
+
+    def search_instances(self, locator: PacsLocator) -> List[dict]:
+        """The series' instance-level QIDO-RS answer, every page of it."""
+        import requests
+
+        with requests.Session() as session, _translate_http_errors():
+            instances = list(_list_instances(session, self._series_url(locator)).values())
+        if not instances:
+            raise StorageError(404, f"No instances in series {locator.series_uid}")
+        return self._relative_urls(instances, locator)
+
+    def _metadata(self, locator: PacsLocator, url: str, missing: str) -> List[dict]:
+        import requests
+
+        with requests.Session() as session, _translate_http_errors():
+            headers = {"Accept": "application/dicom+json"}
+            response = session.get(url, headers=headers, timeout=_TIMEOUT)
+            if response.status_code in (204, 404):
+                raise StorageError(404, missing)
+            if response.status_code != 200:
+                raise StorageError(502, f"DICOMweb request failed with HTTP {response.status_code}")
+            datasets = response.json()
+        if datasets == []:
+            raise StorageError(404, missing)
+        return self._relative_urls(datasets, locator)
+
+    def retrieve_metadata(self, locator: PacsLocator) -> List[dict]:
+        url = f"{self._series_url(locator)}/metadata"
+        return self._metadata(locator, url, f"No instances in series {locator.series_uid}")
+
+    def retrieve_instance_metadata(self, locator: PacsLocator, sop_uid: str) -> List[dict]:
+        url = f"{self._series_url(locator)}/instances/{sop_uid}/metadata"
+        return self._metadata(locator, url, f"No instance {sop_uid} in series {locator.series_uid}")
+
+    def retrieve_series(self, locator: PacsLocator, accept: Optional[str]) -> Tuple[str, Iterator[bytes]]:
+        return _stream(self._series_url(locator), accept, f"No instances in series {locator.series_uid}")
+
+    def retrieve_instance(
+        self, locator: PacsLocator, sop_uid: str, accept: Optional[str]
+    ) -> Tuple[str, Iterator[bytes]]:
+        url = f"{self._series_url(locator)}/instances/{sop_uid}"
+        return _stream(url, accept, f"No instance {sop_uid} in series {locator.series_uid}")
+
+    def retrieve_frames(
+        self, locator: PacsLocator, sop_uid: str, frames: List[int], accept: Optional[str]
+    ) -> Tuple[str, Iterator[bytes]]:
+        numbers = ",".join(map(str, frames))
+        url = f"{self._series_url(locator)}/instances/{sop_uid}/frames/{numbers}"
+        return _stream(url, accept, f"No frames {numbers} of instance {sop_uid} in series {locator.series_uid}")
+
+    def retrieve_bulkdata(
+        self, locator: PacsLocator, sop_uid: str, path: str, accept: Optional[str]
+    ) -> Tuple[str, Iterator[bytes]]:
+        url = f"{self._series_url(locator)}/instances/{sop_uid}/bulkdata/{path}"
+        return _stream(url, accept, f"No bulk data {path} of instance {sop_uid} in series {locator.series_uid}")
 
     def store(
         self,

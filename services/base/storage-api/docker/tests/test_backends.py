@@ -81,12 +81,16 @@ class _FakeSession:
 
     def __init__(self, get):
         self.get = get
+        self.closed = False
 
     def __enter__(self):
         return self
 
     def __exit__(self, *exc):
         return False
+
+    def close(self):
+        self.closed = True
 
 
 def test_pacs_fetch_yields_one_named_file_per_instance(monkeypatch) -> None:

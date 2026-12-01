@@ -8,6 +8,11 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 # DICOM UIDs are digits and dots; checked before a UID goes into a URL or an archive member name.
 UID_PATTERN = r"^[0-9]+(\.[0-9]+)*$"
+# As the DICOM routes take them from a caller: a UID of at most 64 characters (the DICOM maximum; stored locators
+# keep UID_PATTERN), frame numbers, and the path of a bulk data element (hex tags and item indexes).
+SOP_UID_PATTERN = r"^(?=.{1,64}$)[0-9]+(\.[0-9]+)*$"
+FRAMES_PATTERN = r"^[1-9][0-9]{0,8}(,[1-9][0-9]{0,8})*$"
+BULKDATA_PATH_PATTERN = r"^[0-9A-Fa-f]+(/[0-9A-Fa-f]+)*$"
 
 
 class S3Locator(BaseModel):

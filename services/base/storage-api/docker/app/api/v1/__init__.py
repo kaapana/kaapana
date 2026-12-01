@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import itertools
 import logging
-from collections import defaultdict
-from contextlib import contextmanager
 from typing import Iterator, List, Literal, Tuple
 from urllib.parse import quote
 from uuid import UUID
@@ -16,6 +14,8 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import ClientDisconnect
 
+from app.api.v1.dicom import router as dicom_router
+from app.api.v1.helpers import _ClosingStreamingResponse, _locations_newest_first, _storage_errors
 from app.auth import Access, authenticate, get_access
 from app.config import get_settings
 from app.db.session import get_async_db
@@ -32,19 +32,6 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 authenticated = APIRouter(dependencies=[Depends(authenticate)])
-
-
-@contextmanager
-def _storage_errors() -> Iterator[None]:
-    """Map a ValueError to 400 and a StorageError to its own status instead of a 500."""
-    try:
-        yield
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    except StorageError as exc:
-        if exc.status_code >= 500:
-            logger.warning("Store request failed: %s", exc.detail, exc_info=exc)
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
 
 @router.get("/health")
@@ -78,28 +65,6 @@ def _readable(entity_id: UUID, path: str) -> bool:
     except ValueError:
         return False
     return True
-
-
-class _ClosingStreamingResponse(StreamingResponse):
-    """Close the archive and ``closables`` when the response ends, also when the client leaves early.
-
-    Starlette only drops the iterator then, and a reference cycle keeps it, with the store connection it holds
-    open, alive until the next garbage collection, which an idle worker may not run for minutes.
-    """
-
-    def __init__(self, content: Iterator[bytes], closables: tuple, **kwargs) -> None:
-        super().__init__(content, **kwargs)
-        self._closables = (content, *closables)
-
-    async def __call__(self, scope, receive, send) -> None:
-        try:
-            await super().__call__(scope, receive, send)
-        finally:
-            # No worker thread is inside them any more: Starlette waits for the one pulling the archive.
-            for closable in self._closables:
-                getattr(closable, "close", lambda: None)()
-            # A finished GET still holds the client's connection pool; this response may outlive the request.
-            self._closables = ()
 
 
 def _iter_files(
@@ -144,12 +109,7 @@ async def download(
         projects = await home_projects(entity_ids, access)
     for entity_id, project in projects.items():
         access.require(Right.DATA_READ, entity_id, project)
-    by_entity = defaultdict(list)
-    for row in reversed(await list_locations(session, entity_ids)):
-        backend = stores.backends.get(row.store_id)
-        if backend is None:
-            raise HTTPException(status_code=500, detail=f"Store '{row.store_id}' of a location is not configured")
-        by_entity[row.entity_id].append((backend, backend.locator_model.model_validate(row.locator)))
+    by_entity = await _locations_newest_first(session, stores, entity_ids)
     # A store call can take minutes; a connection held meanwhile is one the pool lacks.
     await session.close()
 
@@ -404,3 +364,4 @@ async def download_location(
 
 
 router.include_router(authenticated)
+router.include_router(dicom_router)

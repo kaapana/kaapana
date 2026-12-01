@@ -14,12 +14,15 @@ from uuid import uuid4
 
 import httpx
 import pytest
+import requests
 import tokens
 from app.auth import get_token_verifier
 from app.main import app
 from conftest import ENTITY, PROJECT
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
+from test_dicom_endpoints import _READS as _DICOM_READS
+from test_dicom_endpoints import _Dicomweb
 from test_location_endpoints import _located, _store_reads
 from test_upload_endpoint import _upload
 
@@ -41,12 +44,21 @@ READS = [
     "locations/{location}/files/a.json",
     "locations/{location}/download",
     "download",
+    *(f"dicom/{read}".rstrip("/") for read in _DICOM_READS),
 ]
+
+
+@pytest.fixture(autouse=True)
+def dicomweb(monkeypatch) -> None:
+    """The PACS store's DICOMweb endpoint, which the DICOM reads ask."""
+    monkeypatch.setattr(requests, "Session", _Dicomweb().session)
 
 
 def _read(s3, locations, endpoint: str, headers: dict, entity_id: str = ENTITY) -> httpx.Response:
     s3.objects = {"p/e/a.json": b"{}"}
     location = _located(locations, entity_id)
+    if endpoint.startswith("dicom"):
+        _located(locations, entity_id, store="dcm4chee", study_uid="1.2", series_uid="1.2.3")
     client = TestClient(app, raise_server_exceptions=False, headers=headers)
     if endpoint == "download":
         return client.post("/v1/download", json={"entity_ids": [entity_id]})
@@ -85,7 +97,9 @@ def test_every_route_but_health_refuses_a_missing_or_invalid_token(data_api, rou
 
 
 def test_the_route_list_covers_the_api() -> None:
-    assert len(V1_ROUTES) == 7
+    assert len(V1_ROUTES) == 14
+    assert {tuple(route.tags) for route in V1_ROUTES if "/dicom" in route.path} == {("dicom",)}
+    assert {tuple(route.tags) for route in V1_ROUTES if "/dicom" not in route.path} == {(), ("admin",)}
 
 
 def test_health_needs_no_token() -> None:

@@ -397,11 +397,11 @@ def test_upload_maps_storage_error_to_its_status(stores) -> None:
 @pytest.mark.parametrize("status, logged", [(502, True), (403, False)])
 def test_upload_logs_only_store_side_failures(stores, caplog, status, logged) -> None:
     ScriptedBackend(stores, _refuse(status))
-    with caplog.at_level(logging.WARNING, logger="app.api.v1"):
+    with caplog.at_level(logging.WARNING, logger="app.api.v1.helpers"):
         resp = _upload()
 
     assert resp.status_code == status
-    warnings = [r for r in caplog.records if r.name == "app.api.v1" and r.levelno == logging.WARNING]
+    warnings = [r for r in caplog.records if r.name == "app.api.v1.helpers" and r.levelno == logging.WARNING]
     assert bool(warnings) is logged
 
 

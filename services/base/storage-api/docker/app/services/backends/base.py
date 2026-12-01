@@ -67,3 +67,41 @@ class StorageBackend:
         propagate so a half-written object is not completed.
         """
         raise NotImplementedError
+
+
+class DicomReader:
+    """Read below the series level of a location that holds one DICOM series, as DICOMweb (PS3.18) answers.
+
+    Callers check ``sop_uid``, ``frames`` and ``path`` against the patterns in ``app.models`` first. Each URL in the
+    DICOM JSON (BulkDataURI, RetrieveURL) is relative to the entity's DICOM root ``/v1/entities/{id}/dicom/``, trailing
+    slash included, not to the request URL: ``instances/<sop_uid>``, optionally followed by ``/metadata``,
+    ``/frames/<frames>`` or ``/bulkdata/<path>``. A retrieve of bytes gives ``(content_type, chunks)``:
+    the media type, multipart boundary included, and the body read lazily; closing ``chunks`` releases the store
+    connection. ``accept`` is the caller's Accept header, None if it sent none.
+    """
+
+    def search_instances(self, locator) -> List[dict]:
+        """One DICOM JSON object per instance, with at least the attributes of a QIDO-RS instance search."""
+        raise NotImplementedError
+
+    def retrieve_metadata(self, locator) -> List[dict]:
+        """The header of each instance as DICOM JSON (WADO-RS metadata), bulk data by BulkDataURI."""
+        raise NotImplementedError
+
+    def retrieve_instance_metadata(self, locator, sop_uid: str) -> List[dict]:
+        """As ``retrieve_metadata`` for the one instance ``sop_uid``."""
+        raise NotImplementedError
+
+    def retrieve_series(self, locator, accept: Optional[str]) -> Tuple[str, Iterator[bytes]]:
+        raise NotImplementedError
+
+    def retrieve_instance(self, locator, sop_uid: str, accept: Optional[str]) -> Tuple[str, Iterator[bytes]]:
+        raise NotImplementedError
+
+    def retrieve_frames(
+        self, locator, sop_uid: str, frames: List[int], accept: Optional[str]
+    ) -> Tuple[str, Iterator[bytes]]:
+        raise NotImplementedError
+
+    def retrieve_bulkdata(self, locator, sop_uid: str, path: str, accept: Optional[str]) -> Tuple[str, Iterator[bytes]]:
+        raise NotImplementedError

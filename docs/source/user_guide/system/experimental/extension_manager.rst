@@ -18,7 +18,7 @@ Using it
 
 The web UI has three views:
 
-- **Repositories**: add, edit or remove the OCI registries to pull from. The built-in **Upload** repository holds the uploaded extensions and cannot be changed or removed.
+- **Repositories**: add, edit or remove the OCI registries to pull from. The built-in **Upload** repository holds the uploaded extensions and cannot be changed or removed. Removing a repository does not uninstall its extensions. They are shown as **Detached** and can still be uninstalled, but not updated.
 - **Catalog**: browse the extensions available in those registries and install them. **Upload extension** adds a ``.tar.gz`` built with ``extensionctl build`` to the Upload repository.
 - **Extensions**: see the state of installed extensions and uninstall them.
 

@@ -39,6 +39,12 @@ class LocalDataApiUploadOperator(KaapanaPythonBaseOperator):
     store as the entity's location with storage-api, and adds — when present — a
     thumbnail artifact and validation results. A series that already has an entity
     in its project only has its location registered again.
+
+    Once a series is done, its entities are listed for the operators after this one
+    in ``entities.jsonl`` in this operator's output dir of the batch element, one
+    JSON object per line: ``{"series_uid": ..., "project": ..., "entity_id": ...}``,
+    the project by its id. The list names the entity whether this run created it
+    or only registered its location; a series that failed or was skipped has none.
     """
 
     def start(self, ds, **kwargs):
@@ -282,12 +288,14 @@ class LocalDataApiUploadOperator(KaapanaPythonBaseOperator):
                         },
                     )
                     entity_id = result["entity"]["id"]
+                    listed = [{"series_uid": series_uid, "project": project.get("id"), "entity_id": entity_id}]
                     # Also for another run's entity: every attempt of that run may have failed here.
                     await storage_api.register_location(
                         entity_id, self.pacs_store, {"study_uid": study_uid, "series_uid": series_uid}
                     )
                     if not result["created"] and run_identifier not in result["entity"]["alternative_identifiers"]:
                         print(f"Series {series_uid} already has entity {entity_id} in its project; skipping it")
+                        _list_entities(batch_element_dir, self.operator_out_dir, listed)
                         continue
                     action = "Created" if result["created"] else "Completing an earlier attempt's"
                     print(f"{action} entity {entity_id} for series {series_uid}")
@@ -371,6 +379,8 @@ class LocalDataApiUploadOperator(KaapanaPythonBaseOperator):
                                     content_type="text/html",
                                 )
                             print(f"Uploaded validation report artifact '{artifact_id}' for entity {entity_id}")
+
+                    _list_entities(batch_element_dir, self.operator_out_dir, listed)
 
                 except httpx.TransportError as e:
                     # data-api or storage-api is unreachable even after the client's retries;
@@ -494,6 +504,12 @@ async def _ensure_dataset_entity(
                 raise
 
     return dataset_id
+
+
+def _list_entities(batch_element_dir: str, out_dir: str, listed: list) -> None:
+    target = Path(batch_element_dir) / out_dir
+    target.mkdir(parents=True, exist_ok=True)
+    (target / "entities.jsonl").write_text("".join(json.dumps(entity) + "\n" for entity in listed))
 
 
 def _failure(batch_element_dir: str, error: Exception) -> str:

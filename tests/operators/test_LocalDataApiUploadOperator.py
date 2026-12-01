@@ -134,7 +134,7 @@ def run(tmp_path, monkeypatch):
             op = module.LocalDataApiUploadOperator(
                 dag=None, metadata_dir="meta", thumbnail_dir="thumb", validation_dir="val", **operator_kwargs
             )
-        op.task_id = "upload-series-to-data-api"
+        op.task_id = op.operator_out_dir = "upload-series-to-data-api"
 
         def construct(name):
             def _construct(*args, **kwargs):
@@ -341,3 +341,47 @@ def test_an_unreachable_aii_fails_the_task(run):
     run.aii.get.side_effect = ConnectionError("aii down")
     with pytest.raises(ConnectionError):
         run(FakeDataClient())
+
+
+def listed(tmp_path, series_uid="1.2.3"):
+    """The entities the upload listed for the series' batch element, None for no list."""
+    path = tmp_path / "run-1" / "batch" / series_uid / "upload-series-to-data-api" / "entities.jsonl"
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else None
+
+
+def test_the_entity_of_a_series_is_listed_for_the_next_operators(run, tmp_path):
+    run(FakeDataClient())
+
+    assert listed(tmp_path) == [{"series_uid": "1.2.3", "project": PROJECT["id"], "entity_id": "series-entity"}]
+
+
+def test_an_entity_another_run_created_is_listed_too(run, tmp_path):
+    run(FakeDataClient(existing={"id": "other", "alternative_identifiers": ["dicom-series:1.2.3", "other-run"]}))
+
+    assert listed(tmp_path) == [{"series_uid": "1.2.3", "project": PROJECT["id"], "entity_id": "other"}]
+
+
+def test_a_series_that_fails_has_no_list_and_the_others_have_theirs(run, tmp_path):
+    run.add_series("1.2.4")
+    (tmp_path / "run-1" / "batch" / "1.2.3" / "thumb" / "second.png").write_bytes(b"png")
+    with pytest.raises(RuntimeError, match=r"failed for 1 of 2 series: 1\.2\.3: AssertionError"):
+        run(FakeDataClient())
+
+    assert listed(tmp_path) is None
+    assert listed(tmp_path, "1.2.4") == [
+        {"series_uid": "1.2.4", "project": PROJECT["id"], "entity_id": "series-entity"}
+    ]
+
+
+def test_a_series_is_listed_only_once_it_is_done(run, tmp_path):
+    with pytest.raises(RuntimeError, match="HTTPStatusError"):
+        run(FakeDataClient(fail=("link",)))
+
+    assert listed(tmp_path) is None
+
+
+def test_a_series_without_its_uids_is_skipped_without_a_list(run, tmp_path):
+    (tmp_path / "run-1" / "batch" / "1.2.3" / "meta" / "series.json").write_text(json.dumps({STUDY_TAG: "1.2"}))
+    run(FakeDataClient())
+
+    assert listed(tmp_path) is None

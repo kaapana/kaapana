@@ -29,6 +29,10 @@ spec:
           value: "8080"
         - name: WORKERS
           value: "4"
+        - name: DATA_API_URL
+          value: "http://data-api.{{ .Values.global.services_namespace }}.svc/v1"
+        - name: STORAGE_API_URL
+          value: "http://storage-api.{{ .Values.global.services_namespace }}.svc"
 {{- if .Values.global.dev_files }}
         - name: DEV_FILES
           value: "True"
@@ -43,8 +47,9 @@ spec:
         ports:
           - containerPort: 8080
         resources:
+          # Four workers of about 70 MiB each, and the DICOM JSON their requests hold in memory.
           limits:
-            memory: "512Mi"
+            memory: "1024Mi"
           requests:
             memory: "100Mi"
         securityContext:

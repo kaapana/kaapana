@@ -222,10 +222,6 @@ service_tests:
       when: on_success
       variables:
         SERVICE_ROOT: services/applications/collabora/docker/wopi/files
-    - if: '"$[[ inputs.exec_unit_tests ]]" == "true" && $SERVICE == "dicomweb-api"'
-      when: on_success
-      variables:
-        SERVICE_ROOT: services/base/dicomweb-api/docker
     - when: never
   parallel:
     matrix:
@@ -235,7 +231,6 @@ service_tests:
           - dicom-web-filter
           - kaapana-backend
           - collabora-wopi
-          - dicomweb-api
   script:
     - pip install -r $KAAPANA_DIR/$SERVICE_ROOT/tests/requirements.txt
     - pytest $KAAPANA_DIR/$SERVICE_ROOT/tests --junitxml=service_report.xml
@@ -334,6 +329,25 @@ storage_api_service_tests:
     reports:
       junit:
         - storage_api_service_report.xml
+
+##############################################
+# DICOMweb API Service Tests
+##############################################
+# Own job: the service calls data-api through the data_api client and reads
+# the token and Project header with data_api_auth, which its image gets from the
+# base image. Both services are in-process fakes; the app passes the token on
+# unread, so the tests' tokens are unsigned.
+dicomweb_api_service_tests:
+  extends: .pytest_template
+  script:
+    - pip install -r $KAAPANA_DIR/services/base/dicomweb-api/docker/tests/requirements.txt
+        "$KAAPANA_DIR/data-processing/base-images/base-python-cpu/files/data_api"
+    - pytest $KAAPANA_DIR/services/base/dicomweb-api/docker/tests --junitxml=dicomweb_api_service_report.xml
+        --cov=services/base/dicomweb-api/docker/app --cov-report=term --cov-report=xml:coverage.xml
+  artifacts:
+    reports:
+      junit:
+        - dicomweb_api_service_report.xml
 
 ##############################################
 # Extension API Tests

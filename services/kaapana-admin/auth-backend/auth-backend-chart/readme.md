@@ -18,7 +18,9 @@
 - `^/dicomweb-api/.*` is granted to every authenticated user for `GET` only:
   the service only ever reads (DICOMweb QIDO-RS and WADO-RS), so the user role
   gets no write at the gateway. OPA sees the path with `/project/<id>`
-  stripped, so the grant covers the project-scoped route too.
+  stripped, so the grant covers the project-scoped route too. The service
+  passes the token on unread to data-api and storage-api, which verify it and
+  enforce the project rights.
 
 ## Install
 ```bash

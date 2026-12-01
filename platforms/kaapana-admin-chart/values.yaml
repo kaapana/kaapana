@@ -18,3 +18,5 @@ migration-chart:
   enabled: false
 kaapana-storage-chart:
   enabled: false
+helm-api-chart:
+  enabled: false

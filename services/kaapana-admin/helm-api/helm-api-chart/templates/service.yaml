@@ -1,0 +1,44 @@
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: helm-api
+  namespace: "{{ .Values.global.admin_namespace }}"
+spec:
+  selector:
+    app.kubernetes.io/name: helm-api
+    app.kubernetes.io/component: api
+  ports:
+    - port: 80
+      targetPort: 8080
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: strip-prefix-helm-api
+  namespace: "{{ .Values.global.admin_namespace }}"
+spec:
+  stripPrefix:
+    prefixes:
+      - /helm-api
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: helm-api-ingress
+  namespace: "{{ .Values.global.admin_namespace }}"
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.middlewares: {{ .Values.global.admin_namespace }}-strip-prefix-helm-api@kubernetescrd
+spec:
+  rules:
+    - host:
+      http:
+        paths:
+          - path: /helm-api
+            pathType: Prefix
+            backend:
+              service:
+                name: helm-api
+                port:
+                  number: 80

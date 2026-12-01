@@ -1,0 +1,87 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: helm-api
+  namespace: "{{ .Values.global.admin_namespace }}"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: helm-api
+      app.kubernetes.io/component: api
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: helm-api
+        app.kubernetes.io/component: api
+    spec:
+      serviceAccountName: helm-api
+      initContainers:
+        - name: init-helm-api
+          image: "{{ .Values.global.registry_url }}/service-checker:{{ .Values.global.kaapana_build_version }}"
+          imagePullPolicy: {{ .Values.global.pull_policy_images }}
+          env:
+            - name: WAIT
+              value: "{{ .Values.kaapana_database.appName }}-database-,{{ .Values.kaapana_database.appName }}-database-service.{{ .Values.global.admin_namespace }}.svc,5432"
+            - name: DELAY
+              value: "2"
+            - name: TIMEOUT
+              value: "10"
+      containers:
+        - name: helm-api
+          image: "{{ .Values.global.registry_url }}/helm-api:{{ .Values.global.kaapana_build_version }}"
+          imagePullPolicy: {{ .Values.global.pull_policy_images }}
+          env:
+            - name: APPLICATION_ROOT
+              value: /helm-api
+            - name: PORT
+              value: "8080"
+            - name: WORKERS
+              value: "2"
+            - name: LOG_LEVEL
+              value: INFO
+            - name: DATABASE_URL
+              value: "postgresql+asyncpg://{{ .Values.kaapana_database.postgres_user }}:{{ .Values.kaapana_database.postgres_password }}@{{ .Values.kaapana_database.appName }}-database-service.{{ .Values.global.admin_namespace }}.svc:5432/{{ .Values.kaapana_database.postgres_db }}"
+            # Helm keeps its cache and configuration below HOME, and the root filesystem is read-only.
+            - name: HOME
+              value: /tmp
+          ports:
+            - containerPort: 8080
+          # The migration runs before the server starts, so the startup probe waits up to five minutes for it.
+          startupProbe:
+            httpGet:
+              path: /v1/health
+              port: 8080
+            periodSeconds: 5
+            failureThreshold: 60
+          # The liveness probe does not check the database, because a restart does not bring a database back.
+          livenessProbe:
+            httpGet:
+              path: /v1/health
+              port: 8080
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /v1/health/db
+              port: 8080
+            periodSeconds: 10
+            timeoutSeconds: 3
+          resources:
+            limits:
+              memory: "1024Mi"
+            requests:
+              memory: "100Mi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+      imagePullSecrets:
+        - name: registry-secret

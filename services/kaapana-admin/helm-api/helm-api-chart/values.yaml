@@ -1,0 +1,10 @@
+---
+global:
+  registry_url: ""
+
+kaapana_database:
+  admin: true
+  postgres_user: helmapi
+  postgres_password: helmapi
+  postgres_db: helmapi
+  appName: helm-api

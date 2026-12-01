@@ -19,6 +19,13 @@ class WorkflowEngineAdapter(ABC):
         return f"{dag_id}-{run_id}"
 
     @abstractmethod
+    async def validate_definition(self, definition: str) -> None:
+        """
+        Raise ValueError if the engine would not accept the definition
+        """
+        pass
+
+    @abstractmethod
     async def submit_workflow_revision(self, revision: schemas.WorkflowRevision) -> schemas.WorkflowRevision:
         """
         Create a workflow revision in the engine

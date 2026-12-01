@@ -43,6 +43,9 @@ class DummyAdapter(WorkflowEngineAdapter):
         )
         return [task1, task2]
 
+    async def validate_definition(self, definition: str) -> None:
+        pass
+
     async def submit_workflow_revision(self, revision: schemas.WorkflowRevision) -> schemas.WorkflowRevision:
         return revision
 

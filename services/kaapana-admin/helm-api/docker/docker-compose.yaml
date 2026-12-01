@@ -1,0 +1,44 @@
+name: helm-api
+
+services:
+  postgres:
+    image: docker.io/postgres:18.4-alpine
+    environment:
+      - POSTGRES_USER=helmapi
+      - POSTGRES_PASSWORD=helmapi
+      - POSTGRES_DB=helmapi
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U helmapi"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    volumes:
+      - database:/var/lib/postgresql
+    ports:
+      - "127.0.0.1:5432:5432"
+
+  api:
+    build:
+      context: .
+      additional_contexts:
+        constraints: ../../../../constraints
+    image: helm-api:latest
+    ports:
+      - 8080:8080
+    environment:
+      - APPLICATION_ROOT=/
+      - DATABASE_URL=postgresql+asyncpg://helmapi:helmapi@postgres:5432/helmapi
+      - DEV_FILES=True
+      - PORT=8080
+      - WORKERS=1
+      - LOG_LEVEL=INFO
+      # The container runs as root, so its bytecode files would be owned by root in the mounted folder.
+      - PYTHONDONTWRITEBYTECODE=1
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./files:/app
+
+volumes:
+  database:

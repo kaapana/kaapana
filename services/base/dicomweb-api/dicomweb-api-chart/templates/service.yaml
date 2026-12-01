@@ -1,0 +1,66 @@
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: strip-prefix-dicomweb-api
+  namespace: "{{ .Values.global.services_namespace }}"
+spec:
+  stripPrefix:
+    prefixes:
+    - /dicomweb-api
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: dicomweb-api-ingress
+  namespace: "{{ .Values.global.services_namespace }}"
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.middlewares: {{  .Values.global.services_namespace  }}-strip-prefix-dicomweb-api@kubernetescrd
+    kubernetes.io/ingress.global-static-ip-name: "kubernetes-ingress"
+spec:
+  rules:
+  - host:
+    http:
+      paths:
+      - path: /dicomweb-api
+        pathType: Prefix
+        backend:
+          service:
+            name: dicomweb-api
+            port:
+              number: 80
+---
+# Project-scoped route (/project/<id>/dicomweb-api/...): auth-backend
+# authorizes against the <id> and injects the enriched Project header, the
+# middlewares strip both prefixes before the request reaches the service.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: dicomweb-api-project-ingressroute
+  namespace: "{{ .Values.global.services_namespace }}"
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - kind: Rule
+      match: PathRegexp(`^/project/[^/]+/dicomweb-api(/|$)`)
+      middlewares:
+        - name: strip-project-prefix
+        - name: strip-prefix-dicomweb-api
+      services:
+        - name: dicomweb-api
+          port: 80
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dicomweb-api
+  namespace: "{{ .Values.global.services_namespace }}"
+spec:
+  selector:
+    app.kubernetes.io/name: dicomweb-api
+    app.kubernetes.io/component: api
+  ports:
+    - port: 80
+      targetPort: 8080

@@ -64,6 +64,7 @@ def _auth_check(uri, *, token=TOKEN, extra_headers=None):
         ("/project/11111111/data-gallery-ui?limit=10", "/data-gallery-ui?limit=10"),
         ("/project/11111111/data-api/v1/ws/events", "/data-api/v1/ws/events"),
         ("/project/11111111/storage-api/v1/entities/abc/upload", "/storage-api/v1/entities/abc/upload"),
+        ("/project/11111111/dicomweb-api/studies?PatientID=x", "/dicomweb-api/studies?PatientID=x"),
     ],
 )
 def test_resolved_project_strips_prefix_and_sets_header(monkeypatch, opa_recorder, uri, expected_prefix):
@@ -113,6 +114,7 @@ UNRESOLVED = pytest.mark.parametrize(
         "/project/deadbeef/data-api/v1/entities/query",
         "/project/deadbeef/data-api/v1/ws/events",
         "/project/deadbeef/storage-api/v1/download",
+        "/project/deadbeef/dicomweb-api/studies",
     ],
 )
 def test_service_path_under_unresolved_project_is_denied(monkeypatch, opa_recorder, answer, uri):
@@ -188,6 +190,7 @@ def test_unauthenticated_request_is_not_enriched(monkeypatch, opa_recorder):
         "/project/11111111/data-gallery-ui",
         "/project/11111111/data-api/v1/ws/events",
         "/project/11111111/storage-api/v1/download",
+        "/project/11111111/dicomweb-api/studies",
     ],
 )
 def test_non_member_scoped_service_request_is_denied(monkeypatch, opa_recorder, uri):

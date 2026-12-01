@@ -15,6 +15,10 @@
 - `^/data-ui($|[/?])`, the view of those two services, is granted to every
   user. `/workflow-ui` stays admin-only for now; opening it to users is a
   follow-up together with workflow-api.
+- `^/dicomweb-api/.*` is granted to every authenticated user for `GET` only:
+  the service only ever reads (DICOMweb QIDO-RS and WADO-RS), so the user role
+  gets no write at the gateway. OPA sees the path with `/project/<id>`
+  stripped, so the grant covers the project-scoped route too.
 
 ## Install
 ```bash

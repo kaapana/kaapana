@@ -161,7 +161,7 @@ changed file in its description.
 
 | Label | Meaning | Components |
 | --- | --- | --- |
-| `Coverage: unit` | Unit tests run in the `unittest` stage | `lib/task_api`, `lib/kaapana_containers`, `lib/kaapana_extensions`, `lib/kaapana_client`, the `data_api` client, `workflow-api`, `portal-api`, `kaapana-backend`, `extension-manager-service`, `notification-service`, `data-api`, `storage-api`, `auth-backend`, `keycloak-setup`, `kube-helm`, `dicom-web-filter`, `access-information-interface`, `collabora-wopi` |
+| `Coverage: unit` | Unit tests run in the `unittest` stage | `lib/task_api`, `lib/kaapana_containers`, `lib/kaapana_extensions`, `lib/kaapana_client`, the `data_api` client, `workflow-api`, `portal-api`, `kaapana-backend`, `extension-manager-service`, `notification-service`, `data-api`, `storage-api`, `dicomweb-api`, `auth-backend`, `keycloak-setup`, `kube-helm`, `dicom-web-filter`, `access-information-interface`, `collabora-wopi` |
 | `Coverage: e2e` | Playwright tests against a mocked backend in `ui_e2e_tests` | `base-ui` and the UIs in the `ui_e2e_tests` matrix |
 | `Coverage: integration` | The workflow runs in `run_workflows`. The job may fail, so check it. | processing pipelines with a `ci-config/` directory |
 | `Coverage: pipeline` | The MR pipeline uses the dependency itself | `ci/`, `.gitlab-ci.yml`, `.pre-commit-config.yaml`, `tests/`, the root `package.json` |

@@ -19,6 +19,8 @@ dependencies:
     version: 0.0.0
   - name: storage-api
     version: 0.0.0
+  - name: dicomweb-api
+    version: 0.0.0
   - name: extension-manager
     version: 0.0.0
   - name: extension-manager-ui

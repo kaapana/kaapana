@@ -28,6 +28,7 @@ allowed_user_endpoints := [
     {"path": "^/dicom-web-filter/.*", "methods": ["GET","POST","PUT","DELETE"]},
     {"path": "^/data-api/.*", "methods": ["GET","POST","PUT","DELETE"]},
     {"path": "^/storage-api/.*", "methods": ["GET","POST","PUT","DELETE"]},
+    {"path": "^/dicomweb-api/.*", "methods": ["GET"]},
     {"path": "^/meta/.*", "methods": ["GET","POST","PUT","DELETE"]},
     {"path": "^/slim.*", "methods": ["GET","POST","PUT","DELETE"]},
     {"path": "^/mitk-workbench-chart-.*", "methods": ["GET","POST","PUT","DELETE"]},

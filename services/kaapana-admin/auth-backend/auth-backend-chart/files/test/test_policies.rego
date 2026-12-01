@@ -165,6 +165,29 @@ test_deny_data_and_storage_api_without_user_role {
     not allow with input as {"access_token": {"realm_access" : {"roles": ["project-manager"] } }, "requested_prefix": "/data-api/v1/entities/query", "method": "POST"}
 }
 
+test_allow_user_dicomweb_api_reads {
+    allow with input as {"access_token": {"realm_access" : {"roles": ["user"] } }, "requested_prefix": "/dicomweb-api/studies?PatientID=x", "method": "GET"}
+    allow with input as {"access_token": {"realm_access" : {"roles": ["user"] } }, "requested_prefix": "/dicomweb-api/studies/1.2/series/3.4/instances/5.6", "method": "GET"}
+}
+
+test_deny_user_dicomweb_api_writes {
+    not allow with input as {"access_token": {"realm_access" : {"roles": ["user"] } }, "requested_prefix": "/dicomweb-api/studies", "method": "POST"}
+    not allow with input as {"access_token": {"realm_access" : {"roles": ["user"] } }, "requested_prefix": "/dicomweb-api/studies/1.2", "method": "PUT"}
+    not allow with input as {"access_token": {"realm_access" : {"roles": ["user"] } }, "requested_prefix": "/dicomweb-api/studies/1.2", "method": "DELETE"}
+}
+
+test_deny_user_paths_that_only_contain_dicomweb_api {
+    not allow with input as {"access_token": {"realm_access" : {"roles": ["user"] } }, "requested_prefix": "/project/c0ffee42/dicomweb-api/studies", "method": "GET"}
+    not allow with input as {"access_token": {"realm_access" : {"roles": ["user"] } }, "requested_prefix": "/workflow-api/dicomweb-api/x", "method": "GET"}
+    not allow with input as {"access_token": {"realm_access" : {"roles": ["user"] } }, "requested_prefix": "/dicomweb-apix/studies", "method": "GET"}
+}
+
+test_deny_dicomweb_api_without_user_role {
+    not allow with input as {"requested_prefix": "/dicomweb-api/studies", "method": "GET"}
+    not allow with input as {"access_token": {"realm_access" : {"roles": [] } }, "requested_prefix": "/dicomweb-api/studies", "method": "GET"}
+    not allow with input as {"access_token": {"realm_access" : {"roles": ["project-manager"] } }, "requested_prefix": "/dicomweb-api/studies", "method": "GET"}
+}
+
 test_allow_user_data_ui {
     allow with input as {"access_token": {"realm_access" : {"roles": ["user"] } }, "requested_prefix": "/data-ui/", "method": "GET"}
     allow with input as {"access_token": {"realm_access" : {"roles": ["user"] } }, "requested_prefix": "/data-ui/assets/x.js", "method": "GET"}

@@ -222,6 +222,10 @@ service_tests:
       when: on_success
       variables:
         SERVICE_ROOT: services/applications/collabora/docker/wopi/files
+    - if: '"$[[ inputs.exec_unit_tests ]]" == "true" && $SERVICE == "dicomweb-api"'
+      when: on_success
+      variables:
+        SERVICE_ROOT: services/base/dicomweb-api/docker
     - when: never
   parallel:
     matrix:
@@ -231,6 +235,7 @@ service_tests:
           - dicom-web-filter
           - kaapana-backend
           - collabora-wopi
+          - dicomweb-api
   script:
     - pip install -r $KAAPANA_DIR/$SERVICE_ROOT/tests/requirements.txt
     - pytest $KAAPANA_DIR/$SERVICE_ROOT/tests --junitxml=service_report.xml

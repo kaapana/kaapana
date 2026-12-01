@@ -1,0 +1,5 @@
+fastapi==0.124.2
+uvicorn[standard]==0.38.0
+pytest==8.4.2
+httpx==0.27.2
+pytest-cov==7.1.0

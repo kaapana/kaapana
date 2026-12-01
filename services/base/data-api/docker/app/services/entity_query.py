@@ -600,9 +600,12 @@ _LINK_OPS = {
 
 
 def _build_filter_predicate(node: FilterNode, scope: frozenset[UUID] | None) -> ColumnElement[bool]:
+    field = (node.field or "").strip()
+    # Refused, not ignored: an ignored flag would silently answer the case-sensitive question.
+    if node.ignore_case and (node.op not in _CASE_OPS or not field.startswith("metadata.")):
+        raise QueryTranslationError(f"ignore_case has no meaning for operator '{node.op.value}' on field '{field}'")
     if node.op in _LINK_OPS:
         return _build_link_predicate(node.op, node.value, scope)
-    field = (node.field or "").strip()
     # str() would turn a list, number or boolean into a pattern nobody typed.
     if node.op is QueryOp.MATCHES and not isinstance(node.value, str):
         raise QueryTranslationError(f"Operator 'matches' on field '{field}' takes a text pattern")
@@ -612,7 +615,7 @@ def _build_filter_predicate(node: FilterNode, scope: frozenset[UUID] | None) -> 
         return _build_identifier_predicate(node.op, node.value)
     if field.startswith("metadata."):
         parsed = _parse_metadata_field(field)
-        return _build_metadata_predicate(parsed, node.op, node.value)
+        return _build_metadata_predicate(parsed, node.op, node.value, node.ignore_case)
     raise QueryTranslationError(f"Unsupported query field '{field}'")
 
 
@@ -759,7 +762,9 @@ def _build_identifier_predicate(op: QueryOp, value: Any) -> ColumnElement[bool]:
     return DataEntityORM.id == any_(func.array(matching.scalar_subquery()))
 
 
-def _build_metadata_predicate(field: ParsedMetadataField, op: QueryOp, value: Any) -> ColumnElement[bool]:
+def _build_metadata_predicate(
+    field: ParsedMetadataField, op: QueryOp, value: Any, ignore_case: bool = False
+) -> ColumnElement[bool]:
     metadata_alias = aliased(MetadataEntryORM)
     if op is QueryOp.HAS_KEY:
         if field.path:
@@ -775,6 +780,9 @@ def _build_metadata_predicate(field: ParsedMetadataField, op: QueryOp, value: An
     # Only eq/in/not_in compare the whole entry; the rest need a JSON value at a path.
     if not field.path and op not in {QueryOp.EQ, QueryOp.IN, QueryOp.NOT_IN}:
         raise QueryTranslationError(f"Operator '{op.value}' needs a path below the metadata key '{field.key}'")
+    # A whole entry is an object, never text.
+    if not field.path and ignore_case:
+        raise QueryTranslationError(f"ignore_case needs a path below the metadata key '{field.key}'")
     stmt = select(1).where(
         metadata_alias.entity_id == DataEntityORM.id,
         metadata_alias.key == field.key,
@@ -782,36 +790,38 @@ def _build_metadata_predicate(field: ParsedMetadataField, op: QueryOp, value: An
     json_expr = metadata_alias.data
     for segment in field.path:
         json_expr = json_expr[segment]
-    comparison = _apply_metadata_operator(json_expr, op, value)
+    comparison = _apply_metadata_operator(json_expr, op, value, ignore_case)
     stmt = stmt.where(comparison)
     return exists(stmt)
 
 
-def _apply_metadata_operator(json_expr, op: QueryOp, value: Any) -> ColumnElement[bool]:
+def _apply_metadata_operator(json_expr, op: QueryOp, value: Any, ignore_case: bool = False) -> ColumnElement[bool]:
     if op is QueryOp.EQ:
-        return _metadata_eq_expr(json_expr, value)
+        return _metadata_eq_expr(json_expr, value, ignore_case)
     if op is QueryOp.IN:
-        return _metadata_in_expr(json_expr, value)
+        return _metadata_in_expr(json_expr, value, ignore_case)
     if op is QueryOp.NOT_IN:
-        return _metadata_not_in_expr(json_expr, value)
+        return _metadata_not_in_expr(json_expr, value, ignore_case)
     if op in {QueryOp.LT, QueryOp.LTE, QueryOp.GT, QueryOp.GTE}:
         return _metadata_comparison_expr(json_expr, op, value)
     if op is QueryOp.CONTAINS:
-        return _metadata_contains_expr(json_expr, value)
+        return _metadata_contains_expr(json_expr, value, ignore_case)
     if op is QueryOp.NOT_CONTAINS:
-        return _metadata_not_contains_expr(json_expr, value)
+        return _metadata_not_contains_expr(json_expr, value, ignore_case)
     if op in {QueryOp.STARTS_WITH, QueryOp.ENDS_WITH, QueryOp.MATCHES}:
-        return _metadata_string_match_expr(json_expr, op, value)
+        return _metadata_string_match_expr(json_expr, op, value, ignore_case)
     raise QueryTranslationError(f"Operator '{op}' is not supported for metadata filters")
 
 
-def _metadata_eq_expr(json_expr, value: Any) -> ColumnElement[bool]:
+def _metadata_eq_expr(json_expr, value: Any, ignore_case: bool = False) -> ColumnElement[bool]:
     if value is None:
         return json_expr.is_(None)
+    if ignore_case and isinstance(value, str):
+        return _equal_ignoring_case(json_expr, value)
     return json_expr == _json_literal(value)
 
 
-def _metadata_in_expr(json_expr, value: Any) -> ColumnElement[bool]:
+def _metadata_in_expr(json_expr, value: Any, ignore_case: bool = False) -> ColumnElement[bool]:
     items = _sequence_from_value(value)
     if not items:
         return false()
@@ -819,12 +829,14 @@ def _metadata_in_expr(json_expr, value: Any) -> ColumnElement[bool]:
     for item in items:
         if item is None:
             clauses.append(json_expr.is_(None))
+        elif ignore_case and isinstance(item, str):
+            clauses.append(_equal_ignoring_case(json_expr, item))
         else:
             clauses.append(json_expr == _json_literal(item))
     return or_(*clauses)
 
 
-def _metadata_not_in_expr(json_expr, value: Any) -> ColumnElement[bool]:
+def _metadata_not_in_expr(json_expr, value: Any, ignore_case: bool = False) -> ColumnElement[bool]:
     items = _sequence_from_value(value)
     if not items:
         return true()
@@ -832,9 +844,34 @@ def _metadata_not_in_expr(json_expr, value: Any) -> ColumnElement[bool]:
     for item in items:
         if item is None:
             clauses.append(json_expr.is_(None))
+        elif ignore_case and isinstance(item, str):
+            clauses.append(_equal_ignoring_case(json_expr, item))
         else:
             clauses.append(json_expr == _json_literal(item))
     return ~or_(*clauses)
+
+
+def _equal_ignoring_case(json_expr, token: str) -> ColumnElement[bool]:
+    """The value at ``json_expr`` is a string equal to ``token`` but for case."""
+    return and_(
+        func.jsonb_typeof(json_expr) == literal("string"),
+        func.lower(json_expr.astext) == func.lower(literal(token)),
+    )
+
+
+def _element_equal_ignoring_case(json_expr, token: str) -> ColumnElement[bool]:
+    """The list at ``json_expr`` has a string element equal to ``token`` but for case."""
+    # Not a list, it has no elements: jsonb_array_elements would raise rather than yield none.
+    elements = case((func.jsonb_typeof(json_expr) == literal("array"), json_expr), else_=literal([], JSONB))
+    element = func.jsonb_array_elements(elements).table_valued(column("value", JSONB)).render_derived()
+    text_of = element.c.value.op("#>>")(literal_column("'{}'"))
+    return exists(
+        select(1)
+        .select_from(element)
+        .where(
+            func.jsonb_typeof(element.c.value) == literal("string"), func.lower(text_of) == func.lower(literal(token))
+        )
+    )
 
 
 def _metadata_comparison_expr(json_expr, op: QueryOp, value: Any) -> ColumnElement[bool]:
@@ -860,63 +897,74 @@ def _metadata_comparison_expr(json_expr, op: QueryOp, value: Any) -> ColumnEleme
     raise QueryTranslationError("Comparison operators require numeric or string values for metadata fields")
 
 
-def _metadata_contains_expr(json_expr, value: Any) -> ColumnElement[bool]:
+def _metadata_contains_expr(json_expr, value: Any, ignore_case: bool = False) -> ColumnElement[bool]:
     tokens = _sequence_from_value(value)
     if not tokens:
         return false()
     clauses: list[ColumnElement[bool]] = []
     for token in tokens:
         normalized = _normalize_json_value(token)
+        folded = ignore_case and isinstance(token, str)
         array_clause = and_(
             func.jsonb_typeof(json_expr) == literal("array"),
-            json_expr.contains(_json_literal([normalized])),
+            _element_equal_ignoring_case(json_expr, token)
+            if folded
+            else json_expr.contains(_json_literal([normalized])),
         )
         string_clause = and_(
             func.jsonb_typeof(json_expr) == literal("string"),
-            _text_match(json_expr.astext, str(normalized), QueryOp.CONTAINS),
+            _text_match(json_expr.astext, str(normalized), QueryOp.CONTAINS, folded),
         )
         clauses.append(or_(array_clause, string_clause))
     return or_(*clauses)
 
 
-def _metadata_not_contains_expr(json_expr, value: Any) -> ColumnElement[bool]:
+def _metadata_not_contains_expr(json_expr, value: Any, ignore_case: bool = False) -> ColumnElement[bool]:
     tokens = _sequence_from_value(value)
     if not tokens:
         return true()
     clauses: list[ColumnElement[bool]] = []
     for token in tokens:
         normalized = _normalize_json_value(token)
+        folded = ignore_case and isinstance(token, str)
         array_clause = and_(
             func.jsonb_typeof(json_expr) == literal("array"),
-            ~json_expr.contains(_json_literal([normalized])),
+            ~_element_equal_ignoring_case(json_expr, token)
+            if folded
+            else ~json_expr.contains(_json_literal([normalized])),
         )
         string_clause = and_(
             func.jsonb_typeof(json_expr) == literal("string"),
-            _text_match(json_expr.astext, str(normalized), QueryOp.NOT_CONTAINS),
+            _text_match(json_expr.astext, str(normalized), QueryOp.NOT_CONTAINS, folded),
         )
         clauses.append(or_(array_clause, string_clause))
     return and_(*clauses)
 
 
-def _metadata_string_match_expr(json_expr, op: QueryOp, value: Any) -> ColumnElement[bool]:
+def _metadata_string_match_expr(json_expr, op: QueryOp, value: Any, ignore_case: bool = False) -> ColumnElement[bool]:
     token = _string_value(value)
     guard = func.jsonb_typeof(json_expr) == literal("string")
-    return and_(guard, _text_match(json_expr.astext, token, op))
+    return and_(guard, _text_match(json_expr.astext, token, op, ignore_case and isinstance(value, str)))
 
 
 _TEXT_OPS = {QueryOp.CONTAINS, QueryOp.NOT_CONTAINS, QueryOp.STARTS_WITH, QueryOp.ENDS_WITH, QueryOp.MATCHES}
+_CASE_OPS = {QueryOp.EQ, QueryOp.IN, QueryOp.NOT_IN, *_TEXT_OPS}
 # A `matches` pattern: `*` is any run of characters, `\*` / `\\` a literal star / backslash.
 _PATTERN_TOKEN = re.compile(r"\\([*\\])|\*|[%_/]")
 
 
-def _text_match(expr: ColumnElement[Any], value: str, op: QueryOp) -> ColumnElement[bool]:
+def _text_match(expr: ColumnElement[Any], value: str, op: QueryOp, ignore_case: bool = False) -> ColumnElement[bool]:
     # The literal operators are patterns with every `\` and `*` escaped. `/` is the LIKE escape
     # because its SQL literal, unlike a backslash, does not depend on standard_conforming_strings.
     if op is not QueryOp.MATCHES:
         value = value.replace("\\", "\\\\").replace("*", "\\*")
         value = ("" if op is QueryOp.STARTS_WITH else "*") + value + ("" if op is QueryOp.ENDS_WITH else "*")
     pattern = _PATTERN_TOKEN.sub(lambda m: m[1] or ("%" if m[0] == "*" else "/" + m[0]), value)
-    match = expr.like(pattern, escape="/")
+    if ignore_case:
+        # lower() leaves the pattern's `%`, `_` and `/` as they are.
+        match = func.lower(expr).like(func.lower(literal(pattern)), escape="/")
+    else:
+        match = expr.like(pattern, escape="/")
     return ~match if op is QueryOp.NOT_CONTAINS else match
 
 

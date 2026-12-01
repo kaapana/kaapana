@@ -376,6 +376,25 @@ async def test_aggregate_refuses_a_distinct_over_the_cap(world, monkeypatch) -> 
     )
 
 
+async def test_ignore_case_works_wherever_a_filter_is_taken(world) -> None:
+    where = {"type": "filter", "field": f"metadata.{world.key}.v", "op": "eq", "value": "E1", "ignore_case": True}
+    aggregate = {"where": where, "group_by": f"metadata.{world.key}.v", "aggregates": {"n": {"op": "count"}}}
+
+    query = (await world.call("admin", "POST", "/entities/query", json={"where": where})).json()
+    index = (await world.call("admin", "POST", "/entities/query/index", json={"where": where})).json()
+    groups = (await world.call("admin", "POST", "/entities/query/aggregate", json=aggregate)).json()["groups"]
+    ensured = (await world.call("admin", "POST", "/entities/ensure", "p1", json={"where": where, "entity": {}})).json()
+    refused = await world.call("admin", "POST", "/entities/query", json={"where": {**where, "op": "gt"}})
+
+    assert [r["id"] for r in query["results"]] == index["items"] == [world.ids["e1"]]
+    assert groups == [{"key": "e1", "aggregates": {"n": 1}}]
+    assert (ensured["created"], ensured["entity"]["id"]) == (False, world.ids["e1"])
+    assert (refused.status_code, refused.json()) == (
+        400,
+        {"detail": f"ignore_case has no meaning for operator 'gt' on field 'metadata.{world.key}.v'"},
+    )
+
+
 @pytest.mark.parametrize("who, project, visible", VISIBLE)
 async def test_field_listing_and_values_sample_the_scope(world, who, project, visible) -> None:
     fields = (await world.call(who, "GET", f"/metadata/keys/{world.key}/fields", project)).json()

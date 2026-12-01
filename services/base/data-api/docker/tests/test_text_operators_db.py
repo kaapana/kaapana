@@ -202,3 +202,108 @@ async def test_text_operators_agree_with_a_python_reference() -> None:
         if hits != {e.id for e, t in zip(seeded, texts) if check(t)}:
             failures.append((op, value))
     assert not failures
+
+
+@pytest.mark.asyncio
+async def test_ignore_case_keeps_the_wildcard_and_literal_rules() -> None:
+    # As above with letters of both cases; for ASCII the database's lower() and Python's agree.
+    rng = random.Random(41)
+    alphabet = "aAbB%_/*\\"
+    texts = ["".join(rng.choices(alphabet, k=rng.randint(0, 6))) for _ in range(60)]
+    cases = [(op, "".join(rng.choices(alphabet, k=rng.randint(1, 3)))) for op in _LITERAL_OPS for _ in range(30)]
+    cases += [("matches", "".join(rng.choices(alphabet, k=rng.randint(0, 5)))) for _ in range(60)]
+
+    def where(key, _):
+        field = f"metadata.{key}.text"
+        return [{"type": "filter", "field": field, "op": op, "value": v, "ignore_case": True} for op, v in cases]
+
+    seeded, results = await _query(lambda key: [_entity(key, {"text": t}) for t in texts], where)
+    failures = []
+    for (op, value), hits in zip(cases, results):
+        if op == "matches":
+            check = lambda s: _matches(value.lower(), s.lower())  # noqa: E731
+        else:
+            check = lambda s: _literal(op, value.lower(), s.lower())  # noqa: E731
+        if hits != {e.id for e, t in zip(seeded, texts) if check(t)}:
+            failures.append((op, value))
+    assert not failures
+
+
+_STORED = {
+    "jane": "Doe^Jane",
+    "john": "DOE^JOHN",
+    "doe": "doe",
+    "muller": "MÜLLER",
+    "strasse": "Straße",
+    "pattern": "A*B%c",
+    "five": "5",
+    "list": ["Doe", "SMITH"],
+    "mixed": ["x", 5, True],
+    "number": 5,
+    "true": True,
+    "null": None,
+}
+_STRINGS = {"jane", "john", "doe", "muller", "strasse", "pattern", "five"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "op, value, expected",
+    [
+        ("eq", "doe^jane", {"jane"}),
+        ("eq", "DOE", {"doe"}),
+        # The database's lower() maps Ü under the test databases' en_US.utf8; it folds no ß into SS.
+        ("eq", "müller", {"muller"}),
+        ("eq", "STRASSE", set()),
+        ("in", ["DOE^JANE", "Doe", 5], {"jane", "doe", "number"}),
+        ("not_in", ["doe^jane", "DOE"], set(_STORED) - {"jane", "doe"}),
+        # A list: one element equal but for case; a string: a substring.
+        ("contains", "doe", {"jane", "john", "doe", "list"}),
+        ("contains", "smith", {"list"}),
+        ("not_contains", "doe", {"muller", "strasse", "pattern", "five", "mixed"}),
+        ("starts_with", "doe^", {"jane", "john"}),
+        ("ends_with", "JANE", {"jane"}),
+        ("matches", "doe*", {"jane", "john", "doe"}),
+        ("matches", "a\\*b%C", {"pattern"}),
+        ("matches", "*", _STRINGS),
+        ("starts_with", "%", set()),
+    ],
+)
+async def test_ignore_case_on_metadata_values(op: str, value, expected: set[str]) -> None:
+    def seed(key):
+        return [_entity(key, {"v": v}) for v in _STORED.values()] + [_entity(key, {})]
+
+    def where(key, _):
+        return [{"type": "filter", "field": f"metadata.{key}.v", "op": op, "value": value, "ignore_case": True}]
+
+    seeded, [hits] = await _query(seed, where)
+    names = dict(zip((e.id for e in seeded), [*_STORED, "missing"]))
+    assert {names[i] for i in hits} == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "op, value",
+    [
+        ("eq", 5),
+        ("eq", True),
+        ("eq", None),
+        ("eq", {"a": "B"}),
+        ("in", [5, True, None]),
+        ("not_in", [5, None]),
+        ("contains", 5),
+        ("contains", True),
+        ("not_contains", 5),
+        ("starts_with", 5),
+    ],
+)
+async def test_ignore_case_leaves_non_strings_as_they_compare_without_it(op: str, value) -> None:
+    def seed(key):
+        return [_entity(key, {"v": v}) for v in _STORED.values()] + [_entity(key, {})]
+
+    def where(key, _):
+        leaf = {"type": "filter", "field": f"metadata.{key}.v", "op": op, "value": value}
+        return [leaf, {**leaf, "ignore_case": True}]
+
+    _, [without, with_flag] = await _query(seed, where)
+    assert with_flag == without

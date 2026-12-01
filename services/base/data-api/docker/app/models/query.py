@@ -42,9 +42,21 @@ class FilterNode(BaseModel):
             "Operand for the operator. Omitted for presence ops like 'has_key'. contains, not_contains, "
             "starts_with and ends_with match text literally ('%', '_', '*' and '\\' included); matches compares "
             "the whole text with a pattern where '*' is any run of characters and '\\*' / '\\\\' a literal star / "
-            "backslash, and takes only a string (anything else is a 400). Text matching is case-sensitive. "
-            "contains / not_contains compare whole elements of a metadata list; starts_with / ends_with / matches "
-            "never match a metadata list."
+            "backslash, and takes only a string (anything else is a 400). Text matching is case-sensitive unless "
+            "ignore_case is set. contains / not_contains compare whole elements of a metadata list; starts_with / "
+            "ends_with / matches never match a metadata list."
+        ),
+    )
+    ignore_case: bool = Field(
+        False,
+        description=(
+            "Compare text regardless of case: for eq, in, not_in, contains, not_contains, starts_with, ends_with "
+            "and matches on a path below a metadata key; with any other operator or field it is a 400. Only a "
+            "string operand (for in / not_in, each string member) against a stored string, or for contains / "
+            "not_contains against each string element of a stored list, ignores case; numbers, booleans, null and "
+            "other values compare exactly as without it. The wildcard and literal rules are unchanged. Case is "
+            "mapped with the database's lower() under its collation: locale-dependent and not a full Unicode case "
+            "fold ('Ü' matches 'ü' under en_US.utf8, 'ß' never matches 'SS'). Such a filter uses no index."
         ),
     )
 

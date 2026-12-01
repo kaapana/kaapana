@@ -9,12 +9,15 @@ from collections.abc import Iterable
 import jwt
 
 
-def token(sub: str = "test-user", *, admin: bool = False, read: Iterable[str] = (), write: Iterable[str] = ()) -> str:
-    """A token of a user, or of an admin, with metadata ``read``/``write`` rights in those projects."""
+def token(
+    sub: str = "test-user", *, admin: bool = False, read: Iterable[str] = (), write: Iterable[str] = (), **claims
+) -> str:
+    """A token of a user, or of an admin, with metadata ``read``/``write`` rights in those projects and ``claims``."""
     payload = {
         "sub": sub,
         "realm_access": {"roles": ["user", "admin"] if admin else ["user"]},
         "kaapana.ai/metadata": [f"read_{project}" for project in read] + [f"write_{project}" for project in write],
+        **claims,
     }
     return jwt.encode(payload, None, algorithm="none")
 

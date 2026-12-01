@@ -23,7 +23,8 @@ LUNG = {"id": "10000000-0000-4000-8000-000000000001", "short_id": "lung"}
 LIVER = {"id": "20000000-0000-4000-8000-000000000001", "short_id": "liver"}
 STUDY, SERIES = "1.2.826.0.1.7", "1.2.826.0.1.7.1"
 _STRING, _INTEGER = {"type": "string"}, {"type": "integer"}
-# What the operator registers for its default attributes.
+# What the operator registers for its default attributes; dicomweb-api's tests hold the same schema, as its search
+# reads it.
 DEFAULT_SCHEMA = {
     "type": "object",
     "properties": {
@@ -336,6 +337,45 @@ def test_lists_the_entry_cannot_hold_fail_the_dag_when_it_loads(module, study, s
         module.LocalDataApiDicomwebEntryOperator(
             dag=None, input_operator=None, dicom_dir="input", study_attributes=study, series_attributes=series
         )
+
+
+# Single-valued; with the 18 of the defaults, a series search aggregates 17 + len(_MORE).
+_MORE = [
+    "PatientAge",
+    "PatientSize",
+    "PatientWeight",
+    "EthnicGroup",
+    "Occupation",
+    "IssuerOfPatientID",
+    "PatientComments",
+    "InstitutionName",
+    "Manufacturer",
+    "ManufacturerModelName",
+    "StationName",
+    "BodyPartExamined",
+    "ProtocolName",
+    "SliceThickness",
+    "KVP",
+    "SequenceName",
+    "PatientPosition",
+]
+
+
+@pytest.mark.parametrize("more, excess", [(15, 0), (16, 1), (17, 2)])
+def test_a_search_must_aggregate_every_single_valued_attribute_in_one_request(module, more, excess) -> None:
+    study = [*module.STUDY_ATTRIBUTES, *_MORE[:8]]
+    # A multi-valued attribute is not aggregated, so it does not count.
+    series = [*module.SERIES_ATTRIBUTES, "ImageType", *_MORE[8:more]]
+
+    if not excess:
+        module.entry_attributes(study, series)
+        return
+    with pytest.raises(
+        ValueError,
+        match=rf"^{excess} single-valued attribute\(s\) too many: a series search aggregates all but "
+        r"SeriesInstanceUID, and data-api at most 32 per request$",
+    ):
+        module.entry_attributes(study, series)
 
 
 def test_multi_valued_attributes_keep_their_positions_and_numbers_are_numbers(module, tmp_path) -> None:

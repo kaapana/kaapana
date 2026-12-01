@@ -48,6 +48,8 @@ STUDY_ATTRIBUTES = (
     "PatientSex",
 )
 SERIES_ATTRIBUTES = ("SeriesInstanceUID", "Modality", "SeriesNumber", "SeriesDescription", "SeriesDate", "SeriesTime")
+# data-api's limit per aggregate request.
+MAX_AGGREGATES = 32
 
 _JSON_TYPES = {
     **dict.fromkeys(
@@ -132,12 +134,20 @@ def _level(keywords: Sequence[str], core: tuple[str, ...]) -> tuple[Attribute, .
 def entry_attributes(study_keywords: Sequence[str], series_keywords: Sequence[str]) -> Levels:
     """The study and the series attributes: each level's keywords, then those of its core not among them.
 
-    ValueError for a keyword ``Attribute.of`` refuses or one in both levels.
+    ValueError for a keyword ``Attribute.of`` refuses, one in both levels, or more single-valued attributes than a
+    search can aggregate.
     """
     study = _level(study_keywords, STUDY_CORE)
     series = _level(series_keywords, SERIES_CORE)
     if both := sorted({attribute.keyword for attribute in study} & {attribute.keyword for attribute in series}):
         raise ValueError(f"{', '.join(both)} is in both the study and the series attributes")
+    # The largest aggregate request is a series search across studies: one aggregate per single-valued attribute but
+    # its group key. A study search's, one per study attribute but its key plus three, is smaller by the series core.
+    if (excess := sum(not attribute.multiple for attribute in [*study, *series]) - 1 - MAX_AGGREGATES) > 0:
+        raise ValueError(
+            f"{excess} single-valued attribute(s) too many: a series search aggregates all but SeriesInstanceUID, "
+            f"and data-api at most {MAX_AGGREGATES} per request"
+        )
     return study, series
 
 

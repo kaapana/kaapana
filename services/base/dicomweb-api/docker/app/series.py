@@ -131,8 +131,11 @@ async def _entity(access: Access, study_uid: str, series_uid: str) -> str:
 
 
 def _series_url(request: Request, access: Access, study_uid: str, series_uid: str) -> str:
-    """The series' URL on this service for whoever asked; see the module docstring."""
-    path = f"/studies/{study_uid}/series/{series_uid}"
+    return _url(request, access, f"/studies/{study_uid}/series/{series_uid}")
+
+
+def _url(request: Request, access: Access, path: str) -> str:
+    """The URL of ``path`` on this service for whoever asked; see the module docstring."""
     if "x-forwarded-prefix" not in request.headers:
         return f"{request.url.scheme}://{request.url.netloc}{path}"
     # Exactly one leading slash: "//" would start a URL on another host.

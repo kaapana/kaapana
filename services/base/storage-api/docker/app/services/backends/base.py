@@ -118,9 +118,10 @@ class DicomReader:
     A JSON read gives one DICOM JSON dataset per instance, each encoded by ``dicom_json``. Each URL in them
     (BulkDataURI, RetrieveURL) is relative to the entity's DICOM root ``/v1/entities/{id}/dicom/``, trailing slash
     included, not to the request URL: ``instances/<sop_uid>``, optionally followed by ``/metadata``,
-    ``/frames/<frames>`` or ``/bulkdata/<path>``. A retrieve of bytes gives ``(content_type, chunks)``:
-    the media type, multipart boundary included, and the body read lazily; closing ``chunks`` releases the store
-    connection. ``accept`` is the caller's Accept header, None if it sent none.
+    ``/frames/<frames>`` or ``/bulkdata/<path>``, and put after the read's ``prefix``, as it encodes the dataset.
+    A retrieve of bytes gives ``(content_type, chunks)``: the media type, multipart boundary included, and the body
+    read lazily; closing ``chunks`` releases the store connection. ``accept`` is the caller's Accept header, None if
+    it sent none.
     """
 
     def series(self, locator) -> Optional[object]:
@@ -132,15 +133,15 @@ class DicomReader:
         a 404 ``StorageError`` if it holds one without that instance."""
         raise NotImplementedError
 
-    def search_instances(self, series) -> List[bytes]:
+    def search_instances(self, series, prefix: str = "") -> List[bytes]:
         """One DICOM JSON dataset per instance, with at least the attributes of a QIDO-RS instance search."""
         raise NotImplementedError
 
-    def retrieve_metadata(self, series) -> List[bytes]:
+    def retrieve_metadata(self, series, prefix: str = "") -> List[bytes]:
         """The header of each instance as DICOM JSON (WADO-RS metadata), bulk data by BulkDataURI."""
         raise NotImplementedError
 
-    def retrieve_instance_metadata(self, instance) -> List[bytes]:
+    def retrieve_instance_metadata(self, instance, prefix: str = "") -> List[bytes]:
         """As ``retrieve_metadata`` for the one instance."""
         raise NotImplementedError
 

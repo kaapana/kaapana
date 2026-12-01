@@ -9,7 +9,7 @@ The URLs in a DICOM JSON answer lead to this service. A request through the plat
 ``X-Forwarded-Prefix``, which traefik's strip-prefix middlewares set and remove from what a client sends; its URLs
 are path-absolute under the service's root path, after ``/project/<id>`` if the request carries a ``Project``
 header, which auth-backend alone sets there. A request sent to the service directly gets absolute URLs at the host
-it was sent to.
+it was sent to. storage-api writes them, given the series' URL as their prefix.
 """
 
 from __future__ import annotations
@@ -19,16 +19,14 @@ from contextlib import AsyncExitStack, contextmanager
 from typing import Dict, Iterator, Optional, Set, Tuple
 
 import httpx
-from data_api import DataClient
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.datastructures import QueryParams
 
 from app.auth import Access, get_access
-from app.config import get_settings
 from app.record import ENTRY_KEY
 from app.storage import StorageApi
-from app.upstream import _RETRIES, _project, _upstream
+from app.upstream import _data, _upstream
 
 router = APIRouter(prefix="/studies/{study_uid}/series/{series_uid}")
 
@@ -39,7 +37,6 @@ _BULKDATA_PATH = re.compile(r"^[0-9A-Fa-f]+(/[0-9A-Fa-f]+)*$")
 _DICOM_JSON = "application/dicom+json"
 # As storage-api sends them: what the store gives is untrusted.
 _UNTRUSTED = {"Content-Disposition": "attachment", "X-Content-Type-Options": "nosniff"}
-_RETRIEVE_URL = "00081190"
 _STUDY_UID, _SERIES_UID, _INSTANCE_NUMBER = "0020000D", "0020000E", "00200013"
 # QIDO-RS names an attribute by its keyword or by its tag.
 _MATCHED = {
@@ -112,8 +109,7 @@ async def _entity(access: Access, study_uid: str, series_uid: str) -> str:
         "op": "contains",
         "value": f"dicom-series:{series_uid}",
     }
-    settings = get_settings()
-    async with DataClient(settings.data_api_url, access.token, project=_project(access), retries=_RETRIES) as data:
+    async with _data(access) as data:
         with _upstream("data-api"):
             cursor = None
             while True:
@@ -144,54 +140,22 @@ def _url(request: Request, access: Access, path: str) -> str:
     return project + (f"/{root}" if root else "") + path
 
 
-def _below_series(url: object) -> bool:
-    """Whether ``url`` is what storage-api names below the series' DICOM root: an instance, its metadata, frames or
-    bulk data."""
-    if not isinstance(url, str):
-        return False
-    kind, _, rest = url.partition("/")
-    sop_uid, below, resource = rest.partition("/")
-    part, _, value = resource.partition("/")
-    return (
-        kind == "instances"
-        and bool(_UID.fullmatch(sop_uid))
-        and (
-            not below
-            or resource == "metadata"
-            or (part == "frames" and bool(_FRAMES.fullmatch(value)))
-            or (part == "bulkdata" and bool(_BULKDATA_PATH.fullmatch(value)))
-        )
-    )
-
-
-def _followable(datasets: list, series_url: str) -> list:
-    """``datasets`` with each BulkDataURI and RetrieveURL, relative to the series' DICOM root in storage-api's answer,
-    made a URL below ``series_url``; any other is dropped, so that no storage-api path or entity id leaves."""
-    for dataset in datasets:
-        for tag, attribute in dataset.items():
-            if "BulkDataURI" in attribute:
-                url = attribute.pop("BulkDataURI")
-                if _below_series(url):
-                    attribute["BulkDataURI"] = f"{series_url}/{url}"
-            elif tag == _RETRIEVE_URL and "Value" in attribute:
-                kept = [f"{series_url}/{url}" for url in attribute.pop("Value") if _below_series(url)]
-                if kept:
-                    attribute["Value"] = kept
-            elif attribute.get("vr") == "SQ":
-                _followable(attribute.get("Value", []), series_url)
-    return datasets
+def _url_prefix(request: Request, access: Access, study_uid: str, series_uid: str) -> str:
+    """What storage-api puts each URL of a DICOM JSON answer of the series after."""
+    return f"{_series_url(request, access, study_uid, series_uid)}/"
 
 
 class _PassedOn(StreamingResponse):
-    """storage-api's answer, its body sent on as it arrives; ``closing`` closes the answer and its client once the
-    response ends, also when the client leaves early: Starlette then only drops the iterator."""
+    """storage-api's answer, its body sent on as it arrives, as the store gave it or, for ``metadata``, as DICOM JSON
+    storage-api wrote; ``closing`` closes the answer and its client once the response ends, also when the client
+    leaves early: Starlette then only drops the iterator."""
 
-    def __init__(self, upstream: httpx.Response, closing: AsyncExitStack) -> None:
+    def __init__(self, upstream: httpx.Response, closing: AsyncExitStack, metadata: bool = False) -> None:
         super().__init__(
             upstream.aiter_bytes(),
             status_code=upstream.status_code,
-            media_type=upstream.headers.get("content-type"),
-            headers=_UNTRUSTED,
+            media_type=_DICOM_JSON if metadata else upstream.headers.get("content-type"),
+            headers=None if metadata else _UNTRUSTED,
         )
         self._closing = closing
 
@@ -203,16 +167,21 @@ class _PassedOn(StreamingResponse):
 
 
 async def _retrieve(
-    request: Request, access: Access, study_uid: str, series_uid: str, path: str, missing: str
+    request: Request, access: Access, study_uid: str, series_uid: str, path: str, missing: str, metadata: bool = False
 ) -> _PassedOn:
+    """storage-api's answer to ``path``, or for a ``metadata`` path its DICOM JSON, passed on unparsed: a series of
+    thousands of headers would hold the event loop and a multiple of its size in memory while parsed."""
     entity_id = await _entity(access, study_uid, series_uid)
     async with AsyncExitStack() as stack:
         storage = await stack.enter_async_context(StorageApi(access))
         with _from_storage(missing):
-            upstream = await stack.enter_async_context(
-                storage.dicom_stream(entity_id, path, request.headers.get("accept"))
-            )
-        return _PassedOn(upstream, stack.pop_all())
+            if metadata:
+                prefix = _url_prefix(request, access, study_uid, series_uid)
+                opened = storage.dicom_stream(entity_id, path, url_prefix=prefix)
+            else:
+                opened = storage.dicom_stream(entity_id, path, request.headers.get("accept"))
+            upstream = await stack.enter_async_context(opened)
+        return _PassedOn(upstream, stack.pop_all(), metadata)
 
 
 def _instance_query(params: QueryParams) -> Tuple[Dict[str, Set], int, Optional[int]]:
@@ -263,16 +232,11 @@ async def retrieve_series(
 @router.get("/metadata")
 async def retrieve_series_metadata(
     request: Request, study_uid: str, series_uid: str, access: Access = Depends(get_access)
-) -> JSONResponse:
+) -> StreamingResponse:
     """The header of each instance of the series."""
     _check_series(study_uid, series_uid)
-    entity_id = await _entity(access, study_uid, series_uid)
-    async with StorageApi(access) as storage:
-        with _from_storage(_no_series(study_uid, series_uid)):
-            datasets = await storage.dicom_metadata(entity_id)
-    return JSONResponse(
-        _followable(datasets, _series_url(request, access, study_uid, series_uid)), media_type=_DICOM_JSON
-    )
+    missing = _no_series(study_uid, series_uid)
+    return await _retrieve(request, access, study_uid, series_uid, "metadata", missing, metadata=True)
 
 
 @router.get("/instances")
@@ -286,7 +250,9 @@ async def search_instances(
     entity_id = await _entity(access, study_uid, series_uid)
     async with StorageApi(access) as storage:
         with _from_storage(_no_series(study_uid, series_uid)):
-            instances = await storage.dicom_instances(entity_id)
+            instances = await storage.dicom_instances(
+                entity_id, url_prefix=_url_prefix(request, access, study_uid, series_uid)
+            )
     matched = [
         instance for instance in instances if all(_value(instance, tag) in values for tag, values in matching.items())
     ]
@@ -296,7 +262,7 @@ async def search_instances(
     for instance in page:
         instance.setdefault(_STUDY_UID, {"vr": "UI", "Value": [study_uid]})
         instance.setdefault(_SERIES_UID, {"vr": "UI", "Value": [series_uid]})
-    return JSONResponse(_followable(page, _series_url(request, access, study_uid, series_uid)), media_type=_DICOM_JSON)
+    return JSONResponse(page, media_type=_DICOM_JSON)
 
 
 @router.get("/instances/{sop_uid}")
@@ -313,17 +279,12 @@ async def retrieve_instance(
 @router.get("/instances/{sop_uid}/metadata")
 async def retrieve_instance_metadata(
     request: Request, study_uid: str, series_uid: str, sop_uid: str, access: Access = Depends(get_access)
-) -> JSONResponse:
+) -> StreamingResponse:
     """The header of one instance, in a one-element list."""
     _check_series(study_uid, series_uid)
     _check(_UID, sop_uid, "SOPInstanceUID")
-    entity_id = await _entity(access, study_uid, series_uid)
-    async with StorageApi(access) as storage:
-        with _from_storage(_no_instance(study_uid, series_uid, sop_uid)):
-            datasets = await storage.dicom_instance_metadata(entity_id, sop_uid)
-    return JSONResponse(
-        _followable(datasets, _series_url(request, access, study_uid, series_uid)), media_type=_DICOM_JSON
-    )
+    path, missing = f"instances/{sop_uid}/metadata", _no_instance(study_uid, series_uid, sop_uid)
+    return await _retrieve(request, access, study_uid, series_uid, path, missing, metadata=True)
 
 
 @router.get("/instances/{sop_uid}/frames/{frames}")

@@ -115,21 +115,21 @@ class FileDicomReader(DicomReader):
         finally:
             pool.shutdown(cancel_futures=True)  # once one has failed, the headers not read yet stay unread
 
-    def search_instances(self, series: List[_Instance]) -> List[bytes]:
+    def search_instances(self, series: List[_Instance], prefix: str = "") -> List[bytes]:
         from app.services import dicom_file
 
-        return self._each_header(series, dicom_file.search_entry)
+        return self._each_header(series, lambda header: dicom_file.search_entry(header, prefix))
 
-    def retrieve_metadata(self, series: List[_Instance]) -> List[bytes]:
+    def retrieve_metadata(self, series: List[_Instance], prefix: str = "") -> List[bytes]:
         from app.services import dicom_file
 
-        return self._each_header(series, dicom_file.metadata)
+        return self._each_header(series, lambda header: dicom_file.metadata(header, prefix))
 
-    def retrieve_instance_metadata(self, instance: _Instance) -> List[bytes]:
+    def retrieve_instance_metadata(self, instance: _Instance, prefix: str = "") -> List[bytes]:
         from app.services import dicom_file
 
         with _served(instance.sop_uid):
-            return [dicom_json(dicom_file.metadata(_header(instance)))]
+            return [dicom_json(dicom_file.metadata(_header(instance), prefix))]
 
     def retrieve_series(self, series: List[_Instance], accept: Optional[str]) -> Tuple[str, Iterator[bytes]]:
         """Every instance file as stored, read as it is sent. The files are sent unvalidated: their headers are not

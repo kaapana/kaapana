@@ -25,6 +25,14 @@ router = APIRouter(tags=["dicom"], dependencies=[Depends(authenticate)])
 _SOP_UID = re.compile(SOP_UID_PATTERN)
 _FRAMES = re.compile(FRAMES_PATTERN)
 _BULKDATA_PATH = re.compile(BULKDATA_PATH_PATTERN)
+# What another service asks the URLs of its caller's answer to start with: a path, a single "/" first, or an http(s)
+# URL with a port up to 65535, ending in "/", without "." or ".." segments, of characters that no JSON string escapes
+# and no URL encodes.
+_URL_PREFIX = re.compile(
+    r"^(?=.{1,1024}$)(https?://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)"
+    r"(:(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5]?[0-9]{1,4}))?)?"
+    r"/((?!\.{1,2}/)[A-Za-z0-9._~-]+/)*$"
+)
 _DICOM_JSON = "application/dicom+json"
 # As for ``download_location_file``; the PACS may also answer in any media type the forwarded Accept asks for.
 _UNTRUSTED = {"Content-Disposition": "attachment", "X-Content-Type-Options": "nosniff"}
@@ -100,48 +108,65 @@ async def _dicom_retrieve(
     return _ClosingStreamingResponse(chunks, (), media_type=content_type, headers=_UNTRUSTED)
 
 
+def _prefix(url_prefix: Optional[str]) -> str:
+    """What every URL of a DICOM JSON answer starts with: ``url_prefix``, once it is checked, else nothing."""
+    if url_prefix is None:
+        return ""
+    _check(_URL_PREFIX, url_prefix, "URL prefix")
+    return url_prefix
+
+
 @router.get("/entities/{entity_id}/dicom/instances")
 async def search_dicom_instances(
     entity_id: UUID,
+    url_prefix: Optional[str] = None,
     access: Access = Depends(get_access),
     session: AsyncSession = Depends(get_async_db),
     stores: Stores = Depends(get_stores),
 ) -> Response:
     """The instances of the entity's DICOM series as a QIDO-RS instance search answers them, with URLs relative to
-    the entity's DICOM root ``/v1/entities/{entity_id}/dicom/``, trailing slash included, not to the request URL."""
+    the entity's DICOM root ``/v1/entities/{entity_id}/dicom/``, trailing slash included, not to the request URL,
+    each after ``url_prefix`` if given: a path or an http(s) URL ending in ``/``, 400 for another."""
+    prefix = _prefix(url_prefix)
     backend, series = await _dicom_location(session, stores, entity_id, access)
     with _storage_errors():
-        return await anyio.to_thread.run_sync(_dicom_json, backend.search_instances, series)
+        return await anyio.to_thread.run_sync(_dicom_json, backend.search_instances, series, prefix)
 
 
 @router.get("/entities/{entity_id}/dicom/metadata")
 async def retrieve_dicom_metadata(
     entity_id: UUID,
+    url_prefix: Optional[str] = None,
     access: Access = Depends(get_access),
     session: AsyncSession = Depends(get_async_db),
     stores: Stores = Depends(get_stores),
 ) -> Response:
     """The header of each instance of the entity's DICOM series (WADO-RS metadata), with URLs relative to the
-    entity's DICOM root ``/v1/entities/{entity_id}/dicom/``, trailing slash included, not to the request URL."""
+    entity's DICOM root ``/v1/entities/{entity_id}/dicom/``, trailing slash included, not to the request URL, each
+    after ``url_prefix`` if given, as for the instances."""
+    prefix = _prefix(url_prefix)
     backend, series = await _dicom_location(session, stores, entity_id, access)
     with _storage_errors():
-        return await anyio.to_thread.run_sync(_dicom_json, backend.retrieve_metadata, series)
+        return await anyio.to_thread.run_sync(_dicom_json, backend.retrieve_metadata, series, prefix)
 
 
 @router.get("/entities/{entity_id}/dicom/instances/{sop_instance_uid}/metadata")
 async def retrieve_dicom_instance_metadata(
     entity_id: UUID,
     sop_instance_uid: str,
+    url_prefix: Optional[str] = None,
     access: Access = Depends(get_access),
     session: AsyncSession = Depends(get_async_db),
     stores: Stores = Depends(get_stores),
 ) -> Response:
     """The header of one instance of the entity's DICOM series (WADO-RS metadata), with URLs relative to the entity's
-    DICOM root ``/v1/entities/{entity_id}/dicom/``, trailing slash included, not to the request URL."""
+    DICOM root ``/v1/entities/{entity_id}/dicom/``, trailing slash included, not to the request URL, each after
+    ``url_prefix`` if given, as for the instances."""
     _check(_SOP_UID, sop_instance_uid, "SOPInstanceUID")
+    prefix = _prefix(url_prefix)
     backend, instance = await _dicom_location(session, stores, entity_id, access, sop_instance_uid)
     with _storage_errors():
-        return await anyio.to_thread.run_sync(_dicom_json, backend.retrieve_instance_metadata, instance)
+        return await anyio.to_thread.run_sync(_dicom_json, backend.retrieve_instance_metadata, instance, prefix)
 
 
 @router.get("/entities/{entity_id}/dicom/instances/{sop_instance_uid}/frames/{frames}")

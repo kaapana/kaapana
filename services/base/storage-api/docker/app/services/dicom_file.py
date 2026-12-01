@@ -83,6 +83,9 @@ _VRS = frozenset(vr.value for vr in VR)
 _LONG_VRS = frozenset(("OB", "OD", "OF", "OL", "OV", "OW", "SQ", "SV", "UC", "UN", "UR", "UT", "UV"))
 _BINARY_VRS = frozenset(("OB", "OD", "OF", "OL", "OV", "OW", "UN"))
 _SEARCH = (0x00080016, 0x00080018, 0x00200013, 0x00280008, 0x00280010, 0x00280011, 0x00280100)
+# A RetrieveURL in a file leads to wherever the file came from, a PACS say, which no caller may learn of: as the PACS
+# store drops each one that does not name the series, metadata gives every stored one without its value.
+_RETRIEVE_URL = 0x00081190
 _AVAILABLE_SYNTAX = "00083002"  # Available Transfer Syntax UID, which PS3.18 names for the syntax an instance is in
 _SOP_UID = re.compile(SOP_UID_PATTERN)
 
@@ -475,7 +478,9 @@ def _json(dataset: Dataset, prefix: str, base: str, bulk: Dict[str, BulkElement]
     for tag in dataset.keys():
         key = f"{tag:08X}"
         path, element = prefix + key, dataset.get_item(tag, keep_deferred=True)
-        if path in bulk:
+        if tag == _RETRIEVE_URL:
+            result[key] = {"vr": "UR"}
+        elif path in bulk:
             result[key] = {"vr": bulk[path].vr, "BulkDataURI": base + path}
         elif element.VR == "SQ":
             items = [_json(item, f"{path}/{i}/", base, bulk) for i, item in enumerate(element.value)]
@@ -492,10 +497,11 @@ def _instance_url(header: Header) -> str:
     return f"instances/{sop_uid}"
 
 
-def metadata(header: Header) -> dict:
+def metadata(header: Header, prefix: str = "") -> dict:
     """The instance as WADO-RS metadata gives it, as DICOM JSON: bulk values by BulkDataURI, the pixel data by that of
-    the instance, as the PACS gives it, and the stored transfer syntax as Available Transfer Syntax UID."""
-    url = _instance_url(header)
+    the instance, as the PACS gives it, and the stored transfer syntax as Available Transfer Syntax UID; each URL put
+    after ``prefix``."""
+    url = prefix + _instance_url(header)
     result = _json(header.dataset, "", f"{url}/bulkdata/", header.bulk)
     result[_AVAILABLE_SYNTAX] = {"vr": "UI", "Value": [header.transfer_syntax]}
     if header.pixel_data is not None:
@@ -503,11 +509,12 @@ def metadata(header: Header) -> dict:
     return dict(sorted(result.items()))
 
 
-def search_entry(header: Header) -> dict:
-    """The instance as an instance-level QIDO-RS search lists it, its RetrieveURL relative to the DICOM root, with
-    the stored transfer syntax as Available Transfer Syntax UID; an attribute pydicom cannot convert is left out."""
+def search_entry(header: Header, prefix: str = "") -> dict:
+    """The instance as an instance-level QIDO-RS search lists it, its RetrieveURL relative to the DICOM root put after
+    ``prefix``, with the stored transfer syntax as Available Transfer Syntax UID; an attribute pydicom cannot convert
+    is left out."""
     entry = {f"{tag:08X}": _element_json(header.dataset, tag) for tag in _SEARCH if tag in header.dataset}
-    entry["00081190"] = {"vr": "UR", "Value": [_instance_url(header)]}
+    entry["00081190"] = {"vr": "UR", "Value": [prefix + _instance_url(header)]}
     entry[_AVAILABLE_SYNTAX] = {"vr": "UI", "Value": [header.transfer_syntax]}
     return {key: value for key, value in sorted(entry.items()) if value is not None}
 

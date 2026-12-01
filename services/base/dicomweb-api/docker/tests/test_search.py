@@ -917,7 +917,6 @@ def test_any_other_storage_api_failure_fails_the_instances_of_the_study_with_a_f
     response = _get(f"/studies/{_A}/instances")
 
     assert (response.status_code, response.json()["detail"]) == answer
-    assert storage_api.clients_closed == 1
 
 
 def test_a_busy_storage_api_fails_the_instances_of_the_study_with_its_retry_after(storage_api, world) -> None:

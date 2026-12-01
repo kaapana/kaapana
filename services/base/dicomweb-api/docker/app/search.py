@@ -28,7 +28,6 @@ from fastapi.responses import JSONResponse
 from starlette.datastructures import QueryParams
 
 from app.auth import Access, get_access
-from app.config import get_settings
 from app.record import ENTRY_KEY, INSTANCE_COUNT, Attribute, Levels, search_attributes
 from app.series import (
     _DICOM_JSON,
@@ -36,15 +35,15 @@ from app.series import (
     _STUDY_UID,
     _UID,
     _check,
-    _followable,
     _from_storage,
     _instance_query,
     _series_url,
     _url,
+    _url_prefix,
     _value,
 )
 from app.storage import StorageApi
-from app.upstream import _RETRIES, _detail, _project, _upstream
+from app.upstream import _data, _detail, _upstream
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -194,10 +193,6 @@ def _valid(groups: List[dict], also: Optional[str] = None) -> List[dict]:
             "Left out %d search records with an invalid UID, first the group %r", len(groups) - len(valid), first
         )
     return valid
-
-
-def _data(access: Access) -> DataClient:
-    return DataClient(get_settings().data_api_url, access.token, project=_project(access), retries=_RETRIES)
 
 
 async def _levels(access: Access) -> Optional[Levels]:
@@ -358,22 +353,22 @@ async def _series_entities(access: Access, study_uid: str, filters: List[dict]) 
     return entities
 
 
-async def _instance_lists(storage: StorageApi, entity_ids: List[str]) -> List[List[dict]]:
-    """The instance list of each entity, empty for one storage-api will not list, at most ``_CONCURRENT_READS`` read at
-    once; any other failure cancels the rest."""
+async def _instance_lists(storage: StorageApi, series: List[Tuple[str, str]]) -> List[List[dict]]:
+    """The instance list of each entity, by its id and the URL prefix of its URLs, empty for one storage-api will not
+    list, at most ``_CONCURRENT_READS`` read at once; any other failure cancels the rest."""
     reads = asyncio.Semaphore(_CONCURRENT_READS)
 
-    async def instances(entity_id: str) -> List[dict]:
+    async def instances(entity_id: str, url_prefix: str) -> List[dict]:
         async with reads:
             try:
-                return await storage.dicom_instances(entity_id)
+                return await storage.dicom_instances(entity_id, url_prefix=url_prefix)
             except httpx.HTTPStatusError as exc:
                 # No location or no instances (404), or no right to the series' data (403): the rest still answers.
                 if exc.response.status_code not in (403, 404):
                     raise
                 return []
 
-    tasks = [asyncio.create_task(instances(entity_id)) for entity_id in entity_ids]
+    tasks = [asyncio.create_task(instances(*read)) for read in series]
     try:
         return await asyncio.gather(*tasks)
     finally:
@@ -409,9 +404,10 @@ async def search_study_instances(request: Request, study_uid: str, access: Acces
             return _answer(request, access, [])
         raise HTTPException(status_code=404, detail=f"No study {study_uid}")
     series_uids = sorted(entities)
+    reads = [(entities[uid], _url_prefix(request, access, study_uid, uid)) for uid in series_uids]
     async with StorageApi(access) as storage:
         with _from_storage(f"No study {study_uid}"):
-            lists = await _instance_lists(storage, [entities[series_uid] for series_uid in series_uids])
+            lists = await _instance_lists(storage, reads)
     matched = [
         (series_uid, instance)
         for series_uid, instances in zip(series_uids, lists)
@@ -422,5 +418,4 @@ async def search_study_instances(request: Request, study_uid: str, access: Acces
     for series_uid, instance in page:
         instance.setdefault(_STUDY_UID, {"vr": "UI", "Value": [study_uid]})
         instance.setdefault(_SERIES_UID, {"vr": "UI", "Value": [series_uid]})
-        _followable([instance], _series_url(request, access, study_uid, series_uid))
     return _answer(request, access, [instance for _, instance in page])

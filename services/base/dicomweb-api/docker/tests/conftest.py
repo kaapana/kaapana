@@ -1,8 +1,7 @@
-"""data-api and storage-api are fakes behind the clients the app calls them with; they read the rights in the
-caller's token, which the app passes on unread."""
+"""data-api and storage-api are fakes behind the client the app shares; they read the rights in the caller's token,
+which the app passes on unread."""
 
 import copy
-import functools
 import json
 import operator
 import re
@@ -13,12 +12,14 @@ from uuid import UUID, uuid4
 import httpx
 import jwt
 import pytest
+from data_api import shared_http_client
 from data_api_auth import Forbidden, Right, caller_from_claims, parse_project_header, resolve_scope
 
 # Make `app` importable whatever directory pytest is invoked from.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app import storage  # noqa: E402
+from app.config import get_settings  # noqa: E402
 
 ENTITY = "3f1c2a9e-7b4d-4e8a-9c61-0d2b5f8e7a13"
 PROJECT = "6c1b0f4e-2d4a-4f3e-9b5a-1c2d3e4f5a6b"
@@ -85,11 +86,52 @@ def retrieved(path: str) -> bytes:
     return f"bytes of {path or 'the series'}".encode()
 
 
+# As storage-api checks it.
+_URL_PREFIX = re.compile(
+    r"^(?=.{1,1024}$)(https?://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)"
+    r"(:(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5]?[0-9]{1,4}))?)?"
+    r"/((?!\.{1,2}/)[A-Za-z0-9._~-]+/)*$"
+)
+# The URLs storage-api writes, relative to the entity's DICOM root.
+_WRITTEN = re.compile(
+    r"instances/[0-9]+(\.[0-9]+)*"
+    r"(/metadata|/frames/[1-9][0-9]*(,[1-9][0-9]*)*|/bulkdata/[0-9A-Fa-f]+(/[0-9A-Fa-f]+)*)?"
+)
+
+
+def _written(url) -> bool:
+    return isinstance(url, str) and _WRITTEN.fullmatch(url) is not None
+
+
+def _answered(datasets: list, prefix: str) -> list:
+    """A copy of ``datasets`` as storage-api answers it: each BulkDataURI and RetrieveURL it writes put after
+    ``prefix``, any other, as a PACS or a stored file holds them, without its value, as both store types drop them."""
+    copied = json.loads(json.dumps(datasets))
+
+    def put(items: list) -> None:
+        for dataset in items:
+            for tag, attribute in dataset.items():
+                if "BulkDataURI" in attribute:
+                    url = attribute.pop("BulkDataURI")
+                    if _written(url):
+                        attribute["BulkDataURI"] = prefix + url
+                elif tag == "00081190" and "Value" in attribute:
+                    kept = [prefix + url for url in attribute.pop("Value") if _written(url)]
+                    if kept:
+                        attribute["Value"] = kept
+                elif attribute.get("vr") == "SQ":
+                    put(attribute.get("Value", []))
+
+    put(copied)
+    return copied
+
+
 class FakeStorageApi:
     """storage-api's DICOM reads of the series an entity holds: ``instances`` is its instance list unless
-    ``series_instances`` holds one by entity id, ``headers`` the header of each instance by SOPInstanceUID, and a
+    ``series_instances`` holds one by entity id, ``headers`` the header of each instance by SOPInstanceUID, both with
+    the URLs storage-api writes, relative to the entity's DICOM root, and any a PACS or a stored file holds, and a
     retrieve streams ``retrieved(path)``. ``refusal``, a status, a detail and optionally headers, answers every
-    request instead. ``clients_closed`` counts the closed clients."""
+    request instead."""
 
     def __init__(self) -> None:
         self.instances = [instance("1.2.3.1", 1), instance("1.2.3.2", 2)]
@@ -97,22 +139,25 @@ class FakeStorageApi:
         self.headers = {uid: header(uid) for uid in ("1.2.3.1", "1.2.3.2")}
         self.refusal = None
         self.requests: list = []
-        self.clients_closed = 0
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         if self.refusal is not None:
             return refusal(*self.refusal)
+        prefix = request.url.params.get("url_prefix")
+        if prefix is not None and not _URL_PREFIX.fullmatch(prefix):
+            return refusal(400, f"Invalid URL prefix {prefix!r}")
+        prefix = prefix or ""
         path = re.sub(r"^/v1/entities/[^/]+/dicom/?", "", request.url.path)
         if path == "instances":
             instances = self.series_instances.get(request.url.path.split("/")[3], self.instances)
             if not instances:
                 return refusal(404, f"No instances in series {SERIES}")
-            return httpx.Response(200, json=instances)
+            return httpx.Response(200, json=_answered(instances, prefix))
         if path == "metadata":
-            return httpx.Response(200, json=list(self.headers.values()))
+            return httpx.Response(200, json=_answered(list(self.headers.values()), prefix))
         if path.endswith("/metadata"):
-            return httpx.Response(200, json=[self.headers[path.split("/")[1]]])
+            return httpx.Response(200, json=_answered([self.headers[path.split("/")[1]]], prefix))
         return httpx.Response(200, headers={"Content-Type": MULTIPART, **UNTRUSTED}, content=retrieved(path))
 
 
@@ -423,32 +468,26 @@ def new_process(monkeypatch):
     monkeypatch.setattr(storage, "_RESEND_AFTER", (0, 0))
 
 
-class _Transport(httpx.MockTransport):
-    def __init__(self, fake) -> None:
-        super().__init__(lambda request: fake.handle(request))
-        self._fake = fake
+@pytest.fixture
+def services(monkeypatch) -> dict:
+    """The fakes behind the client the app shares, by host, as ``storage_api`` and ``data_api`` add them."""
+    from app import upstream
 
-    async def aclose(self) -> None:
-        self._fake.clients_closed += 1
+    fakes: dict = {}
+    shared = shared_http_client(httpx.MockTransport(lambda request: fakes[request.url.host].handle(request)))
+    monkeypatch.setattr(upstream, "_http", shared)
+    return fakes
 
 
 @pytest.fixture
-def storage_api(monkeypatch) -> FakeStorageApi:
+def storage_api(services) -> FakeStorageApi:
     fake = FakeStorageApi()
-    monkeypatch.setattr(storage, "AsyncClient", functools.partial(httpx.AsyncClient, transport=_Transport(fake)))
+    services[httpx.URL(get_settings().storage_api_url).host] = fake
     return fake
 
 
 @pytest.fixture
-def data_api(monkeypatch) -> FakeDataApi:
-    from app import search, series
-    from data_api import DataClient
-
+def data_api(services) -> FakeDataApi:
     fake = FakeDataApi()
-    for module in (series, search):
-        monkeypatch.setattr(
-            module,
-            "DataClient",
-            functools.partial(DataClient, transport=httpx.MockTransport(lambda request: fake.handle(request))),
-        )
+    services[httpx.URL(get_settings().data_api_url).host] = fake
     return fake

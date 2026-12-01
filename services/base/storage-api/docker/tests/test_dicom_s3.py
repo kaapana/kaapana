@@ -12,7 +12,7 @@ from app.models import S3Locator
 from app.services.backends import s3 as s3_backend
 from app.services.backends.base import StorageError
 from app.services.file_dicom_reader import FileDicomReader
-from pydicom import dcmread
+from pydicom import Dataset, dcmread
 from pydicom.encaps import encapsulate
 from pydicom.uid import ExplicitVRLittleEndian, JPEGBaseline8Bit, JPEGLosslessSV1
 from requests_toolbelt.multipart.decoder import MultipartDecoder
@@ -281,6 +281,49 @@ def test_the_metadata_of_a_header_with_a_number_json_cannot_hold_leaves_its_valu
 
     assert resp.status_code == 200
     assert [dataset.get("00189087") for dataset in resp.json()] == [{"vr": "FD"}, None]
+
+
+_PACS = "http://dcm4chee-service.services.svc:8080/dcm4chee-arc/aets/KAAPANA/rs/studies/9.9/series/9.9.9"
+_PREFIX = "/dicomweb-api/studies/1.2/series/1.2.3/"
+
+
+def _exported_from_a_pacs() -> bytes:
+    """The instance with the RetrieveURLs a PACS gave it, at the top and in a sequence item."""
+    ds = dcmread(io.BytesIO(_FILES[_SOP]))
+    ds.add_new(0x00081190, "UR", f"{_PACS}/instances/{_SOP}")
+    referenced = Dataset()
+    referenced.SeriesInstanceUID = "9.9.9"
+    referenced.add_new(0x00081190, "UR", _PACS)
+    ds.ReferencedSeriesSequence = [referenced]
+    buffer = io.BytesIO()
+    ds.save_as(buffer, enforce_file_format=True)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize("read", ["metadata", f"instances/{_SOP}/metadata"])
+def test_metadata_gives_a_retrieve_url_the_file_holds_without_its_value_at_every_level(folder, read):
+    folder.objects = {_key(_SOP): _exported_from_a_pacs()}
+
+    resp = _read(read, params={"url_prefix": _PREFIX})
+
+    [dataset] = resp.json()
+    assert dataset["00081190"] == {"vr": "UR"}
+    assert dataset["00081115"] == {
+        "vr": "SQ",
+        "Value": [{"00081190": {"vr": "UR"}, "0020000E": {"vr": "UI", "Value": ["9.9.9"]}}],
+    }
+    assert dataset["7FE00010"]["BulkDataURI"] == f"{_PREFIX}instances/{_SOP}"
+    assert "dcm4chee" not in resp.text
+
+
+def test_an_instance_entry_gives_its_own_retrieve_url_not_one_the_file_holds(folder):
+    folder.objects = {_key(_SOP): _exported_from_a_pacs()}
+
+    resp = _read("instances", params={"url_prefix": _PREFIX})
+
+    [entry] = resp.json()
+    assert entry["00081190"] == {"vr": "UR", "Value": [f"{_PREFIX}instances/{_SOP}"]}
+    assert "00081115" not in entry and "dcm4chee" not in resp.text
 
 
 @pytest.mark.parametrize("read", ["instances", "metadata", f"instances/{_SOP}/metadata"])

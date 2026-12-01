@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import re
 
 import httpx
@@ -163,6 +164,87 @@ def test_storage_api_is_given_an_hour_for_an_answer_but_not_two_minutes_of_silen
     assert request.extensions["timeout"] == {"connect": 10, "read": 120, "write": 3600, "pool": 3600}
 
 
+async def test_interleaved_requests_on_the_shared_client_each_send_their_own_token_and_project(
+    storage_api, data_api
+) -> None:
+    first, second = tokens.token(read=[PROJECT]), tokens.token(read=[PROJECT], write=[PROJECT])
+    for fake in (data_api, storage_api):
+
+        async def together(request: httpx.Request, handle=fake.handle, both=asyncio.Barrier(2)) -> httpx.Response:
+            await both.wait()
+            return handle(request)
+
+        fake.handle = together
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://testserver") as client:
+        answers = await asyncio.gather(
+            client.get(f"{_BASE}/instances/1.2.3.1/frames/1", headers=tokens.headers(first, PROJECT)),
+            client.get(f"{_BASE}/instances/1.2.3.1/frames/1", headers=tokens.headers(second)),
+        )
+
+    assert [answer.status_code for answer in answers] == [200, 200]
+    sent = [
+        (request.url.host, request.headers["authorization"], request.headers.get("project"))
+        for request in data_api.requests + storage_api.requests
+    ]
+    assert sorted(sent) == sorted(
+        (host, f"Bearer {token}", project)
+        for host in ("data-api.services.svc", "storage-api.services.svc")
+        for token, project in ((first, f'{{"id": "{PROJECT}"}}'), (second, None))
+    )
+
+
+def test_no_cookie_an_answer_sets_goes_with_a_later_request(storage_api, data_api) -> None:
+    for fake in (data_api, storage_api):
+
+        def setting(request: httpx.Request, handle=fake.handle) -> httpx.Response:
+            response = handle(request)
+            response.headers["set-cookie"] = "session=first-caller; Path=/"
+            return response
+
+        fake.handle = setting
+
+    for headers in (tokens.headers(tokens.token(read=[PROJECT]), PROJECT), _USER):
+        assert _get(_STREAMED_ROUTE, headers=headers).status_code == 200
+
+    assert [request.headers.get("cookie") for request in data_api.requests + storage_api.requests] == [None] * 4
+
+
+def test_the_app_shares_one_client_while_it_serves() -> None:
+    from app import upstream
+
+    with TestClient(app):
+        shared = upstream._http
+        assert not shared.is_closed
+
+    assert (shared.is_closed, upstream._http) == (True, None)
+
+
+async def test_without_the_lifespan_each_request_builds_its_own_clients_and_one_warning_says_so(
+    monkeypatch, caplog
+) -> None:
+    from app import upstream
+    from app.auth import Access
+    from app.storage import StorageApi
+
+    monkeypatch.setattr(upstream, "_http", None)
+    monkeypatch.setattr(upstream, "_unshared_warned", False)
+
+    with caplog.at_level(logging.WARNING, logger="app.upstream"):
+        data = [upstream._data(Access("tok", None)) for _ in range(2)]
+        storage = StorageApi(Access("tok", None))
+
+    assert [type(client._client) for client in [*data, storage]] == [httpx.AsyncClient] * 3
+    assert [record.getMessage() for record in caplog.records] == [
+        "No shared HTTP client, as the app's lifespan did not run: every request builds its own"
+    ]
+    for client in data:
+        await client.aclose()
+    async with storage:
+        pass
+    assert storage._client.is_closed
+
+
 @pytest.mark.parametrize("route, path", _STREAMED.items())
 def test_a_retrieve_streams_storage_apis_answer_with_its_media_type(storage_api, route, path) -> None:
     response = _get(route)
@@ -172,7 +254,6 @@ def test_a_retrieve_streams_storage_apis_answer_with_its_media_type(storage_api,
     assert response.headers["content-type"] == MULTIPART
     assert {name: response.headers[name] for name in UNTRUSTED} == UNTRUSTED
     assert _storage_paths(storage_api) == [f"/v1/entities/{ENTITY}/dicom" + (f"/{path}" if path else "")]
-    assert storage_api.clients_closed == 1
 
 
 def test_the_callers_accept_reaches_storage_api(storage_api) -> None:
@@ -205,7 +286,6 @@ def test_a_rendered_instance_is_passed_on_as_sent_but_not_the_rendering_paramete
         b"",
         "image/png",
     )
-    assert storage_api.clients_closed == 1
 
 
 def test_no_accept_reaches_storage_api_if_the_caller_sent_none(storage_api) -> None:
@@ -260,7 +340,11 @@ def _answer(storage_api, upstream: _Upstream) -> None:
     storage_api.handle = handle
 
 
-@pytest.mark.parametrize("route", ["", "/instances/1.2.3.1/rendered"], ids=["series", "rendered"])
+@pytest.mark.parametrize(
+    "route",
+    ["", "/instances/1.2.3.1/rendered", "/metadata", "/instances/1.2.3.1/metadata"],
+    ids=["series", "rendered", "metadata", "instance-metadata"],
+)
 async def test_a_retrieve_passes_each_part_on_as_it_arrives_and_then_closes_storage_api(storage_api, route) -> None:
     upstream = _Upstream(b"second")
     _answer(storage_api, upstream)
@@ -283,7 +367,6 @@ async def test_a_retrieve_passes_each_part_on_as_it_arrives_and_then_closes_stor
     assert sent[0]["status"] == 200
     assert [message["body"] for message in sent[1:]] == [b"first", b"second", b""]
     assert upstream.closed
-    assert storage_api.clients_closed == 1
 
 
 async def test_a_client_that_leaves_early_closes_storage_apis_answer(storage_api) -> None:
@@ -307,7 +390,6 @@ async def test_a_client_that_leaves_early_closes_storage_apis_answer(storage_api
 
     assert upstream.closed
     assert not upstream.go.is_set()
-    assert storage_api.clients_closed == 1
 
 
 _JSON_ROUTE, _STREAMED_ROUTE = "/instances/1.2.3.1/metadata", "/instances/1.2.3.1/frames/1"
@@ -362,7 +444,6 @@ def test_a_storage_api_refusal_keeps_its_status_with_a_fixed_detail_but_for_406_
     assert (response.status_code, response.json()["detail"]) == (answer[0], answer[1] or _MISSING[route])
     assert response.headers["content-type"] == "application/json"
     assert len(storage_api.requests) == (2 if refusal[0] in (500, 502) else 1)
-    assert storage_api.clients_closed == 1
 
 
 @pytest.mark.parametrize("route", _ROUTES)
@@ -439,8 +520,8 @@ def test_a_data_api_refusal_or_failure_is_passed_on_and_storage_api_not_called(
 
 
 def _with_urls(storage_api) -> None:
-    """Gives the first instance a BulkDataURI and a RetrieveURL at the top and in a sequence, and URLs storage-api
-    never gives."""
+    """Gives the first instance a BulkDataURI and a RetrieveURL at the top and in a sequence, and URLs a PACS or a
+    stored file may hold."""
     storage_api.headers["1.2.3.1"].update(
         {
             "00081190": {"vr": "UR", "Value": ["instances/1.2.3.1"]},
@@ -529,6 +610,57 @@ def test_the_urls_in_an_answer_lead_to_this_service_for_whoever_asked(
         expected = _urls(series_url)
         assert {tag: answer[0][tag] for tag in expected} == expected
     assert ENTITY not in response.text and "/v1/" not in response.text and "dcm4chee" not in response.text
+    [request] = storage_api.requests
+    assert request.url.params["url_prefix"] == f"{series_url}/"
+
+
+@pytest.mark.parametrize("route", ["/metadata", "/instances/1.2.3.1/metadata"])
+def test_no_retrieve_url_a_file_exported_from_a_pacs_holds_reaches_the_caller(storage_api, route) -> None:
+    pacs = "http://dcm4chee-service.services.svc:8080/dcm4chee-arc/aets/KAAPANA/rs/studies/9.9/series/9.9.9"
+    storage_api.headers["1.2.3.1"].update(
+        {
+            "00081190": {"vr": "UR", "Value": [f"{pacs}/instances/1.2.3.1"]},
+            "00081115": {"vr": "SQ", "Value": [{"00081190": {"vr": "UR", "Value": [pacs]}}]},
+            "7FE00010": {"vr": "OW", "BulkDataURI": "instances/1.2.3.1"},
+        }
+    )
+
+    response = _get(route)
+
+    assert response.status_code == 200
+    answer = response.json()[0]
+    assert (answer["00081190"], answer["00081115"]) == (
+        {"vr": "UR"},
+        {"vr": "SQ", "Value": [{"00081190": {"vr": "UR"}}]},
+    )
+    assert answer["7FE00010"] == {"vr": "OW", "BulkDataURI": f"http://testserver{_BASE}/instances/1.2.3.1"}
+    assert "dcm4chee" not in response.text
+
+
+@pytest.mark.parametrize("route, path", [("/metadata", "metadata"), (_JSON_ROUTE, _JSON_ROUTE.removeprefix("/"))])
+def test_metadata_is_storage_apis_dicom_json_passed_on_as_sent(storage_api, route, path) -> None:
+    body = b'[ {"00080018": {"vr": "UI", "Value": ["1.2.3.1"]}} ]'
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        storage_api.requests.append(request)
+        return httpx.Response(200, headers={"Content-Type": "application/dicom+json"}, content=body)
+
+    storage_api.handle = handle
+
+    response = _get(route, headers={**_USER, "Accept": "application/dicom+json"})
+
+    assert (response.status_code, response.headers["content-type"], response.content) == (
+        200,
+        "application/dicom+json",
+        body,
+    )
+    assert "content-disposition" not in response.headers
+    [request] = storage_api.requests
+    assert (request.url.path, dict(request.url.params)) == (
+        f"/v1/entities/{ENTITY}/dicom/{path}",
+        {"url_prefix": f"http://testserver{_BASE}/"},
+    )
+    assert "accept" not in request.headers
 
 
 def test_a_series_metadata_answer_is_every_instances_header(storage_api) -> None:

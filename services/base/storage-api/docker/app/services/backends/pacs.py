@@ -136,21 +136,25 @@ def _below_series(url: object, instances_path: str) -> Optional[str]:
     return f"instances/{rest}"
 
 
-def _relative_urls(datasets: list, instances_path: str) -> list:
-    """``datasets`` with each BulkDataURI and RetrieveURL made relative to the series; one that names nothing the
-    DICOM routes serve is dropped, so that no answer gives the PACS address away."""
+def _relative_urls(datasets: list, instances_path: str, prefix: str) -> list:
+    """``datasets`` with each BulkDataURI and RetrieveURL made relative to the series and put after ``prefix``; one
+    that names nothing the DICOM routes serve is dropped, so that no answer gives the PACS address away."""
     for dataset in datasets:
         for tag, attribute in dataset.items():
             if "BulkDataURI" in attribute:
                 relative = _below_series(attribute.pop("BulkDataURI"), instances_path)
                 if relative is not None:
-                    attribute["BulkDataURI"] = relative
+                    attribute["BulkDataURI"] = prefix + relative
             elif tag == _RETRIEVE_URL and "Value" in attribute:
-                kept = [relative for url in attribute.pop("Value") if (relative := _below_series(url, instances_path))]
+                kept = [
+                    prefix + relative
+                    for url in attribute.pop("Value")
+                    if (relative := _below_series(url, instances_path))
+                ]
                 if kept:
                     attribute["Value"] = kept
             elif attribute.get("vr") == "SQ":
-                _relative_urls(attribute.get("Value", []), instances_path)
+                _relative_urls(attribute.get("Value", []), instances_path, prefix)
     return datasets
 
 
@@ -330,11 +334,12 @@ class PacsBackend(StorageBackend, DicomReader):
             content = _retrieve_instance(session, f"{self._series_url(locator)}/instances/{sop_uid}")
         return len(content), iter([content])
 
-    def _answer(self, datasets, locator: PacsLocator) -> List[bytes]:
-        """``datasets`` with their URLs relative to the series, each encoded in place, so that the parsed form of
-        each is dropped as soon as it is encoded."""
+    def _answer(self, datasets, locator: PacsLocator, prefix: str) -> List[bytes]:
+        """``datasets`` with their URLs relative to the series after ``prefix``, each encoded in place, so that the
+        parsed form of each is dropped as soon as it is encoded."""
         try:
-            datasets = _relative_urls(datasets, f"/studies/{locator.study_uid}/series/{locator.series_uid}/instances/")
+            instances_path = f"/studies/{locator.study_uid}/series/{locator.series_uid}/instances/"
+            datasets = _relative_urls(datasets, instances_path, prefix)
             for n, dataset in enumerate(datasets):
                 datasets[n] = dicom_json(dataset)
         except (AttributeError, TypeError, ValueError) as exc:  # ValueError: a NaN, which JSON has no form for
@@ -347,7 +352,7 @@ class PacsBackend(StorageBackend, DicomReader):
     def instance(self, locator: PacsLocator, sop_uid: str) -> _Instance:
         return _Instance(locator, sop_uid)  # whether the series has it, the PACS answers when it is read
 
-    def search_instances(self, locator: PacsLocator) -> List[bytes]:
+    def search_instances(self, locator: PacsLocator, prefix: str = "") -> List[bytes]:
         """The series' instance-level QIDO-RS answer, every page of it."""
         import requests
 
@@ -355,9 +360,9 @@ class PacsBackend(StorageBackend, DicomReader):
             instances = list(_list_instances(session, self._series_url(locator)).values())
         if not instances:
             raise StorageError(404, f"No instances in series {locator.series_uid}")
-        return self._answer(instances, locator)
+        return self._answer(instances, locator, prefix)
 
-    def _metadata(self, locator: PacsLocator, url: str, missing: str) -> List[bytes]:
+    def _metadata(self, locator: PacsLocator, url: str, missing: str, prefix: str) -> List[bytes]:
         import requests
 
         with requests.Session() as session, _translate_http_errors():
@@ -370,16 +375,16 @@ class PacsBackend(StorageBackend, DicomReader):
             datasets = response.json()
         if datasets == []:
             raise StorageError(404, missing)
-        return self._answer(datasets, locator)
+        return self._answer(datasets, locator, prefix)
 
-    def retrieve_metadata(self, locator: PacsLocator) -> List[bytes]:
+    def retrieve_metadata(self, locator: PacsLocator, prefix: str = "") -> List[bytes]:
         url = f"{self._series_url(locator)}/metadata"
-        return self._metadata(locator, url, f"No instances in series {locator.series_uid}")
+        return self._metadata(locator, url, f"No instances in series {locator.series_uid}", prefix)
 
-    def retrieve_instance_metadata(self, instance: _Instance) -> List[bytes]:
+    def retrieve_instance_metadata(self, instance: _Instance, prefix: str = "") -> List[bytes]:
         locator, sop_uid = instance
         url = f"{self._series_url(locator)}/instances/{sop_uid}/metadata"
-        return self._metadata(locator, url, f"No instance {sop_uid} in series {locator.series_uid}")
+        return self._metadata(locator, url, f"No instance {sop_uid} in series {locator.series_uid}", prefix)
 
     def retrieve_series(self, locator: PacsLocator, accept: Optional[str]) -> Tuple[str, Iterator[bytes]]:
         return _stream(self._series_url(locator), accept, f"No instances in series {locator.series_uid}")

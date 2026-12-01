@@ -293,6 +293,83 @@ def test_instance_metadata_is_the_header_of_that_instance(series):
     assert sorted(_bulk_uris(dataset)) == [f"instances/{_SOP}", f"instances/{_SOP}/bulkdata/{_BULK}"]
 
 
+_JSON_READS = ["instances", "metadata", f"instances/{_SOP}/metadata"]
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [f"/project/{PROJECT}/dicomweb-api/studies/1.2/series/1.2.3/", "http://dicomweb-api.services.svc/studies/1/"],
+    ids=["path", "url"],
+)
+@pytest.mark.parametrize("read", _JSON_READS)
+def test_a_json_read_puts_each_url_after_the_url_prefix_asked_for(series, read, prefix):
+    relative = _read(read)
+
+    resp = _read(read, params={"url_prefix": prefix})
+
+    assert (resp.status_code, resp.headers["content-type"]) == (200, _DICOM_JSON)
+    assert '"instances/' in relative.text
+    assert resp.text == relative.text.replace('"instances/', f'"{prefix}instances/')
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "/",
+        "/ab/" + "a/" * 510,
+        "https://kaapana.example:443/dicomweb-api/",
+        "http://[fd00::1]:8080/",
+        "http://10.1.2.3/x.y_z~-/",
+        "http://host:65535/",
+        "/a/..b/.../",
+    ],
+    ids=["root", "longest", "https", "ipv6", "unreserved", "highest-port", "dots-in-a-segment"],
+)
+def test_a_url_prefix_of_a_path_or_an_http_url_ending_in_a_slash_is_taken(dicomweb, prefix):
+    resp = _read("instances", params={"url_prefix": prefix})
+
+    assert resp.status_code == 200
+    assert resp.json()[0]["00081190"] == {"vr": "UR", "Value": [f"{prefix}instances/{_SOP}"]}
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "",
+        "dicomweb-api/",
+        "//evil.example/",
+        "/dicomweb-api",
+        "/dicomweb-api//studies/",
+        "ftp://host/",
+        "javascript:alert(1)//",
+        "http://host",
+        "http://user@host/",
+        "http://host:123456/",
+        "http://host:65536/",
+        "http://host:99999/",
+        "/./",
+        "/../",
+        "/a/./b/",
+        "/a/../b/",
+        "http://host/../",
+        "http://host/a?b=/",
+        "/a#b/",
+        "/a b/",
+        '/a"b/',
+        "/a\\b/",
+        "/a%2Fb/",
+        "/a/\n",
+        "/" + "a/" * 512,
+    ],
+)
+@pytest.mark.parametrize("read", _JSON_READS)
+def test_an_invalid_url_prefix_is_400_before_anything_is_asked(dicomweb, data_api, read, prefix):
+    resp = _read(read, params={"url_prefix": prefix})
+
+    assert (resp.status_code, resp.json()) == (400, {"detail": f"Invalid URL prefix {prefix!r}"})
+    assert (data_api.requests, dicomweb.requests) == ([], [])
+
+
 @pytest.mark.parametrize(
     "read, media_type, parts",
     [

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import Annotated, Any, List, Literal, Optional, Union
+from typing import Annotated, Any, Dict, List, Literal, Optional, Union
 from uuid import UUID
 
 from app.models.domain import METADATA_KEY_MAX_LENGTH
@@ -125,6 +125,84 @@ class QueryIndexRequest(BaseModel):
         None,
         description="Refused with 400: the index streams in creation order; sort a paged /entities/query instead.",
     )
+
+
+MAX_DISTINCT_VALUES = 1000
+# The most distinct values one answer may hold: a page of 1000 groups with one full distinct list each.
+MAX_DISTINCT_RESPONSE = 1_000_000
+
+
+class AggregateSpec(BaseModel):
+    op: Literal["count", "count_distinct", "sum", "min", "max", "distinct"] = Field(
+        ...,
+        description=(
+            "count: entities in the group (no field). count_distinct and distinct (the distinct values, ascending "
+            "as JSON values: strings, numbers, booleans) consider string, number and boolean values. sum adds the "
+            "numbers and ignores everything else. min and max compare numbers when the registered schema declares "
+            "the path number or integer, otherwise strings; other values are ignored. sum, min and max are null "
+            "for a group without such a value. An integer result is exact; one with a fraction is the nearest "
+            "double, as every stored fraction is; a result of more than 4300 digits is a 422. A returned group with "
+            f"more than {MAX_DISTINCT_VALUES} distinct values fails the request with 422 instead of being cut short."
+        ),
+    )
+    field: Optional[str] = Field(
+        None,
+        description="'metadata.<key>.<dot.path>'; may name another metadata key than group_by. Omitted for count.",
+    )
+
+
+class AggregateSort(BaseModel):
+    by: str = Field(
+        "key",
+        description="'key' (the group value) or the name of an aggregate other than a distinct one (that is a 400).",
+    )
+    direction: Literal["asc", "desc"] = Field(
+        "asc", description="Sort direction. NULLs sort last; ties are broken by ascending key."
+    )
+
+
+class AggregateRequest(BaseModel):
+    where: Optional[QueryNode] = Field(
+        None,
+        description="Root of the query tree, as for /entities/query. If omitted, all entities match.",
+    )
+    group_by: str = Field(
+        ...,
+        description=(
+            "'metadata.<key>.<dot.path>'. Entities with the same string, number or boolean value there form a "
+            "group; an entity without a value there, or with null, an object or an array, belongs to no group. "
+            "Equal numbers are one group (1 and 1.0), keyed without trailing zeros (1)."
+        ),
+    )
+    aggregates: Dict[str, AggregateSpec] = Field(
+        default_factory=dict,
+        max_length=32,
+        description=(
+            "Values to compute per group, by a name of the caller's choice ('key' is reserved). limit × the number "
+            f"of distinct aggregates × {MAX_DISTINCT_VALUES} must not exceed {MAX_DISTINCT_RESPONSE} (else 422), "
+            f"so an answer holds at most {MAX_DISTINCT_RESPONSE} distinct values."
+        ),
+    )
+    sort: Optional[AggregateSort] = Field(
+        None, description="Group order. Omitted ⇒ ascending key. Keys order as JSON values: strings, numbers, booleans."
+    )
+    # The statement binds it as a 4-byte integer.
+    offset: int = Field(0, ge=0, le=2**31 - 1, description="Number of groups to skip.")
+    limit: int = Field(
+        100,
+        ge=1,
+        le=1000,
+        description="Maximum number of groups to return. There is no total; ask for one more to learn if more exist.",
+    )
+
+
+class AggregateGroup(BaseModel):
+    key: Any = Field(..., description="The group's value at group_by.")
+    aggregates: Dict[str, Any] = Field(..., description="Each requested aggregate by its name.")
+
+
+class AggregateResponse(BaseModel):
+    groups: List[AggregateGroup]
 
 
 class EnsureEntityRequest(BaseModel):

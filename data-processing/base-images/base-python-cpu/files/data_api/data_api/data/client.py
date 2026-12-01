@@ -86,6 +86,38 @@ class DataClient:
         response.raise_for_status()
         return response.json()
 
+    async def aggregate(
+        self,
+        group_by: str,
+        aggregates: Optional[Dict[str, dict]] = None,
+        where: Optional[dict] = None,
+        sort: Optional[dict] = None,
+        offset: int = 0,
+        limit: int = 100,
+    ) -> dict:
+        """Group the entities matching ``where`` by their value at ``group_by`` and compute ``aggregates``
+        per group, returning one page of the raw AggregateResponse dict (``{"groups": [...]}``).
+
+        ``aggregates`` maps a name of your choice to ``{"op": ..., "field": "metadata.<key>.<path>"}``; there
+        is no total, so ask for ``limit + 1`` groups to learn whether another page exists::
+
+            await data.aggregate("metadata.series.study", {"series": {"op": "count"}}, limit=26)
+        """
+        payload: Dict[str, Any] = {
+            "where": where,
+            "group_by": group_by,
+            "aggregates": aggregates or {},
+            "offset": offset,
+            "limit": limit,
+        }
+        if sort is not None:
+            payload["sort"] = sort
+        response = await request_with_retries(
+            self._client, "POST", f"{self.base_url}/entities/query/aggregate", json=payload
+        )
+        response.raise_for_status()
+        return response.json()
+
     async def query_index(self, where: Optional[dict] = None) -> List[str]:
         """Resolve a query to the full ordered list of matching entity IDs.
 

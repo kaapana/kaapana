@@ -174,6 +174,45 @@ def test_index_refuses_a_sort_before_any_query(client_with_db) -> None:
     assert resp.json()["detail"].startswith("sort is not supported here")
 
 
+@pytest.mark.parametrize(
+    "body, status",
+    [
+        ({"group_by": "metadata.k.a", "aggregates": {"n": {"op": "avg", "field": "metadata.k.b"}}}, 422),
+        ({"group_by": "metadata.k"}, 400),
+        ({"group_by": "metadata.k.a", "sort": {"by": "n"}}, 400),
+        ({"group_by": "metadata.k.a", "limit": 1001}, 422),
+        ({"group_by": "metadata.k.a", "offset": 10**19}, 422),
+        (
+            {
+                "group_by": "metadata.k.a",
+                "limit": 1000,
+                "aggregates": {m: {"op": "distinct", "field": f"metadata.k.{m}"} for m in "bc"},
+            },
+            422,
+        ),
+    ],
+    ids=["unknown-op", "bare-key", "unknown-sort", "limit", "offset", "distinct-budget"],
+)
+def test_aggregate_refuses_a_bad_request_before_any_query(client_with_db, body: dict, status: int) -> None:
+    client = client_with_db(AssertionError("the request reached the database"))
+    assert client.post("/v1/entities/query/aggregate", json=body).status_code == status
+
+
+@pytest.mark.parametrize(
+    "path, body",
+    [
+        (_QUERY, lambda field: {"where": {"type": "filter", "field": field, "op": "eq", "value": 1}}),
+        ("/v1/entities/query/aggregate", lambda field: {"group_by": field}),
+    ],
+    ids=["filter", "aggregate"],
+)
+def test_a_metadata_path_deeper_than_stored_json_is_400(client_with_db, path: str, body) -> None:
+    # Compiled, a path of a few hundred segments overflowed the stack: a 500.
+    client = client_with_db(AssertionError("the request reached the database"))
+    resp = client.post(path, json=body("metadata.k." + ".".join(["a"] * 240)))
+    assert (resp.status_code, resp.json()) == (400, {"detail": "A metadata path is at most 100 levels deep"})
+
+
 @pytest.mark.parametrize("key", ["%2E", "%2E%2E"], ids=["dot", "dotdot"])
 def test_dot_keys_are_refused_before_any_query(client_with_db, key: str) -> None:
     client = client_with_db(AssertionError("the request reached the database"))

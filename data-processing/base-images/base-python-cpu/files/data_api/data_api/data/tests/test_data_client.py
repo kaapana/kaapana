@@ -88,6 +88,38 @@ async def test_query_sends_metadata_keys_only_when_given():
     assert [body.get("metadata_keys", "absent") for body in bodies] == ["absent", ["permissions", "dicom-series"], []]
 
 
+async def test_aggregate_posts_the_request_and_sends_sort_only_when_given():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, json={"groups": [{"key": "1.2.3", "aggregates": {"series": 2}}]})
+
+    where = {"type": "filter", "field": "metadata.series.modality", "op": "eq", "value": "CT"}
+    count = {"series": {"op": "count"}}
+    async with _client(handler) as client:
+        out = await client.aggregate("metadata.series.study", count, where=where, offset=100, limit=26)
+        await client.aggregate("metadata.series.study", sort={"by": "key", "direction": "desc"})
+
+    assert {(request.method, request.url.path) for request in requests} == {("POST", "/v1/entities/query/aggregate")}
+    assert json.loads(requests[0].content) == {
+        "where": where,
+        "group_by": "metadata.series.study",
+        "aggregates": count,
+        "offset": 100,
+        "limit": 26,
+    }
+    assert json.loads(requests[1].content) == {
+        "where": None,
+        "group_by": "metadata.series.study",
+        "aggregates": {},
+        "offset": 0,
+        "limit": 100,
+        "sort": {"by": "key", "direction": "desc"},
+    }
+    assert out == {"groups": [{"key": "1.2.3", "aggregates": {"series": 2}}]}
+
+
 async def test_get_entity_sends_metadata_keys_only_when_given():
     urls = []
 

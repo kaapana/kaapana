@@ -4,10 +4,13 @@ from collections.abc import AsyncIterator
 
 from app.auth import Access, get_access
 from app.db.session import AsyncSessionLocal, get_async_db
-from app.models.query import QueryIndexRequest, QueryRequest, QueryResponse
+from app.models.query import AggregateRequest, AggregateResponse, QueryIndexRequest, QueryRequest, QueryResponse
 from app.services.entity_query import (
+    AGGREGATE_TIMEOUT_SECONDS,
+    AggregateNotReturnable,
     QueryTranslationError,
     SortResultTooLarge,
+    execute_aggregate_query,
     execute_entity_query,
     prepare_query_index_statement,
 )
@@ -34,6 +37,35 @@ async def query_entities(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return QueryResponse(results=results, next_cursor=next_cursor, total_count=total_count)
+
+
+@router.post(
+    "/query/aggregate",
+    response_model=AggregateResponse,
+    summary="Aggregate the entities that match a query, per value of a metadata field",
+    description=(
+        "Groups the entities that match `where` by their value at `group_by` and computes `aggregates` per group, "
+        "a page of groups at a time. Only entities the caller may read metadata of are grouped and aggregated, "
+        "exactly as /entities/query matches them. Groups are ordered by `sort`, ties broken by ascending key, so "
+        "`offset` pages are stable while the data does not change. There is no total: ask for one more group "
+        "than you show to learn whether more exist. Distinct values are read for the returned groups only, from "
+        "the same snapshot as the other aggregates. A path that is not 'metadata.<key>.<path>' or deeper than 100 "
+        "levels, or a `sort.by` naming no aggregate or a distinct one, is a 400. An aggregation running longer "
+        f"than {AGGREGATE_TIMEOUT_SECONDS} s is stopped and answered with 422: narrow the query."
+    ),
+)
+async def aggregate_entities(
+    request: AggregateRequest, access: Access = Depends(get_access), db: AsyncSession = Depends(get_async_db)
+) -> AggregateResponse:
+    try:
+        groups = await execute_aggregate_query(db, request, access.scope(Right.METADATA_READ))
+    except AggregateNotReturnable as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except QueryTranslationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return AggregateResponse(groups=groups)
 
 
 @router.post(

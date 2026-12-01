@@ -28,7 +28,7 @@ from app.api.v1.endpoints.helpers import broadcast_metadata_key_event
 from app.db.session import get_async_db
 from app.main import app
 from app.models.events import EventAction
-from app.services import artifact_store, event_bus
+from app.services import artifact_store, entity_query, event_bus
 from app.services.artifact_store import ArtifactStore
 from app.services.event_bus import EventBus
 from sqlalchemy import text
@@ -320,6 +320,60 @@ async def test_query_count_and_index_cover_the_scope(world, who, project, visibl
     assert page["total_count"] == len(visible)
     assert _names(world, index["items"]) == visible
     assert index["total_count"] == len(visible)
+
+
+@pytest.mark.parametrize("who, project, visible", VISIBLE)
+async def test_aggregate_covers_the_scope(world, who, project, visible) -> None:
+    body = {"group_by": f"metadata.{world.key}.v", "aggregates": {"n": {"op": "count"}}}
+    response = await world.call(who, "POST", "/entities/query/aggregate", project, json=body)
+
+    assert response.json() == {"groups": [{"key": name, "aggregates": {"n": 1}} for name in sorted(visible)]}
+
+
+async def _shared_group(world: World) -> dict:
+    """A group "shared" of two entities in p1 and one in p2, under a key whose "n" is a number; the request body."""
+    key = f"numbers-{uuid4().hex}"
+    schema = {"type": "object", "properties": {"n": {"type": "integer"}}}
+    (await world.call("admin", "POST", f"/metadata/keys/{key}", json=schema)).raise_for_status()
+    for project, n, m in (("p1", 2**53 + 1, True), ("p1", 2, "CT"), ("p2", 1000, False)):
+        await world.entity(metadata=[world.permissions(project), {"key": key, "data": {"g": "shared", "n": n, "m": m}}])
+    aggregates = {
+        "n": {"op": "count"},
+        "sum": {"op": "sum", "field": f"metadata.{key}.n"},
+        "max": {"op": "max", "field": f"metadata.{key}.n"},
+        "values": {"op": "distinct", "field": f"metadata.{key}.m"},
+    }
+    return {"group_by": f"metadata.{key}.g", "aggregates": aggregates}
+
+
+@pytest.mark.parametrize(
+    "who, project, aggregates",
+    [
+        ("reader", None, {"n": 2, "sum": 2**53 + 3, "max": 2**53 + 1, "values": ["CT", True]}),
+        ("member", "p2", {"n": 1, "sum": 1000, "max": 1000, "values": [False]}),
+        ("member", None, {"n": 3, "sum": 2**53 + 1003, "max": 2**53 + 1, "values": ["CT", False, True]}),
+    ],
+)
+async def test_a_group_across_projects_aggregates_the_readable_members_only(world, who, project, aggregates) -> None:
+    body = await _shared_group(world)
+    response = await world.call(who, "POST", "/entities/query/aggregate", project, json=body)
+    assert response.json() == {"groups": [{"key": "shared", "aggregates": aggregates}]}
+
+
+async def test_aggregate_in_a_project_outside_the_rights_is_403(world) -> None:
+    body = await _shared_group(world)
+    assert (await world.call("member", "POST", "/entities/query/aggregate", "p4", json=body)).status_code == 403
+
+
+async def test_aggregate_refuses_a_distinct_over_the_cap(world, monkeypatch) -> None:
+    monkeypatch.setattr(entity_query, "MAX_DISTINCT_VALUES", 2)
+    response = await world.call("admin", "POST", "/entities/query/aggregate", json=await _shared_group(world))
+    assert (response.status_code, response.json()) == (
+        422,
+        {
+            "detail": "Aggregate 'values' has more than 2 distinct values in a group; narrow the query or use count_distinct"
+        },
+    )
 
 
 @pytest.mark.parametrize("who, project, visible", VISIBLE)

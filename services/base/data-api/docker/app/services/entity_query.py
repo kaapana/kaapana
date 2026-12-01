@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import math
 import re
+import sys
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -12,6 +15,11 @@ from app.config import get_settings
 from app.db.models import DataEntityORM, EntityLinkORM, MetadataEntryORM, MetadataSchemaORM
 from app.models.domain import DataEntity
 from app.models.query import (
+    MAX_DISTINCT_RESPONSE,
+    MAX_DISTINCT_VALUES,
+    AggregateGroup,
+    AggregateRequest,
+    AggregateSort,
     FilterNode,
     GroupNode,
     QueryIndexRequest,
@@ -25,18 +33,23 @@ from sqlalchemy import (
     Select,
     and_,
     any_,
+    bindparam,
     case,
     cast,
+    column,
+    distinct,
     exists,
     false,
     func,
     literal,
+    literal_column,
     or_,
     select,
     true,
     tuple_,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, aggregate_order_by, array
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql.elements import ColumnElement
@@ -141,6 +154,277 @@ async def prepare_query_index_statement(
         stmt = stmt.where(tuple_(DataEntityORM.created_at, DataEntityORM.id) > tuple_(created_at, cursor_id))
 
     return total_count, stmt
+
+
+# ---- aggregate -----------------------------------------------------------
+
+
+class AggregateNotReturnable(Exception):
+    """The aggregation is refused: its answer could exceed ``MAX_DISTINCT_RESPONSE`` values, it ran longer than
+    ``AGGREGATE_TIMEOUT_SECONDS``, a returned group has more than ``MAX_DISTINCT_VALUES`` distinct values, or a
+    number has more digits than a JSON answer may write."""
+
+
+_SCALAR_JSON_TYPES = ("string", "number", "boolean")
+# Tied to the data-api client's 30 s read timeout: a few seconds under it, so the client is still waiting when the
+# 422 comes. Change the two together.
+AGGREGATE_TIMEOUT_SECONDS = 25
+_QUERY_CANCELED = "57014"
+
+
+async def execute_aggregate_query(
+    session: AsyncSession, request: AggregateRequest, scope: frozenset[UUID] | None
+) -> list[AggregateGroup]:
+    """The page of groups, then in a second statement the distinct values of its groups alone: a group outside the
+    page is scanned and filtered out there, but its values are neither deduplicated nor sorted."""
+    group_field, fields = _parse_aggregate_request(request)
+    if not session.in_transaction():
+        # One snapshot for the page and its distinct values; a transaction that only reads raises no serialization
+        # failure at this level. A transaction the caller has begun keeps its own.
+        await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+    deadline = time.monotonic() + AGGREGATE_TIMEOUT_SECONDS
+    compared = {field.key for name, field in fields.items() if request.aggregates[name].op in ("min", "max")}
+    schemas = {}
+    try:
+        if compared:
+            lookup = select(MetadataSchemaORM.key, MetadataSchemaORM.schema).where(MetadataSchemaORM.key.in_(compared))
+            schemas = dict((await _execute(session, deadline, lookup)).all())
+        page_stmt = _aggregate_page(request, group_field, fields, schemas, scope)
+        page = (await _execute(session, deadline, page_stmt)).mappings().all()
+        lists = {}
+        if page and any(spec.op == "distinct" for spec in request.aggregates.values()):
+            stmt = _distinct_values(request, group_field, fields, scope, [row["key_text"] for row in page])
+            rows = (await _execute(session, deadline, stmt)).all()
+            lists = {(key_text, position): values for key_text, position, values in rows}
+    except DBAPIError as exc:
+        if getattr(exc.orig, "sqlstate", None) != _QUERY_CANCELED:
+            raise
+        # Not a 5xx: the client would resend the same expensive query.
+        raise AggregateNotReturnable(
+            f"The aggregation took longer than {AGGREGATE_TIMEOUT_SECONDS} s; narrow the query"
+        ) from exc
+
+    groups = []
+    for row in page:
+        aggregates = {}
+        for position, (name, spec) in enumerate(request.aggregates.items()):
+            if spec.op != "distinct":
+                aggregates[name] = _exact_number(name, row[f"a{position}"])
+                continue
+            values = lists.get((row["key_text"], position), [])
+            if len(values) > MAX_DISTINCT_VALUES:
+                raise AggregateNotReturnable(
+                    f"Aggregate '{name}' has more than {MAX_DISTINCT_VALUES} distinct values in a group; "
+                    "narrow the query or use count_distinct"
+                )
+            aggregates[name] = values
+        groups.append(AggregateGroup(key=row["group_key"], aggregates=aggregates))
+    return groups
+
+
+async def _execute(session: AsyncSession, deadline: float, stmt: Select):
+    """Runs ``stmt`` with the time left until ``deadline`` as its timeout, planned for its own parameters.
+
+    A cached generic plan, which Postgres may switch to from the sixth run of a statement on a connection, makes
+    the page 3x slower and searches the page's keys one by one for every row the second statement reads (11 s
+    instead of 0.6 s). Both settings end with the request's transaction, never reaching the pooled connection's
+    next user.
+    """
+    left = max(1, round((deadline - time.monotonic()) * 1000))
+    timeout = func.set_config("statement_timeout", str(left), True)
+    await session.execute(select(timeout, func.set_config("plan_cache_mode", "force_custom_plan", True)))
+    return await session.execute(stmt)
+
+
+def _exact_number(name: str, value: Any) -> Any:
+    """``value`` as JSON writes it: an integer exactly, a fraction as the nearest double, as every stored fraction
+    already is one."""
+    if not isinstance(value, Decimal):
+        return value
+    # Python writes no longer integer (4300 digits unless configured otherwise); the answer would fail as a 500.
+    if 0 < sys.get_int_max_str_digits() <= value.adjusted():
+        raise AggregateNotReturnable(f"Aggregate '{name}' has more digits than a JSON answer may write")
+    if value == value.to_integral_value():
+        return int(value)
+    number = float(value)
+    if not math.isfinite(number):
+        raise AggregateNotReturnable(f"Aggregate '{name}' is beyond the range of a JSON number with a fraction")
+    return number
+
+
+def _parse_aggregate_request(
+    request: AggregateRequest,
+) -> tuple[ParsedMetadataField, dict[str, ParsedMetadataField | None]]:
+    group_field = _aggregate_path(request.group_by, "group_by")
+    fields: dict[str, ParsedMetadataField | None] = {}
+    for name, spec in request.aggregates.items():
+        if name == "key":
+            raise QueryTranslationError("The aggregate name 'key' is reserved: sort.by 'key' sorts by the group key")
+        if spec.op == "count":
+            if spec.field is not None:
+                raise QueryTranslationError(f"Aggregate '{name}': count counts entities and takes no field")
+            fields[name] = None
+        elif spec.field is None:
+            raise QueryTranslationError(f"Aggregate '{name}': {spec.op} needs a field")
+        else:
+            fields[name] = _aggregate_path(spec.field, f"Aggregate '{name}' field")
+    by = request.sort.by if request.sort is not None else "key"
+    if by != "key" and by not in request.aggregates:
+        raise QueryTranslationError(f"sort.by '{by}' is neither 'key' nor the name of an aggregate")
+    if by != "key" and request.aggregates[by].op == "distinct":
+        raise QueryTranslationError(
+            f"sort.by '{by}' names a distinct aggregate, whose values are found for the returned groups only"
+        )
+    distincts = sum(spec.op == "distinct" for spec in request.aggregates.values())
+    if (values := request.limit * distincts * MAX_DISTINCT_VALUES) > MAX_DISTINCT_RESPONSE:
+        raise AggregateNotReturnable(
+            f"limit {request.limit} × {distincts} distinct aggregates × {MAX_DISTINCT_VALUES} values each could "
+            f"answer {values} values, more than {MAX_DISTINCT_RESPONSE}; lower the limit or the number of distinct "
+            "aggregates"
+        )
+    return group_field, fields
+
+
+def _aggregate_path(field: str, what: str) -> ParsedMetadataField:
+    parsed = _parse_metadata_field(field) if field.startswith("metadata.") else None
+    if parsed is None or not parsed.path:
+        raise QueryTranslationError(f"{what} must be 'metadata.<key>.<path>', not '{field}'")
+    return parsed
+
+
+def _aggregate_source(
+    request: AggregateRequest,
+    group_field: ParsedMetadataField,
+    fields: dict[str, ParsedMetadataField | None],
+    schemas: dict[str, Any],
+    scope: frozenset[UUID] | None,
+    positions: list[int],
+):
+    """The readable entities matching ``where`` with a scalar at group_by, each with ``p``: its group key ``p.k``
+    and the inputs ``p.v<position>`` of the aggregates at ``positions``. Also the group key's expression.
+
+    ``p`` is a function scan, which the planner cannot fold into the query: above it nothing reads a metadata
+    document, so no sort or hash carries a whole one.
+    """
+    grouped = aliased(MetadataEntryORM)
+    stmt = select().select_from(DataEntityORM)
+    stmt = stmt.join(grouped, and_(grouped.entity_id == DataEntityORM.id, grouped.key == group_field.key))
+    entries = {group_field.key: grouped}
+    group_key = _json_path(grouped.data, group_field.path)
+    inputs, columns = [array([group_key])], [column("k")]
+    for position, (name, spec) in enumerate(request.aggregates.items()):
+        if position not in positions:
+            continue
+        field = fields[name]
+        if field.key not in entries:
+            # Outer: an entity without this key still counts in its group.
+            entries[field.key] = entry = aliased(MetadataEntryORM)
+            stmt = stmt.outerjoin(entry, and_(entry.entity_id == DataEntityORM.id, entry.key == field.key))
+        numeric = _schema_path_is_numeric(schemas.get(field.key), field.path)
+        inputs.append(array([_aggregate_input(spec.op, _json_path(entries[field.key].data, field.path), numeric)]))
+        columns.append(column(f"v{position}"))
+    p = func.unnest(*inputs).table_valued(*columns).render_derived(name="p").lateral()
+    stmt = stmt.join(p, true()).where(func.jsonb_typeof(group_key).in_(_SCALAR_JSON_TYPES))
+    predicate = _scoped_predicate(request.where, scope)
+    return (stmt if predicate is None else stmt.where(predicate)), p, group_key
+
+
+def _aggregate_page(
+    request: AggregateRequest,
+    group_field: ParsedMetadataField,
+    fields: dict[str, ParsedMetadataField | None],
+    schemas: dict[str, Any],
+    scope: frozenset[UUID] | None,
+) -> Select:
+    positions = [i for i, spec in enumerate(request.aggregates.values()) if spec.op not in ("count", "distinct")]
+    stmt, p, _ = _aggregate_source(request, group_field, fields, schemas, scope, positions)
+    aggregated = {
+        name: _aggregate_column(spec.op, p.c.get(f"v{i}")).label(f"a{i}")
+        for i, (name, spec) in enumerate(request.aggregates.items())
+        if spec.op != "distinct"
+    }
+    key = _canonical_json(p.c.k)
+    sort = request.sort or AggregateSort()
+    return (
+        stmt.add_columns(key.label("group_key"), cast(key, Text).label("key_text"), *aggregated.values())
+        .group_by(p.c.k)
+        .order_by(*_aggregate_order(p.c.k, aggregated.get(sort.by), sort.direction))
+        .offset(request.offset)
+        .limit(request.limit)
+    )
+
+
+def _aggregate_order(key, by, direction: str) -> list:
+    """Groups by ``by`` (None: by ``key``). The key is unique per group, so as tie-break it makes offset pages
+    stable."""
+    first = key if by is None else by
+    order = [(first.desc() if direction == "desc" else first.asc()).nulls_last()]
+    return order if by is None else [*order, key.asc()]
+
+
+def _distinct_values(
+    request: AggregateRequest,
+    group_field: ParsedMetadataField,
+    fields: dict[str, ParsedMetadataField | None],
+    scope: frozenset[UUID] | None,
+    keys: list[str],
+) -> Select:
+    """Rows (key text, position, values) of each returned group and distinct aggregate, with the first
+    ``MAX_DISTINCT_VALUES`` + 1 values: one past the cap, so an overflow shows."""
+    positions = [i for i, spec in enumerate(request.aggregates.values()) if spec.op == "distinct"]
+    stmt, p, group_key = _aggregate_source(request, group_field, fields, {}, scope, positions)
+    unpivoted = (
+        func.unnest(array(positions), array([p.c[f"v{i}"] for i in positions]))
+        .table_valued("position", column("value", JSONB))
+        .render_derived(name="unpivoted")
+        .lateral()
+    )
+    # As text, so no number is rounded on the way. Planned with the keys at hand the lookup is hashed; a cached
+    # generic plan would search them one by one for every row read.
+    page_keys = cast(bindparam("page_keys", keys, ARRAY(Text)), ARRAY(JSONB))
+    rank = func.row_number().over(partition_by=(p.c.k, unpivoted.c.position), order_by=unpivoted.c.value)
+    ranked = (
+        stmt.join(unpivoted, true())
+        .add_columns(p.c.k, unpivoted.c.position, unpivoted.c.value, rank.label("rank"))
+        .where(group_key == any_(page_keys), func.jsonb_typeof(unpivoted.c.value).in_(_SCALAR_JSON_TYPES))
+        .group_by(p.c.k, unpivoted.c.position, unpivoted.c.value)
+        .subquery("ranked")
+    )
+    values = func.jsonb_agg(aggregate_order_by(_canonical_json(ranked.c.value), ranked.c.value), type_=JSONB)
+    return (
+        select(cast(_canonical_json(ranked.c.k), Text), ranked.c.position, values)
+        .where(ranked.c.rank <= MAX_DISTINCT_VALUES + 1)
+        .group_by(ranked.c.k, ranked.c.position)
+    )
+
+
+def _json_path(json_expr, path: tuple[str, ...]):
+    for segment in path:
+        json_expr = json_expr[segment]
+    return json_expr
+
+
+def _aggregate_input(op: str, value, numeric: bool) -> ColumnElement[Any]:
+    """The value ``op`` aggregates, NULL where there is none it counts."""
+    if op == "sum" or (op in ("min", "max") and numeric):
+        return case((func.jsonb_typeof(value) == literal("number"), cast(value.astext, Numeric)))
+    if op in ("min", "max"):
+        return case((func.jsonb_typeof(value) == literal("string"), value.astext))
+    return case((func.jsonb_typeof(value).in_(_SCALAR_JSON_TYPES), value))
+
+
+def _aggregate_column(op: str, value) -> ColumnElement[Any]:
+    if op == "count":
+        return func.count()
+    if op == "count_distinct":
+        return func.count(distinct(value))
+    return getattr(func, op)(value)
+
+
+def _canonical_json(value) -> ColumnElement[Any]:
+    """Equal numbers are one jsonb value (1 = 1.0) yet print apart; trimmed, they print alike every time."""
+    number = cast(value.op("#>>")(literal_column("'{}'")), Numeric)
+    return case((func.jsonb_typeof(value) == literal("number"), func.to_jsonb(func.trim_scale(number))), else_=value)
 
 
 # ---- generic sort --------------------------------------------------------
@@ -642,6 +926,11 @@ def _parse_metadata_field(field: str) -> ParsedMetadataField:
         raise QueryTranslationError("Metadata filters must specify a metadata key")
     key = parts[1]
     path = tuple(segment for segment in parts[2:] if segment)
+    # Stored JSON is at most 100 levels deep; a longer path matches nothing and overflows the SQL compiler. Every
+    # route naming a metadata path parses it here: the filters of /entities/query, /query/index, /ensure and
+    # /query/aggregate, the sort field of /entities/query, and the group_by and fields of /query/aggregate.
+    if len(path) > 100:
+        raise QueryTranslationError("A metadata path is at most 100 levels deep")
     return ParsedMetadataField(key=key, path=path)
 
 

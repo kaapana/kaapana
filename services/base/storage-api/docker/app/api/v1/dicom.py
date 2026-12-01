@@ -6,9 +6,8 @@ from uuid import UUID
 
 import anyio.to_thread
 from data_api_auth import Right
-from fastapi import APIRouter, Depends, Header, HTTPException
-from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, Header, HTTPException, Response
+from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.helpers import _ClosingStreamingResponse, _locations_newest_first, _storage_errors
@@ -16,8 +15,9 @@ from app.auth import Access, authenticate, get_access
 from app.db.session import get_async_db
 from app.models import BULKDATA_PATH_PATTERN, FRAMES_PATTERN, SOP_UID_PATTERN
 from app.services.backends import Stores, get_stores
-from app.services.backends.base import DicomReader
+from app.services.backends.base import DicomReader, RangedFiles, StorageBackend
 from app.services.entities import get_entity, home_project
+from app.services.file_dicom_reader import FileDicomReader
 
 router = APIRouter(tags=["dicom"], dependencies=[Depends(authenticate)])
 
@@ -36,12 +36,21 @@ def _check(pattern: re.Pattern, value: str, name: str) -> None:
         raise HTTPException(status_code=400, detail=f"Invalid {name} {value!r}")
 
 
+def _reader(backend: StorageBackend) -> Optional[DicomReader]:
+    """The DICOM reads of ``backend``'s locations: its own, or the file reader's over the files of its folders; None
+    if it has neither."""
+    if isinstance(backend, DicomReader):
+        return backend
+    return FileDicomReader(backend) if isinstance(backend, RangedFiles) else None
+
+
 async def _dicom_location(
-    session: AsyncSession, stores: Stores, entity_id: UUID, access: Access
-) -> Tuple[DicomReader, BaseModel]:
-    """The backend and locator of the entity's first location in download order (highest store
-    ``download_precedence``, then newest) whose store type has DICOM reads, once the caller may read the entity's
-    bytes; 501 if none of its locations has them."""
+    session: AsyncSession, stores: Stores, entity_id: UUID, access: Access, sop_uid: Optional[str] = None
+) -> Tuple[DicomReader, object]:
+    """The reader of the entity's first location in download order (highest store ``download_precedence``, then
+    newest) that holds a DICOM series, and the series or, given ``sop_uid``, that instance of it as the reader finds
+    them, once the caller may read the entity's bytes; 501 if no location's store type has DICOM reads, else 404 if
+    none holds a series, as for an entity without one, or if the first that does lacks the instance."""
     with _storage_errors():
         entity = await get_entity(entity_id, access)
     access.require(Right.DATA_READ, entity_id, home_project(entity))
@@ -50,27 +59,44 @@ async def _dicom_location(
     if not located:
         raise HTTPException(status_code=404, detail=f"Entity {entity_id} has no location")
     in_order = sorted(located, key=lambda location: -location[0].config.download_precedence)  # stable: newest first
-    readable = [(backend, locator) for backend, locator in in_order if isinstance(backend, DicomReader)]
+    readable = [(reader, locator) for backend, locator in in_order if (reader := _reader(backend)) is not None]
     if not readable:
         store_type = located[0][0].config.type
         raise HTTPException(
             status_code=501, detail=f"DICOM reads from a store of type '{store_type}' are not supported yet"
         )
-    return readable[0]
+    with _storage_errors():
+        for reader, locator in readable:
+            if sop_uid is None:
+                found = await anyio.to_thread.run_sync(reader.series, locator)
+            else:
+                found = await anyio.to_thread.run_sync(reader.instance, locator, sop_uid)
+            if found is not None:
+                return reader, found
+    raise HTTPException(status_code=404, detail=f"Entity {entity_id} holds no DICOM series")
 
 
-def _dicom_json(read, *args) -> JSONResponse:
-    """``read(*args)`` as DICOM JSON, serialized in the worker thread that reads it: series metadata can be large."""
-    return JSONResponse(read(*args), media_type=_DICOM_JSON)
+def _dicom_json(read, *args) -> Response:
+    """The datasets ``read(*args)`` gives encoded, as one DICOM JSON array, made in the worker thread that reads them;
+    each is dropped once it is copied in, so that series metadata is held about once."""
+    datasets = read(*args)
+    body = bytearray(b"[")
+    for n, dataset in enumerate(datasets):
+        body += b"," if n else b""
+        body += dataset
+        datasets[n] = None
+    body += b"]"
+    return Response(memoryview(body), media_type=_DICOM_JSON)
 
 
 async def _dicom_retrieve(
-    session: AsyncSession, stores: Stores, entity_id: UUID, access: Access, retrieve
+    session: AsyncSession, stores: Stores, entity_id: UUID, access: Access, retrieve, sop_uid: Optional[str] = None
 ) -> StreamingResponse:
-    """Stream what ``retrieve(backend, locator)`` opens in the store, in the media type the store gives it."""
-    backend, locator = await _dicom_location(session, stores, entity_id, access)
+    """Stream what ``retrieve(backend, found)`` opens in the store, in the media type the store gives it: ``found``
+    is the series or, given ``sop_uid``, that instance, as ``_dicom_location`` finds them."""
+    backend, found = await _dicom_location(session, stores, entity_id, access, sop_uid)
     with _storage_errors():
-        content_type, chunks = await anyio.to_thread.run_sync(retrieve, backend, locator)
+        content_type, chunks = await anyio.to_thread.run_sync(retrieve, backend, found)
     return _ClosingStreamingResponse(chunks, (), media_type=content_type, headers=_UNTRUSTED)
 
 
@@ -80,12 +106,12 @@ async def search_dicom_instances(
     access: Access = Depends(get_access),
     session: AsyncSession = Depends(get_async_db),
     stores: Stores = Depends(get_stores),
-) -> JSONResponse:
+) -> Response:
     """The instances of the entity's DICOM series as a QIDO-RS instance search answers them, with URLs relative to
     the entity's DICOM root ``/v1/entities/{entity_id}/dicom/``, trailing slash included, not to the request URL."""
-    backend, locator = await _dicom_location(session, stores, entity_id, access)
+    backend, series = await _dicom_location(session, stores, entity_id, access)
     with _storage_errors():
-        return await anyio.to_thread.run_sync(_dicom_json, backend.search_instances, locator)
+        return await anyio.to_thread.run_sync(_dicom_json, backend.search_instances, series)
 
 
 @router.get("/entities/{entity_id}/dicom/metadata")
@@ -94,12 +120,12 @@ async def retrieve_dicom_metadata(
     access: Access = Depends(get_access),
     session: AsyncSession = Depends(get_async_db),
     stores: Stores = Depends(get_stores),
-) -> JSONResponse:
+) -> Response:
     """The header of each instance of the entity's DICOM series (WADO-RS metadata), with URLs relative to the
     entity's DICOM root ``/v1/entities/{entity_id}/dicom/``, trailing slash included, not to the request URL."""
-    backend, locator = await _dicom_location(session, stores, entity_id, access)
+    backend, series = await _dicom_location(session, stores, entity_id, access)
     with _storage_errors():
-        return await anyio.to_thread.run_sync(_dicom_json, backend.retrieve_metadata, locator)
+        return await anyio.to_thread.run_sync(_dicom_json, backend.retrieve_metadata, series)
 
 
 @router.get("/entities/{entity_id}/dicom/instances/{sop_instance_uid}/metadata")
@@ -109,15 +135,13 @@ async def retrieve_dicom_instance_metadata(
     access: Access = Depends(get_access),
     session: AsyncSession = Depends(get_async_db),
     stores: Stores = Depends(get_stores),
-) -> JSONResponse:
+) -> Response:
     """The header of one instance of the entity's DICOM series (WADO-RS metadata), with URLs relative to the entity's
     DICOM root ``/v1/entities/{entity_id}/dicom/``, trailing slash included, not to the request URL."""
     _check(_SOP_UID, sop_instance_uid, "SOPInstanceUID")
-    backend, locator = await _dicom_location(session, stores, entity_id, access)
+    backend, instance = await _dicom_location(session, stores, entity_id, access, sop_instance_uid)
     with _storage_errors():
-        return await anyio.to_thread.run_sync(
-            _dicom_json, backend.retrieve_instance_metadata, locator, sop_instance_uid
-        )
+        return await anyio.to_thread.run_sync(_dicom_json, backend.retrieve_instance_metadata, instance)
 
 
 @router.get("/entities/{entity_id}/dicom/instances/{sop_instance_uid}/frames/{frames}")
@@ -140,7 +164,8 @@ async def retrieve_dicom_frames(
         stores,
         entity_id,
         access,
-        lambda backend, locator: backend.retrieve_frames(locator, sop_instance_uid, numbers, accept),
+        lambda backend, instance: backend.retrieve_frames(instance, numbers, accept),
+        sop_instance_uid,
     )
 
 
@@ -162,7 +187,8 @@ async def retrieve_dicom_bulkdata(
         stores,
         entity_id,
         access,
-        lambda backend, locator: backend.retrieve_bulkdata(locator, sop_instance_uid, path, accept),
+        lambda backend, instance: backend.retrieve_bulkdata(instance, path, accept),
+        sop_instance_uid,
     )
 
 
@@ -182,7 +208,8 @@ async def retrieve_dicom_instance(
         stores,
         entity_id,
         access,
-        lambda backend, locator: backend.retrieve_instance(locator, sop_instance_uid, accept),
+        lambda backend, instance: backend.retrieve_instance(instance, accept),
+        sop_instance_uid,
     )
 
 
@@ -197,5 +224,5 @@ async def retrieve_dicom_series(
     """Stream every instance of the entity's DICOM series, by default as
     ``multipart/related; type="application/dicom"``, as the store reads it."""
     return await _dicom_retrieve(
-        session, stores, entity_id, access, lambda backend, locator: backend.retrieve_series(locator, accept)
+        session, stores, entity_id, access, lambda backend, series: backend.retrieve_series(series, accept)
     )

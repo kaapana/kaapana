@@ -28,7 +28,7 @@ def _storage_errors() -> Iterator[None]:
     except StorageError as exc:
         if exc.status_code >= 500:
             logger.warning("Store request failed: %s", exc.detail, exc_info=exc)
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail, headers=exc.headers)
 
 
 class _ClosingStreamingResponse(StreamingResponse):

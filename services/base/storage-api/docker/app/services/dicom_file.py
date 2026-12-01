@@ -12,8 +12,10 @@ to the entity's DICOM root: ``instances/<SOPInstanceUID>/bulkdata/<path>``.
 
 from __future__ import annotations
 
+import math
 import re
 import struct
+import threading
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Protocol, Tuple, Union
@@ -35,6 +37,11 @@ _MAX_HEADER = 32 << 20  # bytes read for one header at most; per-frame functiona
 # Elements and items of one header, enough for per-frame functional groups of 10,000 frames at 50 elements each;
 # measured at the cap, empty items take about 270 MiB, empty elements 130 MiB and 150 MiB more for their metadata.
 _MAX_ELEMENTS = 500_000
+# A header past this many elements and items reads on only while it holds the process's one permit: a few such parses
+# at once take more memory than a worker has, and each holds the GIL for seconds.
+_LARGE_HEADER = 20_000
+_LARGE_PARSES = threading.BoundedSemaphore(1)
+LARGE_WAIT_SECONDS = 30  # then a large header waiting for the permit gives up instead of holding its thread
 _MAX_DEPTH = 64  # sequence nesting; SR content trees nest about ten deep, far below what the recursion limit allows
 # Item headers one walk visits: at a few milliseconds per ranged read a walk takes under a minute, and an instance
 # with more fragments and no usable offset table is refused rather than answered after the client gave up.
@@ -76,6 +83,7 @@ _VRS = frozenset(vr.value for vr in VR)
 _LONG_VRS = frozenset(("OB", "OD", "OF", "OL", "OV", "OW", "SQ", "SV", "UC", "UN", "UR", "UT", "UV"))
 _BINARY_VRS = frozenset(("OB", "OD", "OF", "OL", "OV", "OW", "UN"))
 _SEARCH = (0x00080016, 0x00080018, 0x00200013, 0x00280008, 0x00280010, 0x00280011, 0x00280100)
+_AVAILABLE_SYNTAX = "00083002"  # Available Transfer Syntax UID, which PS3.18 names for the syntax an instance is in
 _SOP_UID = re.compile(SOP_UID_PATTERN)
 
 Span = Tuple[int, int]  # (offset, length) of bytes in a file
@@ -103,6 +111,10 @@ class NotFoundError(DicomFileError):
 
 class NotAcceptableError(DicomFileError):
     """The Accept header admits no answer without transcoding."""
+
+
+class ReaderBusy(Exception):
+    """A header past ``_LARGE_HEADER`` elements got no permit within ``LARGE_WAIT_SECONDS``; the file may be fine."""
 
 
 class Source(Protocol):
@@ -214,13 +226,19 @@ class _Window:
 
 
 class _Parse:
-    """A header being read: its window, the bulk data found so far, and how many elements and items it holds."""
+    """A header being read: its window, the bulk data found so far, how many elements and items it holds, whether it
+    builds the values of sequences, and whether it holds the large-header permit."""
 
-    def __init__(self, source: Source) -> None:
+    def __init__(self, source: Source, sequences: bool) -> None:
         self.window, self.bulk, self.made = _Window(source, _MAX_HEADER), {}, 0
+        self.sequences, self.permitted = sequences, False
 
     def count(self) -> None:
         self.made += 1
+        if self.made == _LARGE_HEADER:
+            if not _LARGE_PARSES.acquire(timeout=LARGE_WAIT_SECONDS):
+                raise ReaderBusy(f"Another header of more than {_LARGE_HEADER} elements is being read")
+            self.permitted = True
         if self.made > _MAX_ELEMENTS:
             raise UnsupportedDicomError(f"The header holds more than {_MAX_ELEMENTS} elements and items")
 
@@ -288,7 +306,7 @@ def _items(window: _Window, pos: int, end: Optional[int], limit: int, spans: Opt
         tag = group << 16 | element
         if tag == _SEQUENCE_END and end is None:
             return pos + 8
-        if tag != _ITEM or length == _UNDEFINED or pos + 8 + length > (limit if end is None else end):
+        if tag != _ITEM or length == _UNDEFINED or pos + 8 + length > (limit if end is None else min(end, limit)):
             raise MalformedDicomError(f"No item that fits at byte {pos}")
         visited += 1
         if visited > _MAX_FRAGMENTS:
@@ -306,12 +324,12 @@ def _items(window: _Window, pos: int, end: Optional[int], limit: int, spans: Opt
 
 def _sequence(
     parse: _Parse, pos: int, end: Optional[int], limit: int, implicit: bool, encoding, path: str
-) -> Tuple[List[Dataset], int]:
+) -> Tuple[List[Optional[Dataset]], int]:
     """The items from ``pos`` up to ``end``, or up to the sequence delimiter if ``end`` is None; and the position after
     them."""
     if path.count("/") >= 2 * _MAX_DEPTH:
         raise UnsupportedDicomError(f"Sequences nest deeper than {_MAX_DEPTH} levels")
-    items: List[Dataset] = []
+    items: List[Optional[Dataset]] = []
     while end is None or pos < end:
         tag, _, length, value = _element(parse.window, pos, True, limit)
         if tag == _SEQUENCE_END and end is None:
@@ -334,15 +352,16 @@ def _dataset(
     encoding,
     path: str,
     stop: Optional[Callable[[int], bool]] = None,
-) -> Tuple[Dataset, int]:
+) -> Tuple[Optional[Dataset], int]:
     """The elements from ``pos`` up to ``end``; if ``end`` is None up to an item delimiter or, given ``stop``, up to
-    ``limit`` or the first element whose tag ``stop`` accepts. Returns them and the position after them."""
+    ``limit`` or the first element whose tag ``stop`` accepts. Returns them and the position after them; in a read
+    without sequences, below the top level, only that position, with None and nothing built."""
     if end is not None:
         if end > limit:
             raise MalformedDicomError(f"An item at byte {pos} runs past its end")
         limit = end
-    window, elements = parse.window, {}
-    dataset = Dataset(elements, parent_encoding=encoding)
+    window, elements, build = parse.window, {}, parse.sequences or not path
+    dataset = Dataset(elements, parent_encoding=encoding) if build else None
     while end is None or pos < end:
         if stop is not None and (pos == limit or stop(_element(window, pos, True, limit)[0])):
             break
@@ -356,7 +375,8 @@ def _dataset(
         known, element_path = _known_vr(tag, vr), f"{path}{tag:08X}"
         if length == _UNDEFINED and known in ("SQ", "UN"):  # PS3.5 6.2.2: an undefined length UN is implicit VR SQ
             items, pos = _sequence(parse, value, None, limit, implicit or known == "UN", encoding, element_path)
-            elements[BaseTag(tag)] = DataElement(tag, "SQ", Sequence(items), value, is_undefined_length=True)
+            if parse.sequences:
+                elements[BaseTag(tag)] = DataElement(tag, "SQ", Sequence(items), value, is_undefined_length=True)
             continue
         if length == _UNDEFINED:  # encapsulated pixel data below the top level, such as an icon's
             after = _items(window, value, None, limit)
@@ -365,9 +385,11 @@ def _dataset(
             after = value + length
         if after > limit:
             raise MalformedDicomError(f"Element {element_path} runs past its end")
-        if known == "SQ":
+        if known == "SQ" and parse.sequences:
             items, _ = _sequence(parse, value, after, after, implicit, encoding, element_path)
             elements[BaseTag(tag)] = DataElement(tag, "SQ", Sequence(items), value)
+        elif known == "SQ" or not build:
+            pass  # skipped unread: nothing of it is built, so what it holds counts against no bound
         elif known in _BINARY_VRS and length > _BULK_THRESHOLD:
             parse.bulk[element_path] = BulkElement(known, value, length)
             elements[BaseTag(tag)] = RawDataElement(BaseTag(tag), vr, length, None, value, implicit, True)
@@ -377,37 +399,46 @@ def _dataset(
             if tag == _CHARSET:
                 encoding = _converted(lambda: convert_encodings(dataset[tag].value), "SpecificCharacterSet")
         pos = after
-    dataset.set_original_encoding(implicit, True, encoding)
+    if build:
+        dataset.set_original_encoding(implicit, True, encoding)
     return dataset, pos
 
 
-def read_header(source: Source) -> Header:
+def read_header(source: Source, sequences: bool = True) -> Header:
     """Read ``source`` up to its pixel data value: one ranged read for most files, and never a skipped bulk value.
 
     Implicit and explicit VR little endian and the encapsulated syntaxes of PS3.18 Table 8.7.3-5 are read; any other
     transfer syntax, Explicit VR Big Endian and Deflated Explicit VR Little Endian among them, is refused.
+
+    Without ``sequences`` no value of a sequence is built, and one of defined length is not even read, such as the
+    per-frame functional groups: the header then serves ``stored_media_type``, ``frames`` and ``search_entry``, not
+    ``metadata`` or ``bulkdata``. ``ReaderBusy`` if a large header gets no permit to be read in time.
     """
-    parse = _Parse(source)
-    window, size = parse.window, source.size
-    if size < 132 or window.read(128, 4) != b"DICM":
-        raise NotDicomError("The file is no DICOM Part-10 file")
-    meta, pos = _dataset(parse, 132, None, size, False, default_encoding, "", lambda tag: tag >> 16 != 2)
-    syntax = _value(meta, "TransferSyntaxUID")
-    if not isinstance(syntax, str):
-        raise MalformedDicomError("The file meta information has no TransferSyntaxUID")
-    syntax = str(syntax)
-    if syntax not in (_IMPLICIT, _EXPLICIT, *_MEDIA_TYPES):
-        raise UnsupportedDicomError(f"Files in transfer syntax {syntax} are not read")
-    implicit = syntax == _IMPLICIT
-    dataset, pos = _dataset(
-        parse, pos, None, size, implicit, default_encoding, "", lambda tag: tag >= _FLOAT_PIXEL_DATA
-    )
-    dataset.file_meta = FileMetaDataset(meta)
-    pixel_data = None
-    if pos < size and _element(window, pos, True, size)[0] in _PIXEL_DATA_TAGS:
-        pixel_data = _pixel_data(window, dataset, _element(window, pos, implicit, size), syntax in _MEDIA_TYPES)
-    window.budget = None
-    return Header(source, dataset, syntax, pixel_data, parse.bulk, window)
+    parse = _Parse(source, sequences)
+    try:
+        window, size = parse.window, source.size
+        if size < 132 or window.read(128, 4) != b"DICM":
+            raise NotDicomError("The file is no DICOM Part-10 file")
+        meta, pos = _dataset(parse, 132, None, size, False, default_encoding, "", lambda tag: tag >> 16 != 2)
+        syntax = _value(meta, "TransferSyntaxUID")
+        if not isinstance(syntax, str):
+            raise MalformedDicomError("The file meta information has no TransferSyntaxUID")
+        syntax = str(syntax)
+        if syntax not in (_IMPLICIT, _EXPLICIT, *_MEDIA_TYPES):
+            raise UnsupportedDicomError(f"Files in transfer syntax {syntax} are not read")
+        implicit = syntax == _IMPLICIT
+        dataset, pos = _dataset(
+            parse, pos, None, size, implicit, default_encoding, "", lambda tag: tag >= _FLOAT_PIXEL_DATA
+        )
+        dataset.file_meta = FileMetaDataset(meta)
+        pixel_data = None
+        if pos < size and _element(window, pos, True, size)[0] in _PIXEL_DATA_TAGS:
+            pixel_data = _pixel_data(window, dataset, _element(window, pos, implicit, size), syntax in _MEDIA_TYPES)
+        window.budget = None
+        return Header(source, dataset, syntax, pixel_data, parse.bulk, window)
+    finally:
+        if parse.permitted:
+            _LARGE_PARSES.release()
 
 
 def _pixel_data(window: _Window, dataset: Dataset, element: tuple, encapsulated_syntax: bool) -> PixelData:
@@ -432,9 +463,11 @@ def _pixel_data(window: _Window, dataset: Dataset, element: tuple, encapsulated_
 
 def _element_json(dataset: Dataset, tag: int) -> Optional[dict]:
     try:
-        return dataset[tag].to_json_dict(None, _BULK_THRESHOLD)
+        json = dataset[tag].to_json_dict(None, _BULK_THRESHOLD)
     except Exception:  # what pydicom raises for a value it cannot convert
         return None
+    # JSON has no NaN or infinity, so such a value cannot be converted either
+    return None if any(isinstance(v, float) and not math.isfinite(v) for v in json.get("Value", ())) else json
 
 
 def _json(dataset: Dataset, prefix: str, base: str, bulk: Dict[str, BulkElement]) -> dict:
@@ -461,19 +494,21 @@ def _instance_url(header: Header) -> str:
 
 def metadata(header: Header) -> dict:
     """The instance as WADO-RS metadata gives it, as DICOM JSON: bulk values by BulkDataURI, the pixel data by that of
-    the instance, as the PACS gives it."""
+    the instance, as the PACS gives it, and the stored transfer syntax as Available Transfer Syntax UID."""
     url = _instance_url(header)
     result = _json(header.dataset, "", f"{url}/bulkdata/", header.bulk)
+    result[_AVAILABLE_SYNTAX] = {"vr": "UI", "Value": [header.transfer_syntax]}
     if header.pixel_data is not None:
         result[f"{header.pixel_data.tag:08X}"] = {"vr": header.pixel_data.vr, "BulkDataURI": url}
-    return result
+    return dict(sorted(result.items()))
 
 
 def search_entry(header: Header) -> dict:
-    """The instance as an instance-level QIDO-RS search lists it, its RetrieveURL relative to the DICOM root; an
-    attribute pydicom cannot convert is left out."""
+    """The instance as an instance-level QIDO-RS search lists it, its RetrieveURL relative to the DICOM root, with
+    the stored transfer syntax as Available Transfer Syntax UID; an attribute pydicom cannot convert is left out."""
     entry = {f"{tag:08X}": _element_json(header.dataset, tag) for tag in _SEARCH if tag in header.dataset}
     entry["00081190"] = {"vr": "UR", "Value": [_instance_url(header)]}
+    entry[_AVAILABLE_SYNTAX] = {"vr": "UI", "Value": [header.transfer_syntax]}
     return {key: value for key, value in sorted(entry.items()) if value is not None}
 
 

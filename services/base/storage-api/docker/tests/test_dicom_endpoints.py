@@ -1,15 +1,41 @@
-"""The DICOM reads of an entity's series, against a PACS store whose DICOMweb endpoint answers from canned bodies."""
+"""The DICOM reads of an entity's series: the contract both store types keep, against a PACS store whose DICOMweb
+endpoint answers as dcm4chee does and against an S3 store's folder of Part-10 files; which location serves them; and
+what the PACS store does on its own. What the S3 store does on its own is in ``test_dicom_s3.py``."""
 
 import asyncio
+import io
 import json
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
 import requests
-from app.api.v1.dicom import retrieve_dicom_series
+from app.api.v1.dicom import (
+    retrieve_dicom_bulkdata,
+    retrieve_dicom_frames,
+    retrieve_dicom_instance,
+    retrieve_dicom_series,
+)
 from app.main import app
+from app.models import S3Locator
+from app.services.backends.base import StorageBackend
+from app.services.dicom_file import (
+    Answer,
+    BytesSource,
+    bulkdata,
+    frames,
+    instance_part,
+    metadata,
+    multipart,
+    read_header,
+    search_entry,
+)
 from conftest import DCM4CHEE, ENTITY, MINIO, PROJECT, ListSession
 from fastapi.testclient import TestClient
+from pydicom import Dataset
+from pydicom.dataset import FileMetaDataset
+from pydicom.uid import ExplicitVRLittleEndian
+from requests_toolbelt.multipart.decoder import MultipartDecoder
 from test_backends import _FakeSession
 from test_location_endpoints import _client, _located
 from tokens import admin_access, admin_headers, headers, token
@@ -23,9 +49,11 @@ _INSTANCE_URL = f"{_SERIES_URL}/instances/{_SOP}"
 _PUBLIC_URL = "https://kaapana.example:443/dcm4chee-arc/aets/KAAPANA/rs/studies/1.2/series/1.2.3"
 _MULTIPART = 'multipart/related; type="application/dicom"; boundary=B'
 _DICOM = f"/v1/entities/{ENTITY}/dicom"
+_DICOM_JSON = "application/dicom+json"
+_BULK = "00400275/0/00091011"  # a bulk data element in a sequence item
 _RETRIEVES = {
     f"instances/{_SOP}/frames/1,3": f"{_INSTANCE_URL}/frames/1,3",
-    f"instances/{_SOP}/bulkdata/00400275/0/7FE00010": f"{_INSTANCE_URL}/bulkdata/00400275/0/7FE00010",
+    f"instances/{_SOP}/bulkdata/{_BULK}": f"{_INSTANCE_URL}/bulkdata/{_BULK}",
     f"instances/{_SOP}": _INSTANCE_URL,
     "": _SERIES_URL,
 }
@@ -115,6 +143,252 @@ def _url(read: str, entity_id: str = ENTITY) -> str:
 
 def _read(read: str, client: TestClient | None = None, **kwargs):
     return (client or _client()).get(_url(read), **kwargs)
+
+
+_PIXELS = bytes(range(48))  # three frames of 4x4 pixels of 8 bits
+_BULK_VALUE = bytes(range(256)) * 8
+
+
+def _instance(sop_uid: str) -> bytes:
+    """A Part-10 file of an instance of the series, with three frames and a bulk data element at ``_BULK``."""
+    item = Dataset()
+    item.add_new(0x00090010, "LO", "KAAPANA")
+    item.add_new(0x00091011, "OB", _BULK_VALUE)
+    ds = Dataset()
+    ds.SOPClassUID, ds.SOPInstanceUID = "1.2.840.10008.5.1.4.1.1.7", sop_uid
+    ds.StudyInstanceUID, ds.SeriesInstanceUID = "1.2", "1.2.3"
+    ds.Rows, ds.Columns, ds.SamplesPerPixel, ds.PhotometricInterpretation = 4, 4, 1, "MONOCHROME2"
+    ds.BitsAllocated, ds.BitsStored, ds.HighBit, ds.PixelRepresentation = 8, 8, 7, 0
+    ds.NumberOfFrames = 3
+    ds.RequestAttributesSequence = [item]
+    ds.PixelData = _PIXELS
+    ds.file_meta = FileMetaDataset()
+    ds.file_meta.TransferSyntaxUID = ExplicitVRLittleEndian
+    ds.file_meta.MediaStorageSOPClassUID, ds.file_meta.MediaStorageSOPInstanceUID = ds.SOPClassUID, sop_uid
+    buffer = io.BytesIO()
+    ds.save_as(buffer, enforce_file_format=True)
+    return buffer.getvalue()
+
+
+_FILES = {sop_uid: _instance(sop_uid) for sop_uid in (_SOP, "1.2.3.5")}
+
+
+def _on_the_pacs_host(dicom_json) -> bytes:
+    """``dicom_json`` with its URLs as dcm4chee gives them, on the platform's host."""
+    return json.dumps(dicom_json).replace('"instances/', f'"{_PUBLIC_URL}/instances/').encode()
+
+
+def _sent(answer: Answer) -> tuple:
+    content_type, chunks = multipart(answer)
+    return 200, content_type, _Raw(*chunks)
+
+
+class _PacsSeries:
+    """The series in the PACS store, whose DICOMweb endpoint answers each read of ``_FILES`` the shared tests make."""
+
+    def __init__(self, monkeypatch, locations) -> None:
+        self.dicomweb = fake = _Dicomweb()
+        found = {sop_uid: read_header(BytesSource(data)) for sop_uid, data in _FILES.items()}
+        fake.instances = [json.loads(_on_the_pacs_host(search_entry(header))) for header in found.values()]
+        fake.answers[f"{_SERIES_URL}/metadata"] = (
+            200,
+            _DICOM_JSON,
+            _on_the_pacs_host(list(map(metadata, found.values()))),
+        )
+        fake.answers[_SERIES_URL] = _sent(
+            Answer("application/dicom", None, [instance_part(h.source) for h in found.values()])
+        )
+        for sop_uid, header in found.items():
+            url, syntax = f"{_SERIES_URL}/instances/{sop_uid}", header.transfer_syntax
+            fake.answers[f"{url}/metadata"] = (200, _DICOM_JSON, _on_the_pacs_host([metadata(header)]))
+            fake.answers[url] = _sent(Answer("application/dicom", syntax, [instance_part(header.source, syntax)]))
+            fake.answers[f"{url}/frames/1,3"] = _sent(frames(header, [1, 3]))
+            fake.answers[f"{url}/bulkdata/{_BULK}"] = _sent(bulkdata(header, _BULK))
+        monkeypatch.setattr(requests, "Session", fake.session)
+        _located(locations, store="dcm4chee", study_uid="1.2", series_uid="1.2.3")
+
+    def calls(self) -> list:
+        return self.dicomweb.requests
+
+    def reads(self) -> int:
+        """The reads of the bodies of the PACS's answers so far."""
+        return sum(body.reads for _, _, body in self.dicomweb.answers.values() if isinstance(body, _Raw))
+
+    def lengthen(self) -> None:
+        self.dicomweb.answers[_SERIES_URL] = (200, _MULTIPART, _Raw(*[b"x" * 1024] * 1000))
+
+    def released(self) -> bool:
+        """Whether the series answer was closed before it was read to its end, and every session closed."""
+        raw = self.dicomweb.answers[_SERIES_URL][2]
+        return raw.closed and bool(raw.pieces) and all(session.closed for session in self.dicomweb.sessions)
+
+
+class _S3Series:
+    """The series in a folder of the S3 store: each file of ``_FILES`` as the object ``<SOPInstanceUID>.dcm``."""
+
+    def __init__(self, s3, locations) -> None:
+        self.s3 = s3
+        s3.objects.update({f"p/e/{sop_uid}.dcm": data for sop_uid, data in _FILES.items()})
+        _located(locations)
+
+    def calls(self) -> list:
+        return self.s3.reads
+
+    def reads(self) -> int:
+        """The GETs of objects so far."""
+        return sum(read[0] == "GetObject" for read in self.s3.reads)
+
+    def lengthen(self) -> None:
+        self.s3.objects.update({f"p/e/1.2.4.{n}.dcm": b"x" * 1024 for n in range(1000)})
+
+    def released(self) -> bool:
+        """Whether fewer objects were read than the series has, and every GET closed."""
+        return self.reads() < len(self.s3.objects) and len(self.s3.closed) == self.reads()
+
+
+@pytest.fixture(params=["pacs", "s3"])
+def series(request, monkeypatch, s3, locations):
+    """The DICOM series of ``ENTITY``, the instances of ``_FILES``, in a store of the type the parameter names."""
+    return _PacsSeries(monkeypatch, locations) if request.param == "pacs" else _S3Series(s3, locations)
+
+
+def _bulk_uris(dataset: dict) -> list:
+    """Each BulkDataURI in ``dataset``, its sequence items included."""
+    found = []
+    for attribute in dataset.values():
+        found += [attribute["BulkDataURI"]] if "BulkDataURI" in attribute else []
+        for item in attribute.get("Value", []) if attribute["vr"] == "SQ" else []:
+            found += _bulk_uris(item)
+    return found
+
+
+# The contract of both store types
+
+
+def test_instances_list_each_instance_with_its_retrieve_url_relative_to_the_dicom_root(series):
+    resp = _read("instances")
+
+    assert (resp.status_code, resp.headers["content-type"]) == (200, _DICOM_JSON)
+    retrieve_urls = {entry["00080018"]["Value"][0]: entry["00081190"] for entry in resp.json()}
+    assert retrieve_urls == {sop_uid: {"vr": "UR", "Value": [f"instances/{sop_uid}"]} for sop_uid in _FILES}
+
+
+def test_metadata_gives_each_header_with_bulk_data_by_uris_the_dicom_routes_serve(series):
+    resp = _read("metadata")
+
+    assert (resp.status_code, resp.headers["content-type"]) == (200, _DICOM_JSON)
+    uris = {dataset["00080018"]["Value"][0]: sorted(_bulk_uris(dataset)) for dataset in resp.json()}
+    assert uris == {uid: [f"instances/{uid}", f"instances/{uid}/bulkdata/{_BULK}"] for uid in _FILES}
+    assert [_read(uri).status_code for uri in uris[_SOP]] == [200, 200]
+
+
+def test_instance_metadata_is_the_header_of_that_instance(series):
+    resp = _read(f"instances/{_SOP}/metadata")
+
+    assert (resp.status_code, resp.headers["content-type"]) == (200, _DICOM_JSON)
+    [dataset] = resp.json()
+    assert dataset["00080018"] == {"vr": "UI", "Value": [_SOP]}
+    assert sorted(_bulk_uris(dataset)) == [f"instances/{_SOP}", f"instances/{_SOP}/bulkdata/{_BULK}"]
+
+
+@pytest.mark.parametrize(
+    "read, media_type, parts",
+    [
+        (f"instances/{_SOP}/frames/1,3", "application/octet-stream", [_PIXELS[:16], _PIXELS[32:]]),
+        (f"instances/{_SOP}/bulkdata/{_BULK}", "application/octet-stream", [_BULK_VALUE]),
+        (f"instances/{_SOP}", "application/dicom", [_FILES[_SOP]]),
+        ("", "application/dicom", sorted(_FILES.values())),
+    ],
+    ids=["frames", "bulkdata", "instance", "series"],
+)
+def test_a_retrieve_is_a_multipart_of_what_is_stored(series, read, media_type, parts):
+    resp = _read(read)
+
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith(f'multipart/related; type="{media_type}"')
+    assert (resp.headers["content-disposition"], resp.headers["x-content-type-options"]) == ("attachment", "nosniff")
+    sent = [part.content for part in MultipartDecoder(resp.content, resp.headers["content-type"]).parts]
+    assert (sorted(sent) if read == "" else sent) == parts  # the order of a series' instances is the store's
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        "instances/1.2.3.9/metadata",
+        "instances/1.2.3.9/frames/1",
+        f"instances/1.2.3.9/bulkdata/{_BULK}",
+        "instances/1.2.3.9",
+    ],
+    ids=["metadata", "frames", "bulkdata", "instance"],
+)
+def test_a_read_of_an_instance_the_series_does_not_have_is_404(series, read):
+    resp = _read(read)
+
+    assert resp.status_code == 404
+    assert "1.2.3.9" in resp.json()["detail"]
+
+
+_ROUTES = {
+    f"instances/{_SOP}/frames/1,3": lambda stores: retrieve_dicom_frames(
+        UUID(ENTITY), _SOP, "1,3", None, admin_access(), ListSession(), stores
+    ),
+    f"instances/{_SOP}/bulkdata/{_BULK}": lambda stores: retrieve_dicom_bulkdata(
+        UUID(ENTITY), _SOP, _BULK, None, admin_access(), ListSession(), stores
+    ),
+    f"instances/{_SOP}": lambda stores: retrieve_dicom_instance(
+        UUID(ENTITY), _SOP, None, admin_access(), ListSession(), stores
+    ),
+    "": lambda stores: retrieve_dicom_series(UUID(ENTITY), None, admin_access(), ListSession(), stores),
+}
+
+
+@pytest.mark.parametrize("read", _ROUTES, ids=["frames", "bulkdata", "instance", "series"])
+def test_a_retrieve_answers_before_it_reads_what_it_sends(series, stores, read):
+    async def scenario():
+        response = await _ROUTES[read](stores)
+        answered = series.reads()
+        return answered, b"".join([chunk async for chunk in response.body_iterator])
+
+    answered, body = asyncio.run(scenario())
+
+    assert answered < series.reads() and body
+    if read == "":
+        assert answered == 0  # nothing of a series is read before the answer starts
+
+
+def test_a_retrieve_releases_the_store_when_the_client_leaves(series):
+    series.lengthen()
+    left, started = asyncio.Event(), []
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},  # what uvicorn reports
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": _DICOM,
+        "raw_path": _DICOM.encode(),
+        "query_string": b"",
+        "root_path": "",
+        "headers": [(b"authorization", admin_headers()["Authorization"].encode())],
+        "client": ("127.0.0.1", 1),
+        "server": ("s", 80),
+    }
+
+    async def receive():
+        await left.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        started.extend([message["status"]] if message["type"] == "http.response.start" else [])
+        if message["type"] == "http.response.body" and message.get("body"):
+            left.set()
+
+    asyncio.run(app(scope, receive, send))
+
+    assert started == [200] and series.released()
+
+
+# The PACS store's own
 
 
 def test_instances_are_the_qido_answer_of_every_page(dicomweb):
@@ -289,9 +563,14 @@ def test_metadata_drops_a_url_that_does_not_parse(dicomweb):
             "DICOMweb endpoint answered with invalid DICOM JSON",
         ),
         ((200, "application/dicom+json", b"[7]"), 502, "DICOMweb endpoint answered with invalid DICOM JSON"),
+        (
+            (200, "application/dicom+json", b'[{"00189087": {"vr": "FD", "Value": [NaN]}}]'),
+            502,
+            "DICOMweb endpoint answered with invalid DICOM JSON",
+        ),
         ((200, "text/plain", requests.ConnectionError("refused")), 502, "DICOMweb endpoint unreachable"),
     ],
-    ids=["404", "204", "empty", "206", "5xx", "not-json", "not-a-list", "not-datasets", "unreachable"],
+    ids=["404", "204", "empty", "206", "5xx", "not-json", "not-a-list", "not-datasets", "nan", "unreachable"],
 )
 def test_metadata_maps_the_pacs_answer(dicomweb, answer, status, detail):
     dicomweb.answers[f"{_SERIES_URL}/metadata"] = answer
@@ -404,7 +683,7 @@ def test_a_retrieve_maps_the_pacs_answer_and_closes_it(dicomweb, read, url, answ
     assert raw.closed is isinstance(answer, int)
 
 
-def test_a_retrieve_answers_before_reading_and_passes_each_chunk_on_as_read(dicomweb, stores):
+def test_a_retrieve_passes_each_chunk_of_the_pacs_answer_on_as_read(dicomweb, stores):
     raw = _Raw(b"--B\r\n", b"instance", b"\r\n--B--\r\n")
     dicomweb.answers[_SERIES_URL] = (200, _MULTIPART, raw)
 
@@ -420,38 +699,15 @@ def test_a_retrieve_answers_before_reading_and_passes_each_chunk_on_as_read(dico
     assert [session.closed for session in dicomweb.sessions] == [True]
 
 
-def test_a_retrieve_closes_the_pacs_answer_when_the_client_leaves(dicomweb):
-    raw = _Raw(*[b"x" * 1024] * 1000)
-    dicomweb.answers[_SERIES_URL] = (200, _MULTIPART, raw)
-    left = asyncio.Event()
-    scope = {
-        "type": "http",
-        "asgi": {"version": "3.0", "spec_version": "2.3"},  # what uvicorn reports
-        "http_version": "1.1",
-        "method": "GET",
-        "scheme": "http",
-        "path": _DICOM,
-        "raw_path": _DICOM.encode(),
-        "query_string": b"",
-        "root_path": "",
-        "headers": [(b"authorization", admin_headers()["Authorization"].encode())],
-        "client": ("127.0.0.1", 1),
-        "server": ("s", 80),
-    }
+def test_a_uid_of_64_characters_and_frame_numbers_of_9_digits_are_asked_of_the_pacs_as_given(dicomweb):
+    _read(f"instances/{_LONGEST_UID}/frames/999999999,1")
 
-    async def receive():
-        await left.wait()
-        return {"type": "http.disconnect"}
+    assert [request["url"] for request in dicomweb.requests] == [
+        f"{_SERIES_URL}/instances/{_LONGEST_UID}/frames/999999999,1"
+    ]
 
-    async def send(message):
-        if message["type"] == "http.response.body" and message.get("body"):
-            left.set()
 
-    asyncio.run(app(scope, receive, send))
-
-    assert raw.closed and raw.pieces
-    assert [session.closed for session in dicomweb.sessions] == [True]
-
+# Refusals before any store is asked, of both store types
 
 _INVALID = [
     "instances/1..2",
@@ -482,29 +738,27 @@ _INVALID = [
 
 
 @pytest.mark.parametrize("read", _INVALID)
-def test_an_invalid_uid_frame_list_or_bulk_data_path_is_400_before_anything_is_asked(dicomweb, data_api, read):
+def test_an_invalid_uid_frame_list_or_bulk_data_path_is_400_before_anything_is_asked(series, data_api, read):
     resp = _read(read)
 
     assert resp.status_code == 400
-    assert (data_api.requests, dicomweb.requests) == ([], [])
+    assert (data_api.requests, series.calls()) == ([], [])
 
 
-def test_a_uid_of_64_characters_and_frame_numbers_of_9_digits_are_asked_for(dicomweb):
-    _read(f"instances/{_LONGEST_UID}/frames/999999999,1")
+def test_a_uid_of_64_characters_and_frame_numbers_of_9_digits_are_asked_for(series):
+    resp = _read(f"instances/{_LONGEST_UID}/frames/999999999,1")
 
-    assert [request["url"] for request in dicomweb.requests] == [
-        f"{_SERIES_URL}/instances/{_LONGEST_UID}/frames/999999999,1"
-    ]
+    assert resp.status_code == 404 and series.calls()
 
 
 @pytest.mark.parametrize("read", _READS)
-def test_a_dicom_read_of_an_entity_data_api_does_not_return_is_404_without_a_pacs_request(dicomweb, read):
+def test_a_dicom_read_of_an_entity_data_api_does_not_return_is_404_without_a_store_request(series, read):
     entity_id = str(uuid4())
 
     resp = _client().get(_url(read, entity_id), headers=headers(token(read=[PROJECT])))
 
     assert (resp.status_code, resp.json()) == (404, {"detail": f"Entity {entity_id} not found"})
-    assert dicomweb.requests == []
+    assert series.calls() == []
 
 
 @pytest.mark.parametrize(
@@ -513,17 +767,40 @@ def test_a_dicom_read_of_an_entity_data_api_does_not_return_is_404_without_a_pac
     ids=["reader", "writer_only", "reader_elsewhere"],
 )
 @pytest.mark.parametrize("read", _READS)
-def test_a_dicom_read_needs_data_read_in_the_entity_project(dicomweb, read, rights, status):
+def test_a_dicom_read_needs_data_read_in_the_entity_project(series, read, rights, status):
     resp = _read(read, TestClient(app, headers=headers(token("caller", **rights))))
 
     assert resp.status_code == status
     if status == 403:
         assert resp.json() == {"detail": f"DATA_READ is not granted in project {PROJECT}"}
-        assert dicomweb.requests == []
+        assert series.calls() == []
+
+
+# Which location serves the DICOM reads
 
 
 @pytest.mark.parametrize("read", _READS)
-def test_a_dicom_read_of_an_entity_only_in_s3_stores_is_501(dicomweb, locations, read):
+def test_a_dicom_read_of_an_entity_whose_locations_hold_no_series_is_404(dicomweb, s3, locations, read):
+    locations.clear()
+    s3.objects = {"p/e/a.json": b"{}", "p/e/sub/1.2.3.4.dcm": _FILES[_SOP], "q/e/1.2.3.4.dcm": _FILES[_SOP]}
+    _located(locations)
+    _located(locations, key="q/e/1.2.3.4.dcm")  # one object is no series, however it is named
+
+    resp = _read(read)
+
+    assert (resp.status_code, resp.json()) == (404, {"detail": f"Entity {ENTITY} holds no DICOM series"})
+    named = [("HeadObject", "p/e/1.2.3.4.dcm")] if read.startswith(f"instances/{_SOP}") else []
+    assert s3.reads == [*named, ("ListObjectsV2", "p/e/")]
+    assert dicomweb.requests == []
+
+
+class _NoDicomReads(StorageBackend):
+    locator_model = S3Locator
+
+
+@pytest.mark.parametrize("read", _READS)
+def test_a_dicom_read_of_an_entity_only_in_stores_of_a_type_without_dicom_reads_is_501(stores, locations, read):
+    stores.backends["minio"] = _NoDicomReads(SimpleNamespace(type="nfs", download_precedence=0))
     locations.clear()
     _located(locations)
 
@@ -531,21 +808,104 @@ def test_a_dicom_read_of_an_entity_only_in_s3_stores_is_501(dicomweb, locations,
 
     assert (resp.status_code, resp.json()) == (
         501,
-        {"detail": "DICOM reads from a store of type 's3' are not supported yet"},
+        {"detail": "DICOM reads from a store of type 'nfs' are not supported yet"},
     )
-    assert dicomweb.requests == []
 
 
-def test_a_dicom_read_skips_a_location_first_in_download_order_whose_store_has_no_dicom_reads(
-    install_stores, dicomweb, locations
+def test_a_dicom_read_skips_a_location_first_in_download_order_that_holds_no_series_at_one_listing(
+    install_stores, dicomweb, s3, locations
 ):
     install_stores({"default_upload_store": "minio", "stores": [{**MINIO, "download_precedence": 10}, DCM4CHEE]})
+    s3.objects = {"p/e/report.pdf": b"%PDF", "p/e/sub/1.2.3.4.dcm": _FILES[_SOP]}
     _located(locations)
 
     resp = _read("")
 
     assert resp.status_code == 200
+    assert s3.reads == [("ListObjectsV2", "p/e/")]
     assert [request["url"] for request in dicomweb.requests] == [_SERIES_URL]
+
+
+def test_a_dicom_read_takes_an_s3_location_first_in_download_order_that_holds_a_series(
+    install_stores, dicomweb, s3, locations
+):
+    install_stores({"default_upload_store": "minio", "stores": [{**MINIO, "download_precedence": 10}, DCM4CHEE]})
+    s3.objects = {"p/e/report.pdf": b"%PDF", "p/e/1.2.3.4.dcm": _FILES[_SOP]}
+    _located(locations)
+
+    resp = _read("instances")
+
+    assert [entry["00080018"]["Value"] for entry in resp.json()] == [[_SOP]]
+    assert dicomweb.requests == []
+
+
+_RANKED = {
+    "default_upload_store": "minio",
+    "stores": [MINIO, DCM4CHEE, {**MINIO, "id": "archive", "download_precedence": 10}],
+}
+
+
+def test_a_read_of_an_instance_in_the_first_location_in_download_order_costs_its_head_alone(
+    install_stores, dicomweb, s3, locations
+):
+    install_stores(_RANKED)
+    s3.objects = {f"a/e/{_SOP}.dcm": _FILES[_SOP]}
+    _located(locations, store="archive", key="a/e/", is_prefix=True)
+
+    resp = _read(f"instances/{_SOP}/frames/1")
+
+    assert resp.status_code == 200
+    key = f"a/e/{_SOP}.dcm"
+    assert [read[:2] for read in s3.reads] == [("HeadObject", key), ("GetObject", key), ("GetObject", key)]
+    assert dicomweb.requests == []
+
+
+def test_a_read_of_an_instance_the_first_location_holding_a_series_lacks_is_404(
+    install_stores, dicomweb, s3, locations
+):
+    install_stores(_RANKED)
+    s3.objects = {f"a/e/{_SOP}.dcm": _FILES[_SOP], "p/e/1.2.3.9.dcm": _FILES["1.2.3.5"]}
+    _located(locations, key="p/e/", is_prefix=True)
+    _located(locations, store="archive", key="a/e/", is_prefix=True)
+
+    resp = _read("instances/1.2.3.9/metadata")
+
+    assert (resp.status_code, resp.json()) == (404, {"detail": "No instance 1.2.3.9 in the series"})
+    assert s3.reads == [("HeadObject", "a/e/1.2.3.9.dcm"), ("ListObjectsV2", "a/e/")]
+    assert dicomweb.requests == []
+
+
+def test_a_read_of_an_instance_skips_a_first_location_that_holds_no_series(install_stores, dicomweb, s3, locations):
+    install_stores(_RANKED)
+    s3.objects = {"a/e/report.pdf": b"%PDF", f"p/e/{_SOP}.dcm": _FILES[_SOP]}
+    locations.clear()
+    _located(locations, key="p/e/", is_prefix=True)
+    _located(locations, store="archive", key="a/e/", is_prefix=True)
+
+    resp = _read(f"instances/{_SOP}/metadata")
+
+    assert resp.status_code == 200
+    assert [read[:2] for read in s3.reads] == [
+        ("HeadObject", f"a/e/{_SOP}.dcm"),
+        ("ListObjectsV2", "a/e/"),
+        ("HeadObject", f"p/e/{_SOP}.dcm"),
+        ("GetObject", f"p/e/{_SOP}.dcm"),
+    ]
+
+
+@pytest.mark.parametrize("read", _READS)
+def test_a_dicom_read_skips_a_location_of_one_object_without_asking_its_store(
+    install_stores, dicomweb, s3, locations, read
+):
+    install_stores(_RANKED)
+    s3.objects = {f"a/e/{_SOP}.dcm": _FILES[_SOP]}
+    _located(locations, store="archive", key=f"a/e/{_SOP}.dcm")
+
+    resp = _read(read)
+
+    assert resp.status_code == 200
+    assert s3.reads == []
+    assert dicomweb.requests
 
 
 def test_a_dicom_read_takes_the_pacs_location_of_the_highest_store_precedence(install_stores, dicomweb, locations):

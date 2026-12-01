@@ -5,14 +5,20 @@ import re
 import uuid
 from contextlib import contextmanager
 from io import BytesIO
-from typing import BinaryIO, Dict, Iterable, Iterator, List, Literal, Optional, Tuple
+from typing import BinaryIO, Dict, Iterable, Iterator, List, Literal, NamedTuple, Optional, Tuple
 from urllib.parse import urlsplit
 
 from app.models import BULKDATA_PATH_PATTERN, FRAMES_PATTERN, SOP_UID_PATTERN, UID_PATTERN, PacsLocator
 
-from .base import DicomReader, StorageBackend, StorageError
+from .base import DicomReader, StorageBackend, StorageError, dicom_json
 
 logger = logging.getLogger(__name__)
+
+
+class _Instance(NamedTuple):
+    locator: PacsLocator
+    sop_uid: str
+
 
 _TIMEOUT = 300
 _QIDO_PAGE = 5000  # instances requested per QIDO page
@@ -324,13 +330,24 @@ class PacsBackend(StorageBackend, DicomReader):
             content = _retrieve_instance(session, f"{self._series_url(locator)}/instances/{sop_uid}")
         return len(content), iter([content])
 
-    def _relative_urls(self, datasets, locator: PacsLocator) -> List[dict]:
+    def _answer(self, datasets, locator: PacsLocator) -> List[bytes]:
+        """``datasets`` with their URLs relative to the series, each encoded in place, so that the parsed form of
+        each is dropped as soon as it is encoded."""
         try:
-            return _relative_urls(datasets, f"/studies/{locator.study_uid}/series/{locator.series_uid}/instances/")
-        except (AttributeError, TypeError) as exc:
+            datasets = _relative_urls(datasets, f"/studies/{locator.study_uid}/series/{locator.series_uid}/instances/")
+            for n, dataset in enumerate(datasets):
+                datasets[n] = dicom_json(dataset)
+        except (AttributeError, TypeError, ValueError) as exc:  # ValueError: a NaN, which JSON has no form for
             raise StorageError(502, "DICOMweb endpoint answered with invalid DICOM JSON") from exc
+        return datasets
 
-    def search_instances(self, locator: PacsLocator) -> List[dict]:
+    def series(self, locator: PacsLocator) -> PacsLocator:
+        return locator  # a PACS location names a series
+
+    def instance(self, locator: PacsLocator, sop_uid: str) -> _Instance:
+        return _Instance(locator, sop_uid)  # whether the series has it, the PACS answers when it is read
+
+    def search_instances(self, locator: PacsLocator) -> List[bytes]:
         """The series' instance-level QIDO-RS answer, every page of it."""
         import requests
 
@@ -338,9 +355,9 @@ class PacsBackend(StorageBackend, DicomReader):
             instances = list(_list_instances(session, self._series_url(locator)).values())
         if not instances:
             raise StorageError(404, f"No instances in series {locator.series_uid}")
-        return self._relative_urls(instances, locator)
+        return self._answer(instances, locator)
 
-    def _metadata(self, locator: PacsLocator, url: str, missing: str) -> List[dict]:
+    def _metadata(self, locator: PacsLocator, url: str, missing: str) -> List[bytes]:
         import requests
 
         with requests.Session() as session, _translate_http_errors():
@@ -353,35 +370,35 @@ class PacsBackend(StorageBackend, DicomReader):
             datasets = response.json()
         if datasets == []:
             raise StorageError(404, missing)
-        return self._relative_urls(datasets, locator)
+        return self._answer(datasets, locator)
 
-    def retrieve_metadata(self, locator: PacsLocator) -> List[dict]:
+    def retrieve_metadata(self, locator: PacsLocator) -> List[bytes]:
         url = f"{self._series_url(locator)}/metadata"
         return self._metadata(locator, url, f"No instances in series {locator.series_uid}")
 
-    def retrieve_instance_metadata(self, locator: PacsLocator, sop_uid: str) -> List[dict]:
+    def retrieve_instance_metadata(self, instance: _Instance) -> List[bytes]:
+        locator, sop_uid = instance
         url = f"{self._series_url(locator)}/instances/{sop_uid}/metadata"
         return self._metadata(locator, url, f"No instance {sop_uid} in series {locator.series_uid}")
 
     def retrieve_series(self, locator: PacsLocator, accept: Optional[str]) -> Tuple[str, Iterator[bytes]]:
         return _stream(self._series_url(locator), accept, f"No instances in series {locator.series_uid}")
 
-    def retrieve_instance(
-        self, locator: PacsLocator, sop_uid: str, accept: Optional[str]
-    ) -> Tuple[str, Iterator[bytes]]:
+    def retrieve_instance(self, instance: _Instance, accept: Optional[str]) -> Tuple[str, Iterator[bytes]]:
+        locator, sop_uid = instance
         url = f"{self._series_url(locator)}/instances/{sop_uid}"
         return _stream(url, accept, f"No instance {sop_uid} in series {locator.series_uid}")
 
     def retrieve_frames(
-        self, locator: PacsLocator, sop_uid: str, frames: List[int], accept: Optional[str]
+        self, instance: _Instance, frames: List[int], accept: Optional[str]
     ) -> Tuple[str, Iterator[bytes]]:
+        locator, sop_uid = instance
         numbers = ",".join(map(str, frames))
         url = f"{self._series_url(locator)}/instances/{sop_uid}/frames/{numbers}"
         return _stream(url, accept, f"No frames {numbers} of instance {sop_uid} in series {locator.series_uid}")
 
-    def retrieve_bulkdata(
-        self, locator: PacsLocator, sop_uid: str, path: str, accept: Optional[str]
-    ) -> Tuple[str, Iterator[bytes]]:
+    def retrieve_bulkdata(self, instance: _Instance, path: str, accept: Optional[str]) -> Tuple[str, Iterator[bytes]]:
+        locator, sop_uid = instance
         url = f"{self._series_url(locator)}/instances/{sop_uid}/bulkdata/{path}"
         return _stream(url, accept, f"No bulk data {path} of instance {sop_uid} in series {locator.series_uid}")
 

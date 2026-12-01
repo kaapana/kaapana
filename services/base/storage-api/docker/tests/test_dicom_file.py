@@ -1,10 +1,14 @@
 """The file-based DICOM reader, against Part-10 files pydicom writes in memory."""
 
+import collections
 import io
+import math
 import os
 import random
 import re
 import struct
+import threading
+import time
 
 import pytest
 from app.models import BULKDATA_PATH_PATTERN, SOP_UID_PATTERN
@@ -329,6 +333,14 @@ def test_a_truncated_file_is_refused(cut):
 def test_truncated_encapsulated_pixel_data_refuses_its_frames():
     data = _file(_image(number_of_frames=2), JPEGBaseline8Bit, encapsulate(_FRAMES[:2], has_bot=False), True)
     header = read_header(BytesSource(data[:-30]))
+
+    with pytest.raises(MalformedDicomError):
+        frames(header, [1])
+
+
+def test_truncated_pixel_data_refuses_a_frame_its_basic_offset_table_ends_past_the_file():
+    data = _file(_image(number_of_frames=2), JPEGBaseline8Bit, encapsulate(_FRAMES[:2], has_bot=True), True)
+    header = read_header(BytesSource(data[: -(8 + len(_FRAMES[1]) + 8 + 10)]))  # in the first frame's fragment
 
     with pytest.raises(MalformedDicomError):
         frames(header, [1])
@@ -865,6 +877,7 @@ def test_metadata_is_what_pydicom_gives_with_bulk_values_by_uri_relative_to_the_
     # pydicom's threshold counts base64: 1366 sends values above 1023 bytes by URI, this module those above 1024.
     expected = dcmread(io.BytesIO(data)).to_json_dict(1366, lambda element: "bulk")
     expected["7FE00010"] = {"vr": "OW", "BulkDataURI": "bulk"}
+    expected["00083002"] = {"vr": "UI", "Value": [ExplicitVRLittleEndian]}  # the transfer syntax it is stored in
     found: list = []
 
     json = _bulk_uris(metadata(read_header(BytesSource(data))), found)
@@ -912,6 +925,20 @@ def test_a_value_pydicom_cannot_convert_is_given_without_value(element, key, vr)
     assert search_entry(header)["00080018"] == {"vr": "UI", "Value": [_SOP]}
 
 
+@pytest.mark.parametrize(
+    "vr, value",
+    [
+        *(("FD", struct.pack("<2d", 1.0, number)) for number in (math.nan, math.inf, -math.inf)),
+        *(("FL", struct.pack("<f", number)) for number in (math.nan, math.inf, -math.inf)),
+        *(("DS", text) for text in (b"NaN ", b"inf ", b"-inf")),
+    ],
+)
+def test_a_number_json_cannot_hold_is_given_without_value(vr, value):
+    header = read_header(BytesSource(_crafted(_el(0x0018, 0x9087, vr, value))))  # Diffusion b-value
+
+    assert metadata(header)["00189087"] == {"vr": vr}
+
+
 def test_an_empty_sequence_has_no_value_as_the_pacs_gives_it():
     ds = _image()
     ds.ReferencedImageSequence = []
@@ -935,12 +962,160 @@ def test_a_search_entry_has_the_instance_attributes_and_its_retrieve_url():
         "00080016": {"vr": "UI", "Value": ["1.2.840.10008.5.1.4.1.1.2"]},
         "00080018": {"vr": "UI", "Value": [_SOP]},
         "00081190": {"vr": "UR", "Value": [f"instances/{_SOP}"]},
+        "00083002": {"vr": "UI", "Value": [ExplicitVRLittleEndian]},
         "00200013": {"vr": "IS", "Value": [7]},
         "00280008": {"vr": "IS", "Value": [2]},
         "00280010": {"vr": "US", "Value": [4]},
         "00280011": {"vr": "US", "Value": [4]},
         "00280100": {"vr": "US", "Value": [16]},
     }
+
+
+# Header reads for frames
+
+
+def _functional_groups(items: int, undefined: bool) -> bytes:
+    """Per-frame functional groups of ``items`` items of 25 elements each, of defined or undefined lengths."""
+    body = _el(0x0009, 0x0010, "LO", b"KAAPANA ") + b"".join(_el(0x0009, 0x1000 + n, "LO", b"x ") for n in range(24))
+    if not undefined:
+        return _el(0x5200, 0x9230, "SQ", _item(body) * items)
+    item = _item(length=_UNDEFINED) + body + struct.pack("<HHI", 0xFFFE, 0xE00D, 0)
+    return _el(0x5200, 0x9230, "SQ", item * items + _SEQUENCE_END, length=_UNDEFINED)
+
+
+def _built(monkeypatch) -> collections.Counter:
+    """The datasets and elements ``dicom_file`` builds from now on, by type."""
+    built: collections.Counter = collections.Counter()
+    for name in ("Dataset", "DataElement", "RawDataElement"):
+        make = getattr(dicom_file, name)
+        monkeypatch.setattr(
+            dicom_file, name, lambda *args, make=make, name=name, **kw: built.update([name]) or make(*args, **kw)
+        )
+    return built
+
+
+@pytest.mark.parametrize("undefined", [False, True], ids=["defined-length", "undefined-length"])
+def test_a_header_read_for_frames_builds_as_few_objects_however_long_its_sequences(monkeypatch, undefined):
+    built, counts = _built(monkeypatch), []
+    for items in (100, 4000):  # up to 100,000 elements
+        built.clear()
+        header = read_header(BytesSource(_crafted(_functional_groups(items, undefined))), sequences=False)
+        counts.append(sum(built.values()))
+        assert _frames(header, [1]) == [bytes(16)]
+
+    assert counts[0] == counts[1] < 20
+
+
+@pytest.mark.parametrize("seed", ["rich", "implicit", "icons", "extended", "one-bit"])
+def test_a_header_read_for_frames_answers_as_the_full_read_for_frames(seed):
+    data = _seeds()[seed]
+    full, for_frames = read_header(BytesSource(data)), read_header(BytesSource(data), sequences=False)
+
+    def outcome(answer, header):
+        try:
+            return answer(header)
+        except dicom_file.DicomFileError as exc:
+            return type(exc), str(exc)
+
+    for answer in (stored_media_type, lambda h: stored_media_type(h, True), lambda h: _frames(h, [1]), search_entry):
+        assert outcome(answer, for_frames) == outcome(answer, full)
+
+
+# Large headers
+
+
+class _Permit:
+    """The large-header permit, recording how often it was taken and how many held it at once."""
+
+    def __init__(self) -> None:
+        self.semaphore, self.taken, self.holding, self.most = threading.BoundedSemaphore(1), 0, 0, 0
+
+    def acquire(self, timeout=None) -> bool:
+        if not self.semaphore.acquire(timeout=timeout):
+            return False
+        self.taken, self.holding = self.taken + 1, self.holding + 1
+        self.most = max(self.most, self.holding)
+        return True
+
+    def release(self) -> None:
+        self.holding -= 1
+        self.semaphore.release()
+
+
+@pytest.fixture
+def permit(monkeypatch) -> _Permit:
+    monkeypatch.setattr(dicom_file, "_LARGE_HEADER", 100)
+    monkeypatch.setattr(dicom_file, "_LARGE_PARSES", _Permit())
+    return dicom_file._LARGE_PARSES
+
+
+def _large(items: int) -> bytes:
+    return _crafted(_el(0x0008, 0x1140, "SQ", _item() * items))
+
+
+def test_only_a_header_past_the_threshold_takes_the_permit(permit):
+    read_header(BytesSource(_large(80)))
+    assert permit.taken == 0
+
+    read_header(BytesSource(_large(200)))
+    assert (permit.taken, permit.holding) == (1, 0)
+
+
+class _GoneAfterFirstRead(BytesSource):
+    def __init__(self, data: bytes) -> None:
+        super().__init__(data)
+        self.reads = 0
+
+    def read(self, offset: int, length: int) -> bytes:
+        self.reads += 1
+        if self.reads > 1:
+            raise ConnectionError("the store went away")
+        return super().read(offset, length)
+
+
+@pytest.mark.parametrize(
+    "source, error",
+    [
+        (BytesSource(_large(200)[:-30]), MalformedDicomError),
+        (BytesSource(_large(200)), UnsupportedDicomError),  # past the element cap set below
+        (_GoneAfterFirstRead(_large(10_000)), ConnectionError),  # beyond the first read
+    ],
+    ids=["malformed", "beyond-the-bounds", "store-failure"],
+)
+def test_the_permit_is_given_back_whatever_ends_a_large_header(monkeypatch, permit, source, error):
+    monkeypatch.setattr(dicom_file, "_MAX_ELEMENTS", 150 if error is UnsupportedDicomError else 500_000)
+
+    with pytest.raises(error):
+        read_header(source)
+
+    assert (permit.taken, permit.holding) == (1, 0)
+
+
+def test_a_large_header_that_gets_no_permit_in_time_is_refused_as_busy(monkeypatch, permit):
+    monkeypatch.setattr(dicom_file, "LARGE_WAIT_SECONDS", 0.05)
+    permit.acquire()
+
+    with pytest.raises(dicom_file.ReaderBusy):
+        read_header(BytesSource(_large(200)))
+
+    permit.release()
+    assert (permit.taken, permit.holding) == (1, 0)
+    read_header(BytesSource(_large(200)))
+
+
+def test_two_large_headers_are_never_read_at_once(permit):
+    class _Slow(BytesSource):
+        def read(self, offset: int, length: int) -> bytes:
+            time.sleep(0.05)
+            return super().read(offset, length)
+
+    readers = [threading.Thread(target=read_header, args=(_Slow(_large(10_000)),)) for _ in range(3)]
+    for reader in readers:
+        reader.start()
+    for reader in readers:
+        reader.join()
+
+    assert (permit.taken, permit.most, permit.holding) == (3, 1, 0)
 
 
 # Hostile files
@@ -1076,6 +1251,11 @@ def _seeds() -> dict:
 
 def _every_read(data: bytes) -> None:
     """Each read a route makes of ``data``, as far as it gets; only the module's errors may stop one."""
+    try:
+        for_frames = read_header(_Counting(data, max_reads=200, max_bytes=8 * len(data)), sequences=False)
+        b"".join(multipart(frames(for_frames, [1, 2]))[1])
+    except dicom_file.DicomFileError:
+        pass
     source = _Counting(data, max_reads=200, max_bytes=8 * len(data))
     try:
         header = read_header(source)

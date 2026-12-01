@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from typing import BinaryIO, Iterable, Iterator, List, Optional, Tuple, Type
+import json
+from typing import BinaryIO, Dict, Iterable, Iterator, List, Optional, Protocol, Tuple, Type
 
 from pydantic import BaseModel
 
@@ -10,13 +11,15 @@ class StorageError(Exception):
 
     Backends raise this for every expected store failure: a 4xx the caller can
     act on, or 502 when the store itself failed. ``status_code`` is the HTTP
-    status to surface; ``detail`` is the client-facing message.
+    status to surface; ``detail`` is the client-facing message; ``headers`` go
+    with the answer, such as a 503's ``Retry-After``.
     """
 
-    def __init__(self, status_code: int, detail: str) -> None:
+    def __init__(self, status_code: int, detail: str, headers: Optional[Dict[str, str]] = None) -> None:
         super().__init__(detail)
         self.status_code = status_code
         self.detail = detail
+        self.headers = headers
 
 
 class StorageBackend:
@@ -69,39 +72,86 @@ class StorageBackend:
         raise NotImplementedError
 
 
+class FileChanged(StorageError):
+    """A file was removed or replaced after it was found: a ``RangedFile`` reads only the version it was found as."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(409, f"File {name} changed while it was read")
+
+
+class RangedFile(Protocol):
+    """One file of a folder: its ``name`` in the folder, its ``size``, and ``length`` bytes at ``offset`` of the
+    version it was found as, ``FileChanged`` once that version is gone."""
+
+    name: str
+    size: int
+
+    def read(self, offset: int, length: int) -> bytes: ...
+
+
+class RangedFiles:
+    """A store whose folder locations offer their files for reads of byte ranges; a reader of the files needs
+    nothing else of the store. ``parallel_reads`` is how many reads one request may make at once."""
+
+    parallel_reads: int
+
+    def folder_files(self, locator) -> Optional[Iterator[RangedFile]]:
+        """The files directly in the folder ``locator`` in the store's order, each listed as it is reached; None for
+        a location that is no folder."""
+        raise NotImplementedError
+
+    def folder_file(self, locator, name: str) -> Optional[RangedFile]:
+        """The file ``name`` directly in the folder ``locator``; None if it has none or the location is no folder."""
+        raise NotImplementedError
+
+
+def dicom_json(dataset: dict) -> bytes:
+    """``dataset`` encoded as a JSON answer encodes it, so that an answer of many need not hold them all as dicts."""
+    return json.dumps(dataset, ensure_ascii=False, allow_nan=False, indent=None, separators=(",", ":")).encode()
+
+
 class DicomReader:
     """Read below the series level of a location that holds one DICOM series, as DICOMweb (PS3.18) answers.
 
-    Callers check ``sop_uid``, ``frames`` and ``path`` against the patterns in ``app.models`` first. Each URL in the
-    DICOM JSON (BulkDataURI, RetrieveURL) is relative to the entity's DICOM root ``/v1/entities/{id}/dicom/``, trailing
-    slash included, not to the request URL: ``instances/<sop_uid>``, optionally followed by ``/metadata``,
+    ``series`` and ``instance`` find what a location holds, each with one store call as a rule; the reads take what
+    they return. Callers check ``sop_uid``, ``frames`` and ``path`` against the patterns in ``app.models`` first.
+    A JSON read gives one DICOM JSON dataset per instance, each encoded by ``dicom_json``. Each URL in them
+    (BulkDataURI, RetrieveURL) is relative to the entity's DICOM root ``/v1/entities/{id}/dicom/``, trailing slash
+    included, not to the request URL: ``instances/<sop_uid>``, optionally followed by ``/metadata``,
     ``/frames/<frames>`` or ``/bulkdata/<path>``. A retrieve of bytes gives ``(content_type, chunks)``:
     the media type, multipart boundary included, and the body read lazily; closing ``chunks`` releases the store
     connection. ``accept`` is the caller's Accept header, None if it sent none.
     """
 
-    def search_instances(self, locator) -> List[dict]:
-        """One DICOM JSON object per instance, with at least the attributes of a QIDO-RS instance search."""
+    def series(self, locator) -> Optional[object]:
+        """The series ``locator`` holds, for the series reads; None if it holds none."""
         raise NotImplementedError
 
-    def retrieve_metadata(self, locator) -> List[dict]:
+    def instance(self, locator, sop_uid: str) -> Optional[object]:
+        """The instance ``sop_uid`` of ``locator``, for the instance reads; None if ``locator`` holds no series, and
+        a 404 ``StorageError`` if it holds one without that instance."""
+        raise NotImplementedError
+
+    def search_instances(self, series) -> List[bytes]:
+        """One DICOM JSON dataset per instance, with at least the attributes of a QIDO-RS instance search."""
+        raise NotImplementedError
+
+    def retrieve_metadata(self, series) -> List[bytes]:
         """The header of each instance as DICOM JSON (WADO-RS metadata), bulk data by BulkDataURI."""
         raise NotImplementedError
 
-    def retrieve_instance_metadata(self, locator, sop_uid: str) -> List[dict]:
-        """As ``retrieve_metadata`` for the one instance ``sop_uid``."""
+    def retrieve_instance_metadata(self, instance) -> List[bytes]:
+        """As ``retrieve_metadata`` for the one instance."""
         raise NotImplementedError
 
-    def retrieve_series(self, locator, accept: Optional[str]) -> Tuple[str, Iterator[bytes]]:
+    def retrieve_series(self, series, accept: Optional[str]) -> Tuple[str, Iterator[bytes]]:
         raise NotImplementedError
 
-    def retrieve_instance(self, locator, sop_uid: str, accept: Optional[str]) -> Tuple[str, Iterator[bytes]]:
+    def retrieve_instance(self, instance, accept: Optional[str]) -> Tuple[str, Iterator[bytes]]:
         raise NotImplementedError
 
-    def retrieve_frames(
-        self, locator, sop_uid: str, frames: List[int], accept: Optional[str]
-    ) -> Tuple[str, Iterator[bytes]]:
+    def retrieve_frames(self, instance, frames: List[int], accept: Optional[str]) -> Tuple[str, Iterator[bytes]]:
         raise NotImplementedError
 
-    def retrieve_bulkdata(self, locator, sop_uid: str, path: str, accept: Optional[str]) -> Tuple[str, Iterator[bytes]]:
+    def retrieve_bulkdata(self, instance, path: str, accept: Optional[str]) -> Tuple[str, Iterator[bytes]]:
         raise NotImplementedError

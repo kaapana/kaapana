@@ -11,7 +11,7 @@ from app.config import get_settings
 from app.models import S3Locator
 from app.registry import S3Store
 
-from .base import StorageBackend, StorageError
+from .base import FileChanged, RangedFiles, StorageBackend, StorageError
 
 logger = logging.getLogger(__name__)
 # botocore logs each signed request at DEBUG on these loggers, and the store's answers, which can echo the
@@ -24,6 +24,9 @@ _CHUNK_SIZE = 1 << 20  # 1 MiB — bound the bytes resident while streaming a me
 _MIN_PART_SIZE = 8 << 20
 _PARALLEL_PARTS = 4  # memory per upload is about (_PARALLEL_PARTS + 1) parts
 _IMMUTABLE = "kaapana-immutable"  # object metadata (x-amz-meta-*) marking an object that is never overwritten
+# Ranged reads one request makes at a time. The client's pool of 10 connections serves every request of the process:
+# more at once do not wait for it, but open connections it then drops.
+_PARALLEL_READS = 8
 
 
 @contextmanager
@@ -252,8 +255,45 @@ class _ObjectChunks:
         self._body.close()
 
 
-class S3Backend(StorageBackend):
+@contextmanager
+def _pinned(name: str) -> Iterator[None]:
+    """As ``_translate_s3_errors``, and ``FileChanged`` once the object is no longer the version first seen: no read
+    goes past the size seen with it, so a 404, 412 or 416 means it was removed or replaced."""
+    try:
+        with _translate_s3_errors():
+            yield
+    except StorageError as exc:
+        if exc.status_code in (404, 412, 416):
+            raise FileChanged(name) from exc
+        raise
+
+
+class _ObjectSource:
+    """An object of a folder read in ranges (``RangedFile``): ranged GETs, each on condition that the object is still
+    the version listed or found first, so that no answer mixes bytes of two versions."""
+
+    def __init__(self, client, bucket: str, key: str, size: int, etag: str, name: str) -> None:
+        self._client, self._bucket, self._key, self._etag = client, bucket, key, etag
+        self.size, self.name = size, name
+
+    def read(self, offset: int, length: int) -> bytes:
+        if not length:  # no Range names zero bytes
+            return b""
+        with _pinned(self.name):
+            body = self._client.get_object(
+                Bucket=self._bucket, Key=self._key, Range=f"bytes={offset}-{offset + length - 1}", IfMatch=self._etag
+            )["Body"]
+            try:
+                return body.read()
+            finally:
+                body.close()
+
+
+class S3Backend(StorageBackend, RangedFiles):
+    """An S3 store's objects; those directly in a folder are offered for ranged reads, each pinned to its ETag."""
+
     locator_model = S3Locator
+    parallel_reads = _PARALLEL_READS
 
     def __init__(self, config: S3Store) -> None:
         super().__init__(config)
@@ -328,6 +368,37 @@ class S3Backend(StorageBackend):
         if relpath != self._member_name(locator.key):
             raise StorageError(404, f"No file {relpath!r} in this location")
         return self._open_object(locator.key)
+
+    def folder_files(self, locator: S3Locator) -> Optional[Iterator[_ObjectSource]]:
+        """The objects directly in the folder ``locator`` in listing order, each pinned to the version listed; each
+        page of the listing is fetched as it is reached. None for a location of one object."""
+        return self._folder_files(locator) if locator.is_prefix else None
+
+    def _folder_files(self, locator: S3Locator) -> Iterator[_ObjectSource]:
+        with _translate_s3_errors():
+            pages = self._client.get_paginator("list_objects_v2").paginate(
+                Bucket=self.config.bucket, Prefix=locator.key, Delimiter="/"
+            )
+            for page in pages:
+                for listed in page.get("Contents", []):
+                    yield _ObjectSource(
+                        self._client,
+                        self.config.bucket,
+                        listed["Key"],
+                        listed["Size"],
+                        listed["ETag"],
+                        listed["Key"][len(locator.key) :],
+                    )
+
+    def folder_file(self, locator: S3Locator, name: str) -> Optional[_ObjectSource]:
+        """The object ``name`` of the folder, pinned to the version HEAD finds."""
+        if not locator.is_prefix:
+            return None
+        key = f"{locator.key}{name}"
+        head = _existing(self._client, self.config.bucket, key)
+        if head is None:
+            return None
+        return _ObjectSource(self._client, self.config.bucket, key, head["ContentLength"], head["ETag"], name)
 
     def store(
         self,

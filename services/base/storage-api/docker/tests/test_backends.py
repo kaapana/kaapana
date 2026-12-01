@@ -678,7 +678,8 @@ def _checked(operation: str, **params) -> None:
 
 class _FakeS3:
     """Minimal in-memory stand-in for a botocore S3 client: put/list/get of objects by key, with user metadata,
-    S3's ETags and its conditional writes."""
+    S3's ETags, its conditional writes and its ranged, conditional reads. ``calls`` records the writes, ``reads``
+    each HEAD, listing and GET (with its byte range, None for the whole object)."""
 
     def __init__(self):
         self.objects: dict = {}
@@ -687,6 +688,7 @@ class _FakeS3:
         self.closed: list = []
         self.uploads: dict = {}
         self.calls: list = []
+        self.reads: list = []
         self.buckets: set = set()
 
     def _etag(self, key):
@@ -752,6 +754,7 @@ class _FakeS3:
 
     def head_object(self, **params):
         _checked("HeadObject", **params)
+        self.reads.append(("HeadObject", params["Key"]))
         if params["Key"] not in self.objects:
             raise _s3_error(404, "404")
         return {
@@ -766,19 +769,48 @@ class _FakeS3:
         self.objects.pop(params["Key"], None)
 
     def get_paginator(self, operation):
-        objects = self.objects
+        fake = self
 
         class _Paginator:
-            def paginate(self_inner, Bucket, Prefix=""):
-                keys = [k for k in sorted(objects) if k.startswith(Prefix)]
-                yield {"Contents": [{"Key": k, "Size": len(objects[k])} for k in keys]}
+            def paginate(self_inner, Bucket, Prefix="", Delimiter=None):
+                # As S3 answers: up to 1000 keys and folders a page, in key order, each page asked for when reached.
+                entries: list = []
+                for key in sorted(k for k in fake.objects if k.startswith(Prefix)):
+                    rest = key[len(Prefix) :]
+                    if Delimiter and Delimiter in rest:
+                        folder = Prefix + rest.split(Delimiter)[0] + Delimiter
+                        entries += [] if ("folder", folder) in entries else [("folder", folder)]
+                    else:
+                        entries.append(("key", key))
+                for start in range(0, max(len(entries), 1), 1000):
+                    fake.reads.append(("ListObjectsV2", Prefix))
+                    page = entries[start : start + 1000]
+                    folders = [{"Prefix": name} for kind, name in page if kind == "folder"]
+                    yield {
+                        "Contents": [
+                            {"Key": key, "Size": len(fake.objects[key]), "ETag": fake._etag(key)}
+                            for kind, key in page
+                            if kind == "key"
+                        ],
+                        **({"CommonPrefixes": folders} if folders else {}),
+                    }
 
         return _Paginator()
 
-    def get_object(self, Bucket, Key):
-        if Key not in self.objects:
+    def get_object(self, **params):
+        _checked("GetObject", **params)
+        key, ranged = params["Key"], "Range" in params
+        first, last = map(int, params["Range"].removeprefix("bytes=").split("-")) if ranged else (0, None)
+        self.reads.append(("GetObject", key, (first, last - first + 1) if ranged else None))
+        if key not in self.objects:
             raise _s3_error(404, "NoSuchKey")
-        payload = self.objects[Key]
+        if "IfMatch" in params and params["IfMatch"] != self._etag(key):
+            raise _s3_error(412, "PreconditionFailed")
+        payload = self.objects[key]
+        if ranged:
+            if first >= len(payload):
+                raise _s3_error(416, "InvalidRange")
+            payload = payload[first : last + 1]
         closed = self.closed
 
         class _Body:
@@ -791,8 +823,11 @@ class _FakeS3:
                 if payload[mid:]:
                     yield payload[mid:]
 
+            def read(self_inner):
+                return payload
+
             def close(self_inner):
-                closed.append(Key)
+                closed.append(key)
 
         return {"ContentLength": len(payload), "Body": _Body()}
 

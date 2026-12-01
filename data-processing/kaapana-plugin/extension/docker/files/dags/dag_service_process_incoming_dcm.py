@@ -23,6 +23,7 @@ from kaapana.operators.LocalAssignDataToProjectOperator import (
     LocalAssignDataToProjectOperator,
 )
 from kaapana.operators.LocalAutoTriggerOperator import LocalAutoTriggerOperator
+from kaapana.operators.LocalDataApiDicomwebEntryOperator import LocalDataApiDicomwebEntryOperator
 from kaapana.operators.LocalDataApiUploadOperator import LocalDataApiUploadOperator
 from kaapana.operators.LocalDcm2JsonOperator import LocalDcm2JsonOperator
 from kaapana.operators.LocalDcmBranchingOperator import LocalDcmBranchingOperator
@@ -249,6 +250,15 @@ upload_to_data_api = LocalDataApiUploadOperator(
     validation_dir=validate.operator_out_dir,
 )
 
+# Also after a failed upload: it fails the run when one series fails, but has listed the entities of every series it
+# finished, and those get their entry; check-success still fails the run.
+add_dicomweb_entry = LocalDataApiDicomwebEntryOperator(
+    dag=dag,
+    input_operator=upload_to_data_api,
+    dicom_dir=get_input.operator_out_dir,
+    trigger_rule=TriggerRule.ALL_DONE,
+)
+
 # Succeeds once the thumbnail task has finished either way: a series without a
 # thumbnail is still registered, a series that never reached the PACS is not.
 thumbnail_done = EmptyOperator(task_id="thumbnail-done", dag=dag, trigger_rule=TriggerRule.ALL_DONE)
@@ -278,7 +288,7 @@ skip_no_thumbnail >> branch_by_has_ref_series >> (get_ref_ct_series, generate_th
 (get_ref_ct_series >> generate_thumbnail >> put_thumbnail_to_project_bucket)
 
 generate_thumbnail >> thumbnail_done
-[thumbnail_done, dcm_send] >> upload_to_data_api
+[thumbnail_done, dcm_send] >> upload_to_data_api >> add_dicomweb_entry
 
 [
     add_to_dataset,
@@ -287,6 +297,7 @@ generate_thumbnail >> thumbnail_done
     put_results_html_to_minio_admin_bucket,
     put_thumbnail_to_project_bucket,
     upload_to_data_api,
+    add_dicomweb_entry,
 ] >> clean
 
 [
@@ -296,4 +307,5 @@ generate_thumbnail >> thumbnail_done
     put_results_html_to_minio_admin_bucket,
     put_thumbnail_to_project_bucket,
     upload_to_data_api,
+    add_dicomweb_entry,
 ] >> check_success

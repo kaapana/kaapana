@@ -10,6 +10,7 @@ import pytest
 from app import examples
 from app.models import ApplicationVersion
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from tests.helpers import CHART, archive, put, register, registration
 
@@ -408,6 +409,24 @@ async def test_deregistering_the_last_version_removes_the_application(client):
 
     assert await _json(client, "/v1/applications") == []
     assert (await client.get("/v1/applications/jupyterlab")).status_code == 404
+
+
+async def test_a_version_deregistered_while_it_is_registered_answers_409(client, monkeypatch):
+    await register(client)
+    original_get = AsyncSession.get
+
+    # After its insert fails, the registration reads the stored version with `get`.
+    async def _get_after_a_deregistration(db, *args, **kwargs):
+        monkeypatch.setattr(AsyncSession, "get", original_get)
+        assert (await client.delete("/v1/applications/jupyterlab/versions/4.3.0")).status_code == 204
+        return await original_get(db, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncSession, "get", _get_after_a_deregistration)
+
+    response = await register(client)
+
+    assert response.status_code == 409
+    assert "was deregistered while it was registered" in response.json()["detail"]
 
 
 async def test_deregistering_can_be_repeated(client):

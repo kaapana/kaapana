@@ -65,39 +65,38 @@ async def register_version(db: AsyncSession, application_id: str, version: str, 
         digest=digest,
         registered_at=datetime.now(UTC),
     )
-    while True:
-        db.add(new)
-        try:
-            await db.flush()
-        except IntegrityError:
-            # The primary key refused the insert, so this version is already registered. There is no
-            # lookup before the insert, because a second request could arrive between the two.
-            await db.rollback()
-            stored = await db.get(ApplicationVersion, (application_id, version))
-            if stored is None:
-                # The version was deregistered in the meantime, so the insert is tried again.
-                continue
-            if stored.digest != digest:
-                raise ConflictError(
-                    f"Another content or chart is already registered as version '{version}' of '{application_id}'. "
-                    "A changed content or chart needs a new version."
-                ) from None
-            return Registered(stored, created=False)
+    db.add(new)
+    try:
+        await db.flush()
+    except IntegrityError:
+        # The primary key refused the insert, so this version is already registered. There is no
+        # lookup before the insert, because a second request could arrive between the two.
+        await db.rollback()
+        stored = await db.get(ApplicationVersion, (application_id, version))
+        if stored is None:
+            raise ConflictError(
+                f"Version '{version}' of '{application_id}' was deregistered while it was registered. "
+                "Repeat the request."
+            ) from None
+        if stored.digest != digest:
+            raise ConflictError(
+                f"Another content or chart is already registered as version '{version}' of '{application_id}'. "
+                "A changed content or chart needs a new version."
+            ) from None
+        return Registered(stored, created=False)
 
-        # The version of this request is inserted already, so the query looks for any other version.
-        is_new_application = not await db.scalar(
-            select(
-                exists().where(
-                    ApplicationVersion.application_id == application_id, ApplicationVersion.version != version
-                )
-            )
+    # The version of this request is inserted already, so the query looks for any other version.
+    is_new_application = not await db.scalar(
+        select(
+            exists().where(ApplicationVersion.application_id == application_id, ApplicationVersion.version != version)
         )
-        if is_new_application:
-            # TODO: Is this the wanted behavior ?
-            # Removes enablements left over from a deregistered application with the same id.
-            await db.execute(delete(EnabledApplication).where(EnabledApplication.application_id == application_id))
-        await db.commit()
-        return Registered(new, created=True)
+    )
+    if is_new_application:
+        # TODO: Is this the wanted behavior ?
+        # Removes enablements left over from a deregistered application with the same id.
+        await db.execute(delete(EnabledApplication).where(EnabledApplication.application_id == application_id))
+    await db.commit()
+    return Registered(new, created=True)
 
 
 async def deregister_version(db: AsyncSession, application_id: str, version: str) -> None:

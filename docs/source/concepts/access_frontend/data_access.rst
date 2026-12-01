@@ -5,11 +5,13 @@ Data Access Model
 
 .. warning::
 
-   The :ref:`Data API<experimental_data_api>` and the Storage API are experimental and not yet the default.
+   The :ref:`Data API<experimental_data_api>` and the Storage API are experimental.
+   OHIF and SLIM already read DICOM through them, by way of the DICOMweb API; the Datasets view and workflows still use OpenSearch and dicom-web-filter.
 
 The :term:`Data API<data-api>` stores *what* data exists and how it is described: entities, their metadata, the links between them and attached artifacts.
 The :term:`Storage API<storage-api>` keeps where an entity's files lie and moves the bytes.
 Both are reached through the gateway (browser, scripts) and directly inside the cluster (processing-containers, ingest), so neither relies on gateway policies alone: each service checks the caller's access token and project rights itself.
+The :term:`DICOMweb API<dicomweb-api>` answers the viewers' DICOMweb requests from these two services; it passes the token on to them unread and decides no right itself (see :ref:`concepts_data_access_dicomweb`).
 
 Who is calling
 ================
@@ -34,13 +36,13 @@ Keycloak writes them into the token as claims, one list per claim key, e.g. ``"k
      - Allows, in that project
    * - ``metadata_read``
      - ``kaapana.ai/metadata``: ``read``
-     - listing, querying, grouping and reading entities, their metadata, links and artifacts
+     - listing, querying, grouping and reading entities, their metadata, links and artifacts; finding DICOM studies and series in the viewers
    * - ``metadata_write``
      - ``kaapana.ai/metadata``: ``write``
      - creating, changing, moving and deleting them
    * - ``data_read``
      - ``kaapana.ai/data``: ``read``
-     - listing an entity's stored locations and files, and downloading them
+     - listing an entity's stored locations and files, and downloading them; reading a stored DICOM series: its instances, headers, frames, bulk data and rendered images
    * - ``data_write``
      - ``kaapana.ai/data``: ``write``
      - uploading files to an entity
@@ -78,11 +80,11 @@ Every request covers a set of projects, decided by the token and the ``Project``
 
 The header only narrows the scope; it never grants anything the token does not.
 
-Requests to ``/project/<id>/data-api/…`` and ``/project/<id>/storage-api/…`` get the header from the gateway (see :ref:`project_scoping`).
+Requests to ``/project/<id>/data-api/…``, ``/project/<id>/storage-api/…`` and ``/project/<id>/dicomweb-api/…`` get the header from the gateway (see :ref:`project_scoping`).
 The gateway answers **403** if the id does not resolve to a project, or if a non-admin is not a member of it.
 Clients inside the cluster set the header themselves, as JSON: ``{"id": "<project-uuid>"}``.
-Unlike most project-scoped services, both APIs also answer requests without the header, across every project the caller holds the right in.
-``KaapanaApiService`` sends ``data-api`` and ``storage-api`` endpoints without the prefix; write ``project/<id>/`` in front of the endpoint to narrow a call (see :ref:`concepts_programmatic_access`).
+Unlike most project-scoped services, all three also answer requests without the header, across every project the caller holds the right in.
+``KaapanaApiService`` sends ``data-api``, ``storage-api`` and ``dicomweb-api`` endpoints without the prefix; write ``project/<id>/`` in front of the endpoint to narrow a call (see :ref:`concepts_programmatic_access`).
 
 The home project of an entity
 ===============================
@@ -168,6 +170,8 @@ The Data API keeps no locations of an entity's files; only artifacts (thumbnails
      - Needs
    * - listing an entity's locations and their files; downloading one file, one location or several entities at once
      - ``data_read`` in the entity's home project
+   * - reading the DICOM series an entity holds: its instance list, headers, frames, bulk data, whole instances and rendered images
+     - ``data_read`` in the entity's home project
    * - uploading files to an entity
      - ``data_write`` in the entity's home project
    * - registering a location for bytes already in a store
@@ -180,6 +184,10 @@ For every entity a request names, the Storage API:
 #. reads or writes the store with the Storage API's own credentials; the caller's token never reaches a store.
 
 A download of several entities fails as a whole if one of them is refused.
+
+The DICOM reads use the entity's first location, in download order, whose store holds a DICOM series.
+A PACS store answers them itself.
+An S3 store holds a series as one object per instance, named ``<SOPInstanceUID>.dcm`` directly under the location's prefix; the Storage API reads these files in place and serves them as stored, without rendering them.
 
 Stores
 ******
@@ -204,6 +212,38 @@ The Storage API renders the object key from the store's layout and records the l
 **Registering existing data** -- for example DICOM arriving through ingest, or an institution's storage with its own folder layout -- records locations without moving any bytes.
 It is restricted to admins.
 
+.. _concepts_data_access_dicomweb:
+
+Viewers and the DICOMweb API
+==============================
+
+OHIF and SLIM read DICOM through the DICOMweb API (``/dicomweb-api``, see :ref:`concepts_architecture_dicomweb_api`).
+It calls the Data API and the Storage API with the caller's token and ``Project`` header, so the rights and the project scope above apply to the viewers unchanged.
+It holds no data and no rights of its own.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 55 45
+
+   * - Request
+     - Needs, in the series' home project
+   * - searching studies and series (the viewers' study and series lists)
+     - ``metadata_read``
+   * - a series' instance list, headers, frames, bulk data, whole instances and rendered instances; a study's instance list
+     - ``metadata_read`` and ``data_read``
+
+* A series is found only once its entity carries a **search record**, the metadata entry ``dicomweb``.
+  Ingest writes it for each series from the files it received.
+  Series that were in the PACS before the upgrade have none and need a migration, which is not part of this change.
+  An upload through the Storage API alone writes none, so such a series does not appear in the viewers.
+* A caller with ``metadata_read`` but without ``data_read`` still finds the studies and series, but reading their instances, headers or frames is answered with **403**, and a study's instance list leaves those series out.
+  The shipped project roles hold either both read rights or neither, so this concerns custom roles only.
+* An unknown series and one the caller cannot read are both answered with **404**.
+  A request for a project in which the caller lacks the right is refused with **403** as a whole, as described above.
+* A series held in several projects is one entity per project. A search lists it once; a read uses the oldest of its entities the caller may read.
+* The URLs in an answer (``RetrieveURL``, ``BulkDataURI``) lead back to the DICOMweb API, under ``/project/<id>`` for a project-scoped request; they never name the PACS or the Storage API.
+* **Saves** from a viewer (STOW-RS) are not served yet: the DICOMweb API only reads and no route takes them, so a save from OHIF or SLIM is refused (see :ref:`concepts_connect_apps_and_data`).
+
 Web interfaces
 ================
 
@@ -222,20 +262,28 @@ Workflows and ingest
 * Ingest runs inside Airflow as ``system`` and checks no Data API right of the sender.
   The project is the one the series names: the called AE title of a DICOM send, or the project of a DICOMweb upload through dicom-web-filter, which any project member may make, a viewer included.
   Ingest sets each new entity's home project to it, from the project short id the series carries in ``ClinicalTrialProtocolID`` (the ``admin`` project if that id is unknown), and registers the series' PACS location with the Storage API.
+  Then it writes the series' search record (see :ref:`concepts_data_access_dicomweb`) to the series' entity in that project, from the files it received, which it takes for the whole series; if that fails, the task fails and Airflow retries it.
 
 Not yet covered
 =================
 
-* **Viewers** (OHIF, SLIM) still read DICOM through dicom-web-filter, which keeps its own series-to-project assignment and checks project membership only.
-  Moving an entity in the Data API does not change what the viewers show.
-  A series uploaded to the PACS through the Storage API has no project assignment in dicom-web-filter, so it appears in the viewers only for an admin opening a viewer without a project prefix.
-  A DICOMweb service on top of the Data API and the Storage API is planned.
+* **DICOM paths outside this model.** Only the viewers' reads go through the DICOMweb API.
+  The following still go through dicom-web-filter, which keeps its own series-to-project assignment and checks project membership only, so moving an entity in the Data API does not change them:
+
+  * the reads of the workflow helper (``HelperDcmWeb``): processing-containers fetching their DICOM input, the Datasets view's download, and dicom-init's check at startup;
+  * ingest's upload of each series, and deletes of studies and series.
+
+  Two more components reach the PACS directly: the Airflow scheduler mounts the PACS's storage volume for the re-index workflow (``service-re-index-dicom-data``), and admins can open the PACS's own interface and DICOMweb API under ``/dcm4chee-arc``.
 * **Sharing** an entity with other projects for reading. Until then, a series sent to several projects becomes one entity per project.
 * **Acting as the launching user** inside workflows (Keycloak token exchange).
 * **Schema lifecycle**: reserved keys, versions, migrations and retirement of schemas are still open; until then any project writer can register a key that is still free.
+  This includes ``dicomweb``, the DICOMweb API's search record, until ingest has registered it, and the schema registered there decides which attributes every search matches; ingest registers it only while there is none and keeps one registered otherwise, so another schema stays until an admin replaces it.
+  A project writer can also overwrite the search record of an entity in their project, which changes how that series is found; ingest rewrites the record of each series it receives.
+  In a search without a project (admins, members of several projects), the records of the same study or series UID in different projects are merged, so a writer in one project can change what such a search shows for that UID, or make the search fail with more than 1,000 distinct values in one group, the Data API's limit.
 * **Deleting stored files**: deleting an entity leaves its files and their locations in the Storage API.
   Locations are kept by entity id, so an entity created later with the id of a deleted one gets the deleted entity's locations.
   Whether one stored object may belong to several entities is open as well; ingest already registers one PACS series for each project's entity.
 * **PACS uploads trust the UIDs in the files**: the Storage API does not check that the series named in uploaded DICOM files is new or already the entity's own.
   As the location of a PACS upload covers the whole series, an upload naming the study and series of another project's series makes that series readable through the uploader's entity and adds the uploaded instance to it; DICOMweb uploads through dicom-web-filter trust the UIDs in the same way.
+  The PACS files every instance under the UIDs it carries, so such an instance joins the other project's series there: the viewers show it to everyone who reads that series.
   Until this is decided, an operator can switch uploads off for a PACS store with ``uploads: false`` in the store registry; the shipped ``dcm4chee`` store has ``uploads: true``, though no shipped workflow uploads to it.

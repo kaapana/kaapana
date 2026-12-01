@@ -101,7 +101,7 @@ Authentication headers are injected automatically, and so is the project scope.
 **Project scope**
 
 Kaapana carries the project in the URL -- see :ref:`project_scoping` for the mechanism -- and the client applies that convention for you.
-A call to one of the project-scoped services (``kaapana-backend``, ``kube-helm-api``, ``workflow-api``, ``dicom-web-filter``) is sent to ``/project/<project_id>/<endpoint>``; every other endpoint is sent unprefixed, because no project-scoped route exists for it -- except ``data-api`` and ``storage-api``, whose project-scoped routes serve the UIs; an unprefixed call to them covers every project you hold the right in (see :ref:`concepts_data_access_model`).
+A call to one of the project-scoped services (``kaapana-backend``, ``kube-helm-api``, ``workflow-api``, ``dicom-web-filter``) is sent to ``/project/<project_id>/<endpoint>``; every other endpoint is sent unprefixed, because no project-scoped route exists for it -- except ``data-api``, ``storage-api`` and ``dicomweb-api``, whose project-scoped routes serve the UIs and viewers; an unprefixed call to them covers every project you hold the right in (see :ref:`concepts_data_access_model`).
 
 .. code-block:: python
 

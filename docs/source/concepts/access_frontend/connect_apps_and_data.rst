@@ -3,16 +3,17 @@
 Connecting Viewers and Applications to Data
 ###############################################
 
-Connecting a viewer or application to Kaapana's data is mostly a matter of configuration, not code -- the viewer or app is currently wired to specific storage endpoints (Minio, dicom-web-filter).
+Connecting a viewer or application to Kaapana's data is mostly a matter of configuration, not code -- the viewer or app is currently wired to specific storage endpoints (Minio, dicomweb-api).
 
 Connecting to DICOM Data
 ============================
 
-**OHIF** (``ohif-viewer``, under the Store) and the **Slim Viewer** (``slim-viewer``, an application) both resolve their DICOMweb endpoint at runtime from the page's own hostname: ``https://<hostname>/dicom-web-filter``.
-Neither viewer has a PACS address baked in -- they speak DICOMweb against whatever ``/dicom-web-filter`` resolves to on the platform that served them.
-Because of this, if the platform's :ref:`DICOM Web Filter<concepts_external_pacs>` is pointed at an external DICOMweb store instead of the internal PACS, both viewers follow transparently; there is nothing viewer-specific to reconfigure.
+**OHIF** (``ohif-viewer``, under the Store) and the **Slim Viewer** (``slim-viewer``, an application) both read DICOM from the :term:`DICOMweb API<dicomweb-api>`, at an address they derive at runtime from the page's own URL.
+Opened under ``/project/<id>/``, as the portal links them, they use ``https://<hostname>/project/<id>/dicomweb-api`` and show that project's studies only; opened without the prefix, they use ``https://<hostname>/dicomweb-api`` and show every study the user may read in any project (see :ref:`concepts_data_access_dicomweb`).
+Neither viewer has a PACS address baked in: the DICOMweb API reads each series from the store the :ref:`Storage API<concepts_data_access_model>` records for it, so the viewers follow the Storage API's store registry.
 
-The same endpoint handles annotations going back in. Both viewers are configured with STOW-RS write access (OHIF's ``stowRoot``, Slim's ``write: true`` server flag) against the same ``/dicom-web-filter`` URL used for reading, so an annotation created in the viewer -- a Slim Viewer measurement or an OHIF structured report -- is saved as a DICOM SR object back through the same route the viewer reads from. That write is forwarded to CTP the same way as any other incoming DICOM (see :ref:`concepts_file_types`), so a saved annotation runs through the full ingestion pipeline -- validated and thumbnailed like any other series -- rather than being written directly into the PACS.
+Saving from the viewers is not available yet. Both viewers send a save (STOW-RS) to the address they read from (OHIF to its ``wadoRoot``, Slim through its ``write: true`` server flag), but the DICOMweb API only reads and no route takes the save, so it is refused.
+An ingestion workflow is to take over the saves of the viewers.
 
 Connecting to MinIO
 =======================
@@ -24,4 +25,4 @@ Applications that instead expect a plain filesystem, such as **MITK Workbench**,
 Future Direction
 ====================
 
-The plan is to route this through the :ref:`Data API<concepts_architecture_data_api>` instead: a filesystem-style view over arbitrary data, with DICOM access still going through the DICOM Web Filter.
+The plan is to route this through the :ref:`Data API<concepts_architecture_data_api>` instead: a filesystem-style view over arbitrary data, with DICOM access going through the DICOMweb API.

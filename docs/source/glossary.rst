@@ -94,6 +94,13 @@ Glossary
       The DicomWebFilter operates as a database storing access information and a REST API supporting the DicomWeb standard.
       Acting as an intermediary layer, it filters data received from a PACS based on the client’s access token and stored access rules.
       A management API is also provided for updating access information.
+      The viewers OHIF and SLIM read through the :term:`dicomweb-api` instead; the DicomWebFilter still takes ingest's uploads, deletes and the reads of workflows.
+
+    dicomweb-api
+      A service that serves DICOMweb search and retrieve to the viewers OHIF and SLIM from the :term:`data-api` and the :term:`storage-api`, under their project rights.
+      Searches are answered from a small search record on each series entity; everything below a series is read from its store through the :term:`storage-api`.
+      Saves from the viewers are not served yet.
+      See :ref:`concepts_architecture`.
 
     access-information-interface
 

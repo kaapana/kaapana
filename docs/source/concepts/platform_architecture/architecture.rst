@@ -84,7 +84,63 @@ The **Access Information Interface** -- ``access-information-interface``, FastAP
 DICOM Web Filter
 ================================================
 
-The **DICOM Web Filter** -- ``dicom-web-filter``, FastAPI + PostgreSQL -- sits in front of DICOMweb (STOW-RS) ingestion (see the :ref:`service-process-incoming-dcm<service_process_incoming_dcm>` DAG for what happens once a series is received) and adds data/project separation on top of the internal PACS. It enables connecting to any DICOMweb-compliant storage, not just the local dcm4chee PACS, and gives fine-grained control over which user or project can access a given DICOM series.
+The **DICOM Web Filter** -- ``dicom-web-filter``, FastAPI + PostgreSQL -- sits in front of DICOMweb (STOW-RS) ingestion (see the :ref:`service-process-incoming-dcm<service_process_incoming_dcm>` DAG for what happens once a series is received) and adds data/project separation on top of the internal PACS. It speaks DICOMweb to the internal dcm4chee PACS, whose address is fixed in its deployment (see :ref:`concepts_external_pacs`), and gives fine-grained control over which user or project can access a given DICOM series.
+OHIF and SLIM no longer read through it (see the DICOMweb API below). It still takes ingest's uploads and deletes, and the reads of the workflow helper, which processing-containers and the Datasets view's download use.
+
+.. _concepts_architecture_dicomweb_api:
+
+DICOMweb API
+================================================
+
+The **DICOMweb API** -- ``dicomweb-api``, FastAPI, without a database of its own -- serves DICOMweb search (QIDO-RS) and retrieve (WADO-RS) to OHIF and SLIM from the :ref:`Data API<concepts_architecture_data_api>` and ``storage-api``.
+It runs side by side with the DICOM Web Filter, which keeps serving everything else.
+It decides no right itself: it calls the two services with the caller's token and project, so the viewers follow the :ref:`data access model<concepts_data_access_dicomweb>`.
+
+* **Search** is answered from the Data API. Every series entity carries a small search record, the metadata entry ``dicomweb``, and the service groups these records by study or by series with the Data API's aggregate query.
+  Ingest writes the record of each series from the files it received.
+  The service learns which attributes the records hold, and at which level, from the record's schema in the Data API, which each worker reads at most once a minute; a search before the schema is registered finds nothing.
+* **Everything below a series** -- its instance list, headers, frames, bulk data, whole instances and rendered instances -- is read from the series' store through ``storage-api`` on every request; nothing is cached.
+  A PACS store answers these reads itself; an S3 store holds a series as one object per instance, named ``<SOPInstanceUID>.dcm``, which ``storage-api`` reads in place.
+* **Saves** (STOW-RS) from the viewers are not served yet: the service only reads, and no route takes them.
+
+It depends on the Data API and ``storage-api``, which verify the token it passes on.
+
+**Configuration.** The ingest operator ``LocalDataApiDicomwebEntryOperator`` of ``service-process-incoming-dcm`` writes the search record, to the entities the data-api upload before it lists, and registers the record's schema. Its arguments ``study_attributes`` and ``series_attributes`` list, per level, the DICOM keywords the record holds; a search can match and answer exactly these. Their defaults:
+
+.. code-block:: python
+
+   study_attributes = ("StudyInstanceUID", "StudyDate", "StudyTime", "AccessionNumber", "StudyDescription", "StudyID",
+                       "ReferringPhysicianName", "PatientName", "PatientID", "PatientBirthDate", "PatientSex")
+   series_attributes = ("SeriesInstanceUID", "Modality", "SeriesNumber", "SeriesDescription", "SeriesDate", "SeriesTime")
+
+* ``StudyInstanceUID`` always belongs to the study level; ``SeriesInstanceUID``, ``Modality`` and ``NumberOfSeriesRelatedInstances`` always to the series level, whatever the lists say.
+* A keyword belongs to one level only and must name a DICOM attribute with text or number values; the two levels together, their fixed attributes included, may hold at most 33 single-valued attributes.
+  The operator checks the lists when Airflow loads its DAG, and a DAG with a list it cannot use fails to load; Airflow shows the reason.
+* The operator registers the schema of its lists only while the Data API has none for ``dicomweb``, and leaves a registered one as it is.
+  After a change of the lists, an admin must update the registered schema: one property per attribute, with its JSON type and its level, ``study`` or ``series``, in ``x-level``.
+  Until then the Data API refuses every record holding an attribute the schema lacks, so ingest fails for such series, and a search keeps to the attributes and levels the schema names; the service follows a changed schema within a minute.
+* A changed list applies to records written after the change only: a search on a new attribute does not find series whose record is older until they are ingested again.
+
+**Limits.**
+
+* Free text -- person names and the value representations LO, SH, ST, LT and UT, such as descriptions -- matches regardless of case; codes such as ``Modality``, UIDs, dates and numbers match exactly.
+  Case is mapped by the database under its locale, so letters outside ASCII may not match across case.
+* ``*`` wildcards work on text and codes, and dates and times take ranges (``20240101-20241231``); a date and a time are matched separately, not as one point in time.
+  A study search matches the study attributes and ``ModalitiesInStudy``, a series search the attributes of both levels, by keyword or tag.
+  Any other attribute, and the ``?`` wildcard, are refused with **400**.
+  ``includefield`` is ignored, as the kind of search fixes the attributes of its answer; ``fuzzymatching`` is ignored too, and the answer then carries a warning header saying so, except for the instance search within a series.
+* An attribute with several values (value multiplicity above 1) is matched by exact single values only and left out of the answers.
+* A study or series search answers at most 1,000 results, the default and maximum page size; a larger result is cut without a warning, and clients page with ``offset`` and ``limit``.
+  An instance search answers every matching instance unless a ``limit`` is sent.
+  A search without a match is answered with **204**, not an empty list.
+* Not served: a search for instances across studies, study-level retrieve and metadata, thumbnails, XML answers and WADO-URI.
+* A series held in several projects counts once among a study's series, but its instances count once per project a caller reads without a project scope.
+* Rendered instances are passed through from a PACS store, which renders them by its defaults; rendering parameters are ignored.
+  SLIM as shipped does not ask for them: it loads label and overview images as frames.
+  For a series on S3 they are answered with **501**, even when a PACS location of lower download precedence holds the series too.
+* A series on S3 is served as stored, without transcoding: a request for another transfer syntax is answered with **406**, and files in Explicit VR Big Endian, Deflated Explicit VR Little Endian or another transfer syntax ``storage-api`` does not read are refused with **422**.
+  So is a compressed multi-frame instance without an offset table and with more than 10,000 fragments, and a header beyond 32 MiB or 500,000 elements.
+* On S3, a header with more than 20,000 elements, as in large enhanced multi-frame instances, is parsed only one at a time per ``storage-api`` worker. A request that waits for its turn longer than 30 seconds is answered with **503** and ``Retry-After``, which the DICOMweb API passes on.
 
 Future Direction
 ================

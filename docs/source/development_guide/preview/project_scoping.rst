@@ -145,22 +145,25 @@ In the service, read the project from the enriched header:
        return json.loads(project_header)
 
 Currently scoped services: ``kaapana-backend``, ``kube-helm-api``,
-``workflow-api`` and ``dicom-web-filter``, which read the header; ``data-api``
-and ``storage-api`` (see below); the two
+``workflow-api`` and ``dicom-web-filter``, which read the header; ``data-api``,
+``storage-api`` and ``dicomweb-api`` (see below); the two
 ``path``-scoped viewers ``ohif`` and ``slim`` (below); and every UI served
 under the prefix — the ``portal-ui`` shell and the ``*-ui`` view charts,
 which take their scope from their own document URL rather than from the header.
 
-``data-api`` and ``storage-api`` narrow to the header's project but also answer
-without one (see :ref:`concepts_data_access_model`). The UIs that call them write
-the prefix themselves; ``@kaapana/base-ui``'s ``httpClient`` and the Python
-client's ``KaapanaApiService`` leave them out and send them unprefixed.
+``data-api``, ``storage-api`` and ``dicomweb-api`` narrow to the header's
+project but also answer without one (see :ref:`concepts_data_access_model`);
+``dicomweb-api`` passes the header on to the other two. The UIs and viewers that
+call them write the prefix themselves; ``@kaapana/base-ui``'s ``httpClient`` and
+the Python client's ``KaapanaApiService`` leave them out and send them unprefixed.
 
 OHIF and Slim are ``path``-scoped viewers: their document URL decides the scope.
 Served under ``/project/<id>/ohif/`` or ``/project/<id>/slim/`` their runtime
-configs derive router basename and DICOMweb roots from ``window.location``;
-opened without the prefix they use the plain, unscoped dicom-web-filter route,
-exactly as before.
+configs derive router basename and DICOMweb root
+(``/project/<id>/dicomweb-api``) from ``window.location``; opened without the
+prefix they use the plain ``/dicomweb-api`` route, which covers every project
+the user may read. A viewer's saves go to the same root, where nothing takes
+them yet: saving from the viewers is not available.
 
 .. note::
 

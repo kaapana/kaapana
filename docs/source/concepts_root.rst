@@ -28,7 +28,7 @@ Data & Storage
 ================
 
 * :ref:`concepts_cloud_storage` -- where the data is actually stored on single-node vs. multi-node deployments.
-* :ref:`concepts_external_pacs` -- pointing the platform's DICOMweb ingestion/query path at an external PACS.
+* :ref:`concepts_external_pacs` -- which components talk to the PACS, and why there is no single switch to an external one.
 * :ref:`concepts_workflow_storage` -- how a workflow's processing pods get and hand off their data.
 * :ref:`concepts_file_types` -- what file types are supported, through which mechanism, and what else is possible.
 

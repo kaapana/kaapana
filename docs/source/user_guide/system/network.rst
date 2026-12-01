@@ -65,6 +65,7 @@ Policy Descriptions
   - `dicom-web-filter` (8080)
   - `minio` (9000)
   - `kaapana-backend` (5000)
+  - `dicomweb-api` (8080)
 
 Security Implications
 ----------------------

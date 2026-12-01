@@ -369,66 +369,18 @@ export default {
       }
     },
     schemas_dict(newDict) {
-      if (this.available_dags.length == 1 && newDict.hasOwnProperty(this.available_dags[0])) {
+      if (
+        this.available_dags.length == 1 &&
+        newDict.hasOwnProperty(this.available_dags[0]) &&
+        this.dag_id !== this.available_dags[0]
+      ) {
         this.dag_id = this.available_dags[0];
+      } else if (this.dag_id !== null) {
+        // The workflow was picked before its form had loaded.
+        this.applyDagSchemas();
       }
     },
-    // watchers for dags
-    dag_id(value) {
-      this.formData = {};
-      if (value !== null) {
-        this.workflow_name = value;
-        // not directly set to this.schemas to avoid rerendering of components
-        // copied to avoid changing the original schemas
-        let schemas = JSON.parse(JSON.stringify(this.schemas_dict[value]));
-        if (this.identifiers.length > 0) {
-          delete schemas["data_form"];
-        }
-        if (schemas["backend_form"]){
-          // if there is a include-dataset (True) in the backend_form the data_form is kept
-          if (!schemas.backend_form['include-dataset']) {
-              delete schemas.data_form;
-          }
-          this.hasBackendField = true;
-          this.backendRoute = schemas.backend_form['backend-route']
-          this.getBackendRootItems();
-
-        }
-        else {
-          this.hasBackendField = false;
-        }
-
-        this.form_requiredFields = this.findRequiredFields(schemas);
-        if ("external_schemas" in schemas) {
-          this.external_dag_id = schemas["external_schemas"];
-          delete schemas.external_schemas;
-        } else {
-          this.external_dag_id = null;
-        }
-        this.schemas = JSON.parse(JSON.stringify(schemas));
-      } else {
-        this.schemas = {};
-        this.external_dag_id = null;
-      }
-      this.datasets_available = true;
-      this.processDefaultsFromSettings(this.schemas);
-      this.markRequiredFields();
-      this.seedFormData();
-
-      if (this.schemas["data_form"] !== null && this.schemas["data_form"] !== undefined) {
-        Object.entries(this.schemas["data_form"]).forEach(([key, value]) => {
-          if (key.startsWith("__empty__")) {
-            this.datasets_available = false;
-            this.$notify({
-              type: "error",
-              title: "The selected runner instances have no common allowed datasets!",
-            });
-          }
-        });
-      }
-      // functions have to be called after the schemas are set
-      this.openDefaultPanels();
-    },
+    dag_id: "applyDagSchemas",
     external_dag_id() {
       this.external_schemas = {};
       if (this.external_dag_id != null) {
@@ -638,6 +590,68 @@ export default {
     },
     selectDag(dagId) {
       this.dag_id = dagId;
+    },
+    /**
+     * Builds the form of the picked workflow from schemas_dict. A workflow can be
+     * picked before /get-ui-form-schemas has answered; the form then waits behind
+     * the "Loading workflow parameters…" spinner until the schemas_dict watcher
+     * calls this again.
+     */
+    applyDagSchemas() {
+      const value = this.dag_id;
+      this.formData = {};
+      if (value !== null && this.schemas_dict.hasOwnProperty(value)) {
+        this.workflow_name = value;
+        // not directly set to this.schemas to avoid rerendering of components
+        // copied to avoid changing the original schemas
+        let schemas = JSON.parse(JSON.stringify(this.schemas_dict[value]));
+        if (this.identifiers.length > 0) {
+          delete schemas["data_form"];
+        }
+        if (schemas["backend_form"]){
+          // if there is a include-dataset (True) in the backend_form the data_form is kept
+          if (!schemas.backend_form['include-dataset']) {
+              delete schemas.data_form;
+          }
+          this.hasBackendField = true;
+          this.backendRoute = schemas.backend_form['backend-route']
+          this.getBackendRootItems();
+
+        }
+        else {
+          this.hasBackendField = false;
+        }
+
+        this.form_requiredFields = this.findRequiredFields(schemas);
+        if ("external_schemas" in schemas) {
+          this.external_dag_id = schemas["external_schemas"];
+          delete schemas.external_schemas;
+        } else {
+          this.external_dag_id = null;
+        }
+        this.schemas = JSON.parse(JSON.stringify(schemas));
+      } else {
+        this.schemas = {};
+        this.external_dag_id = null;
+      }
+      this.datasets_available = true;
+      this.processDefaultsFromSettings(this.schemas);
+      this.markRequiredFields();
+      this.seedFormData();
+
+      if (this.schemas["data_form"] !== null && this.schemas["data_form"] !== undefined) {
+        Object.entries(this.schemas["data_form"]).forEach(([key, value]) => {
+          if (key.startsWith("__empty__")) {
+            this.datasets_available = false;
+            this.$notify({
+              type: "error",
+              title: "The selected runner instances have no common allowed datasets!",
+            });
+          }
+        });
+      }
+      // functions have to be called after the schemas are set
+      this.openDefaultPanels();
     },
     // methods for form rendering
     formatFormData(formData) {

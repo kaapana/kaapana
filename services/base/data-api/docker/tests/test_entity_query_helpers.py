@@ -138,6 +138,18 @@ def test_two_traversal_filters_compile_in_one_statement() -> None:
     assert sql.count("in (select") == 2
 
 
+@pytest.mark.parametrize("op", [QueryOp.IN, QueryOp.NOT_IN])
+def test_in_binds_its_members_as_one_array(op: QueryOp) -> None:
+    members = ["x'); DROP TABLE t; --", 5, {"a": [1]}, None]
+    compiled = _build_filter_predicate(FilterNode(field="metadata.k.v", op=op, value=members), None).compile(
+        dialect=postgresql.dialect()
+    )
+    sql = str(compiled)
+    assert sql.count("= ANY (CAST(%(param_1)s::TEXT[] AS JSONB[]))") == 1
+    assert "DROP" not in sql and sql.count("IS NULL") == 1
+    assert compiled.params["param_1"] == ['"x\'); DROP TABLE t; --"', "5", '{"a": [1]}']
+
+
 @pytest.mark.parametrize("op, value", [(QueryOp.CONTAINS, "a"), (QueryOp.STARTS_WITH, "a"), (QueryOp.GT, 1)])
 def test_value_op_on_bare_metadata_key_is_rejected(op: QueryOp, value: object) -> None:
     with pytest.raises(QueryTranslationError, match="needs a path below the metadata key 'model'"):

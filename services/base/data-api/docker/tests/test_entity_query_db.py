@@ -13,9 +13,17 @@ import pytest
 from app.db.models import EntityLinkORM, MetadataSchemaORM
 from app.models.domain import DataEntity
 from app.models.query import QueryRequest
-from app.services.entity_query import execute_entity_query, find_one_matching
+from app.services.entity_query import (
+    _equal_ignoring_case,
+    _json_literal,
+    _metadata_in_expr,
+    _metadata_not_in_expr,
+    execute_entity_query,
+    find_one_matching,
+)
 from app.services.entity_repository import entity_to_orm
-from sqlalchemy import event
+from sqlalchemy import Integer, Text, cast, column, event, false, or_, select, true, values
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 DB_URL = os.environ.get("DATA_API_TEST_DATABASE_URL")
@@ -210,3 +218,122 @@ async def test_ensure_lookup_finds_the_matches_before_ordering_them(where: dict)
         await engine.dispose()
     assert "CTE Scan on matches" in plan
     assert "ix_data_entities_created_at" not in plan
+
+
+# ---- in / not_in on metadata: one array comparison, the meaning of one equality per member ---------------------
+
+_DOCS = [
+    {"p": "a"},
+    {"p": "A"},
+    {"p": 1},
+    {"p": 1.0},
+    {"p": "1"},
+    {"p": True},
+    {"p": False},
+    {"p": None},
+    {"p": [1, "a"]},
+    {"p": {"a": 1}},
+    {"p": 2.5},
+    {"p": ""},
+    {},
+]
+_OPERANDS = [
+    [],
+    ["a"],
+    ["A"],
+    [1],
+    [1.0],
+    ["1"],
+    [True],
+    [False, 0],
+    [None],
+    [None, None],
+    ["a", None],
+    [1, "a", True, None],
+    [[1, "a"]],
+    [{"a": 1}],
+    [2.5],
+    [""],
+    [*(f"s{i}" for i in range(20)), "a", 1],
+]
+
+
+def _one_equality_per_member(json_expr, op: str, items: list, ignore_case: bool):
+    """in / not_in as compiled before the array form."""
+    if not items:
+        return false() if op == "in" else true()
+    clauses = [
+        json_expr.is_(None)
+        if item is None
+        else _equal_ignoring_case(json_expr, item)
+        if ignore_case and isinstance(item, str)
+        else json_expr == _json_literal(item)
+        for item in items
+    ]
+    return or_(*clauses) if op == "in" else ~or_(*clauses)
+
+
+_CASES = [(op, items, ignore_case) for op in ("in", "not_in") for ignore_case in (False, True) for items in _OPERANDS]
+
+
+async def _truth_table(expression, cases=_CASES) -> list[list]:
+    """Per case, ``expression(json_expr, op, items, ignore_case)`` on every stored value, as text."""
+    docs = values(column("i", Integer), column("doc", JSONB), name="docs").data(list(enumerate(_DOCS)))
+    value = docs.c.doc["p"]
+    engine = create_async_engine(DB_URL.replace("postgresql://", "postgresql+asyncpg://"))
+    rows = []
+    try:
+        async with engine.connect() as connection:
+            for op, items, ignore_case in cases:
+                truth = cast(expression(value, op, items, ignore_case), Text)
+                stmt = select(truth).select_from(docs).order_by(docs.c.i)
+                rows.append((await connection.execute(stmt)).scalars().all())
+    finally:
+        await engine.dispose()
+    return rows
+
+
+def _array_form(json_expr, op: str, items: list, ignore_case: bool):
+    build = _metadata_in_expr if op == "in" else _metadata_not_in_expr
+    return build(json_expr, items, ignore_case)
+
+
+@pytest.mark.asyncio
+async def test_in_and_not_in_mean_what_one_equality_per_member_meant() -> None:
+    # Compared as SQL's three values: a NULL (missing path) negated by not_in stays NULL, so it matches nothing.
+    assert await _truth_table(_array_form) == await _truth_table(_one_equality_per_member)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "op, items, ignore_case, doc, truth",
+    [
+        ("in", [1.0], False, {"p": 1}, "true"),
+        ("in", ["1"], False, {"p": 1}, "false"),
+        ("in", [None], False, {}, "true"),
+        ("in", [None], False, {"p": None}, "false"),
+        ("in", ["a"], False, {"p": [1, "a"]}, "false"),
+        ("in", [[1, "a"]], False, {"p": [1, "a"]}, "true"),
+        ("in", ["A"], True, {"p": "a"}, "true"),
+        ("in", ["A"], True, {"p": 1}, "false"),
+        ("not_in", ["a"], False, {}, None),
+        ("not_in", ["a"], False, {"p": None}, "true"),
+        ("not_in", ["a", None], False, {}, "false"),
+        ("not_in", [], False, {}, "true"),
+    ],
+)
+async def test_in_and_not_in_truth(op: str, items: list, ignore_case: bool, doc: dict, truth) -> None:
+    [row] = await _truth_table(_array_form, [(op, items, ignore_case)])
+    assert row[_DOCS.index(doc)] == truth
+
+
+@pytest.mark.asyncio
+async def test_not_in_matches_no_entity_without_the_key_or_the_path() -> None:
+    def seed(key):
+        return [_entity((key, {"p": "x"})), _entity((key, {})), _entity((f"{key}-other", {"p": "x"}))]
+
+    def request(key, _):
+        return QueryRequest(where={"type": "filter", "field": f"metadata.{key}.p", "op": "not_in", "value": ["y"]})
+
+    (with_path, _without_path, _without_key), (rows, _, _) = await _run(seed, request)
+    assert [e.id for e in rows] == [with_path.id]

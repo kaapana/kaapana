@@ -1,12 +1,13 @@
 """Unit tests for DataClient — async, no network (httpx.MockTransport)."""
 
+import asyncio
 import json
 import random
 from uuid import UUID
 
 import httpx
 import pytest
-from data_api import DataClient
+from data_api import DataClient, shared_http_client
 from data_api_auth import parse_project_header
 
 
@@ -345,6 +346,96 @@ async def test_project_is_sent_as_the_header_data_api_auth_parses():
 
     assert parse_project_header(headers[0]) == UUID(project)
     assert headers[1] is None
+
+
+async def test_clients_on_one_shared_client_send_their_own_token_project_and_timeout_however_interleaved():
+    project = "4f1c2a9e-0000-4000-8000-000000000001"
+    both_sending = asyncio.Barrier(2)
+    seen = []
+
+    async def handler(request):
+        await both_sending.wait()
+        seen.append((request.headers["authorization"], request.headers.get("project"), request.extensions["timeout"]))
+        return httpx.Response(200, json={"items": [], "next_cursor": None})
+
+    async with shared_http_client(httpx.MockTransport(handler)) as shared:
+        first = DataClient(base_url="http://data-api/v1", access_token="tok-1", project=project, http_client=shared)
+        second = DataClient(base_url="http://data-api/v1", access_token="tok-2", timeout=5, http_client=shared)
+        async with first, second:
+            await asyncio.gather(first.query_index(None), second.query_index(None))
+        assert not shared.is_closed
+        assert (shared.auth, "project" in shared.headers) == (None, False)
+
+    assert sorted(seen, key=str) == [
+        ("Bearer tok-1", json.dumps({"id": project}), httpx.Timeout(30).as_dict()),
+        ("Bearer tok-2", None, httpx.Timeout(5).as_dict()),
+    ]
+
+
+async def test_on_a_shared_client_the_timeout_and_a_missing_token_are_the_clients_own():
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, json={"id": "e-1"})
+
+    async with (
+        shared_http_client(httpx.MockTransport(handler)) as shared,
+        DataClient(base_url="http://data-api/v1", http_client=shared) as client,
+    ):
+        await client.get_entity("e-1")
+        await client.upload_artifact("e-1", "model", "a-1", b"x")
+
+    assert ["authorization" in request.headers for request in seen] == [False, False]
+    assert [request.extensions["timeout"] for request in seen] == [httpx.Timeout(30).as_dict()] * 2
+
+
+async def test_on_the_shared_http_client_no_cookie_an_answer_sets_goes_with_a_later_request():
+    seen = []
+
+    def handler(request):
+        seen.append(request.headers.get("cookie"))
+        return httpx.Response(200, headers={"set-cookie": "sid=first-caller; Path=/"}, json={"id": "e-1"})
+
+    async with shared_http_client(httpx.MockTransport(handler)) as shared:
+        for token in ("tok-1", "tok-2"):
+            async with DataClient(base_url="http://data-api/v1", access_token=token, http_client=shared) as client:
+                await client.get_entity("e-1")
+
+    assert seen == [None, None]
+
+
+@pytest.mark.parametrize(
+    "shared",
+    [shared_http_client, lambda transport: httpx.AsyncClient(transport=transport, follow_redirects=True)],
+    ids=["shared-http-client", "one-that-follows"],
+)
+async def test_on_a_shared_client_no_redirect_is_followed(shared):
+    seen = []
+
+    def handler(request):
+        seen.append(request.url.host)
+        return httpx.Response(302, headers={"location": "http://elsewhere/steal"})
+
+    async with (
+        shared(httpx.MockTransport(handler)) as client,
+        DataClient(base_url="http://data-api/v1", access_token="tok", retries=0, http_client=client) as data,
+    ):
+        with pytest.raises(httpx.HTTPStatusError):
+            await data.get_entity("e-1")
+
+    assert seen == ["data-api"]
+
+
+@pytest.mark.parametrize(
+    "carried",
+    [{"auth": ("user", "secret")}, {"headers": {"Project": '{"id": "p"}'}}, {"cookies": {"sid": "someone"}}],
+    ids=["auth", "header", "cookie"],
+)
+async def test_a_shared_client_carrying_auth_cookies_or_default_headers_is_refused(carried):
+    async with httpx.AsyncClient(**carried) as shared:
+        with pytest.raises(ValueError, match="must carry no auth, cookies or default headers"):
+            DataClient(base_url="http://data-api/v1", access_token="tok", http_client=shared)
 
 
 @pytest.fixture

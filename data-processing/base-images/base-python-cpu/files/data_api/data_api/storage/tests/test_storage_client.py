@@ -450,6 +450,37 @@ async def test_token_callable_and_project_reach_every_request(tmp_path):
     assert [parse_project_header(header) for _, header in seen] == [UUID(project)] * 2
 
 
+async def test_on_a_shared_client_every_request_carries_the_token_project_and_timeouts_and_closing_keeps_it(tmp_path):
+    project = "4f1c2a9e-0000-4000-8000-000000000001"
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        if request.url.path == "/v1/download":
+            return httpx.Response(200, content=_make_tar({f"{E1}/a.dcm": b"x"}))
+        if request.url.path.endswith("/upload"):
+            return httpx.Response(200, json={"store": "minio", "locator": {}})
+        return httpx.Response(200, json=[])
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as shared:
+        async with StorageClient(
+            base_url="http://s", access_token="tok", project=project, http_client=shared
+        ) as storage:
+            await storage.download_entities([E1], tmp_path)
+            await storage.upload(E1, [("a.dcm", b"x")])
+        assert not shared.is_closed
+        assert (shared.auth, "project" in shared.headers) == (None, False)
+
+    reads = httpx.Timeout(3600, connect=10.0, read=120.0).as_dict()
+    assert [request.extensions["timeout"] for request in seen] == [
+        reads,
+        httpx.Timeout(3600, connect=10.0).as_dict(),
+    ]
+    assert {(request.headers["authorization"], request.headers["project"]) for request in seen} == {
+        ("Bearer tok", json.dumps({"id": project}))
+    }
+
+
 def _make_raw_tar(members) -> bytes:
     """Tar from ``(name, content_or_None, extra TarInfo attrs)``; links and special files carry no content."""
     buf = io.BytesIO()

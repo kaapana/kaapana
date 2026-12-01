@@ -14,6 +14,7 @@ import httpx
 
 from data_api._http import (
     RETRIES,
+    SharedClient,
     default_data_api_url,
     project_headers,
     request_with_retries,
@@ -36,7 +37,9 @@ class DataClient:
 
     ``access_token`` is a token or a callable returning one (see ``token_auth``); ``project`` narrows
     every request to that project; ``retries`` is how often a request is resent after a transport error or a
-    429/5xx answer (see ``request_with_retries``).
+    429/5xx answer (see ``request_with_retries``). ``http_client``, an ``httpx.AsyncClient`` the caller owns and
+    shares (see ``shared_http_client``), carries the requests instead of a client of its own, which ``transport`` is
+    then unused for; closing leaves it open (see ``SharedClient``).
     """
 
     def __init__(
@@ -48,17 +51,21 @@ class DataClient:
         project: Optional[str] = None,
         transport: Optional[httpx.AsyncBaseTransport] = None,
         retries: int = RETRIES,
+        http_client: Optional[httpx.AsyncClient] = None,
     ):
         self.base_url = (base_url or default_data_api_url()).rstrip("/")
         self.access_token = access_token
         self.timeout = timeout
         self.retries = retries
-        self._client = httpx.AsyncClient(
-            timeout=timeout,
-            auth=token_auth(access_token),
-            headers=project_headers(project),
-            transport=transport,
-        )
+        if http_client is None:
+            self._client = httpx.AsyncClient(
+                timeout=timeout,
+                auth=token_auth(access_token),
+                headers=project_headers(project),
+                transport=transport,
+            )
+        else:
+            self._client = SharedClient(http_client, access_token, project, timeout)
 
     async def __aenter__(self) -> "DataClient":
         return self

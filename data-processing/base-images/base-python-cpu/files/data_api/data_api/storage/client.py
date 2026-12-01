@@ -23,6 +23,7 @@ from data_api._http import (
     _RETRY_STATUS,
     BACKOFF_FACTOR,
     RETRIES,
+    SharedClient,
     backoff_delay,
     default_storage_api_url,
     project_headers,
@@ -64,7 +65,7 @@ class StorageClient:
         async with StorageClient(access_token=get_token, project=project_id) as storage:
             await storage.download_entities(ids, "/out")
 
-    ``access_token``, ``project`` and ``retries`` as for ``DataClient``; ``download_entities``
+    ``access_token``, ``project``, ``retries`` and ``http_client`` as for ``DataClient``; ``download_entities``
     takes a budget of its own.
     """
 
@@ -79,6 +80,7 @@ class StorageClient:
         read_timeout: float = 120.0,
         transport: Optional[httpx.AsyncBaseTransport] = None,
         retries: int = RETRIES,
+        http_client: Optional[httpx.AsyncClient] = None,
     ):
         # storage-api root; "/v1/..." is appended by the methods.
         self.base_url = (base_url or default_storage_api_url()).rstrip("/")
@@ -89,12 +91,16 @@ class StorageClient:
         # chunk, so it caps the silence between bytes, not the transfer: a peer
         # that vanished without a TCP reset (a force-deleted pod) is detected in
         # ``read_timeout`` seconds and retried instead of hanging for an hour.
-        self._client = httpx.AsyncClient(
-            timeout=httpx.Timeout(timeout, connect=connect_timeout, read=read_timeout),
-            auth=token_auth(access_token),
-            headers=project_headers(project),
-            transport=transport,
-        )
+        timeouts = httpx.Timeout(timeout, connect=connect_timeout, read=read_timeout)
+        if http_client is None:
+            self._client = httpx.AsyncClient(
+                timeout=timeouts,
+                auth=token_auth(access_token),
+                headers=project_headers(project),
+                transport=transport,
+            )
+        else:
+            self._client = SharedClient(http_client, access_token, project, timeouts)
 
     async def __aenter__(self) -> "StorageClient":
         return self

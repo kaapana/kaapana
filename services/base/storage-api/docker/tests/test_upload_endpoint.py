@@ -89,10 +89,8 @@ def test_upload_for_an_unknown_entity_is_404_before_anything_is_written(s3, loca
 
 @pytest.mark.parametrize("answer", [httpx.Response(503), httpx.ConnectError("refused")], ids=["5xx", "unreachable"])
 def test_upload_data_api_failure_is_502(monkeypatch, s3, answer) -> None:
-    import functools
-
     from app.services import entities
-    from data_api import DataClient
+    from data_api import shared_http_client
 
     def handle(request):
         if isinstance(answer, Exception):
@@ -100,7 +98,7 @@ def test_upload_data_api_failure_is_502(monkeypatch, s3, answer) -> None:
         return answer
 
     monkeypatch.setattr("data_api._http.backoff_delay", lambda attempt, factor: 0)
-    monkeypatch.setattr(entities, "DataClient", functools.partial(DataClient, transport=httpx.MockTransport(handle)))
+    monkeypatch.setattr(entities, "_http", shared_http_client(httpx.MockTransport(handle)))
 
     assert _upload().status_code == 502
     assert s3.calls == []

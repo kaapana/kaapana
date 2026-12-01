@@ -4,9 +4,12 @@ answers every caller, so each refusal here is storage-api's own."""
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import re
 import time
+from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
@@ -211,6 +214,82 @@ def test_data_api_gets_the_callers_project_header(s3, data_api, locations, endpo
 
     expected = None if project is None else json.dumps({"id": project})
     assert [request.headers.get("project") for request in data_api.requests] == [expected]
+
+
+async def test_interleaved_requests_on_the_shared_client_each_send_their_own_token_and_project(
+    monkeypatch, data_api
+) -> None:
+    from app.services import entities
+    from data_api import shared_http_client
+
+    both = asyncio.Barrier(2)
+
+    async def together(request: httpx.Request) -> httpx.Response:
+        await both.wait()
+        return data_api.handle(request)
+
+    monkeypatch.setattr(entities, "_http", shared_http_client(httpx.MockTransport(together)))
+    sent = [tokens.headers(_READER, PROJECT), tokens.headers(_BOTH)]
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://s") as client:
+        answers = await asyncio.gather(
+            *(client.get(f"/v1/entities/{ENTITY}/locations", headers=headers) for headers in sent)
+        )
+
+    assert [answer.status_code for answer in answers] == [200, 200]
+    assert sorted(
+        (request.headers["authorization"], request.headers.get("project")) for request in data_api.requests
+    ) == [
+        (f"Bearer {_BOTH}", None),
+        (f"Bearer {_READER}", json.dumps({"id": PROJECT})),
+    ]
+
+
+def test_no_cookie_data_api_sets_goes_with_a_later_request(monkeypatch, data_api) -> None:
+    from app.services import entities
+    from data_api import shared_http_client
+
+    def setting(request: httpx.Request) -> httpx.Response:
+        response = data_api.handle(request)
+        response.headers["set-cookie"] = "session=first-caller; Path=/"
+        return response
+
+    monkeypatch.setattr(entities, "_http", shared_http_client(httpx.MockTransport(setting)))
+
+    for headers in (tokens.headers(_READER, PROJECT), tokens.admin_headers()):
+        assert TestClient(app).get(f"/v1/entities/{ENTITY}/locations", headers=headers).status_code == 200
+
+    assert [request.headers.get("cookie") for request in data_api.requests] == [None, None]
+
+
+def test_the_app_shares_one_client_while_it_serves(monkeypatch, stores) -> None:
+    from app.services import entities
+
+    monkeypatch.setattr("app.main.get_stores", lambda: stores)
+    with TestClient(app):
+        shared = entities._http
+        assert not shared.is_closed
+
+    assert (shared.is_closed, entities._http) == (True, None)
+
+
+async def test_without_the_shared_client_each_request_builds_its_own_and_one_warning_says_so(
+    monkeypatch, caplog
+) -> None:
+    from app.services import entities
+
+    monkeypatch.setattr(entities, "_http", None)
+    monkeypatch.setattr(entities, "_unshared_warned", False)
+
+    with caplog.at_level(logging.WARNING, logger="app.services.entities"):
+        clients = [entities._data_api(SimpleNamespace(token="tok", project=None)) for _ in range(2)]
+
+    assert [type(client._client) for client in clients] == [httpx.AsyncClient] * 2
+    assert [record.getMessage() for record in caplog.records] == [
+        "No shared HTTP client, as the app's lifespan did not run: every request builds its own"
+    ]
+    for client in clients:
+        await client.aclose()
 
 
 @pytest.mark.parametrize(

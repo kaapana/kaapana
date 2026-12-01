@@ -302,10 +302,8 @@ def test_download_of_an_unknown_entity_is_404_before_any_store_call(stores, loca
     ids=["4xx", "5xx", "unreachable"],
 )
 def test_download_data_api_failure_keeps_a_4xx_and_is_502_otherwise(monkeypatch, answer, status, detail) -> None:
-    import functools
-
     from app.services import entities
-    from data_api import DataClient
+    from data_api import shared_http_client
 
     def handle(request):
         if isinstance(answer, Exception):
@@ -313,7 +311,7 @@ def test_download_data_api_failure_keeps_a_4xx_and_is_502_otherwise(monkeypatch,
         return answer
 
     monkeypatch.setattr("data_api._http.backoff_delay", lambda attempt, factor: 0)
-    monkeypatch.setattr(entities, "DataClient", functools.partial(DataClient, transport=httpx.MockTransport(handle)))
+    monkeypatch.setattr(entities, "_http", shared_http_client(httpx.MockTransport(handle)))
 
     resp = _client(raise_server_exceptions=False).post("/v1/download", json=_BODY)
 

@@ -6,7 +6,6 @@
 - ``CI`` set: a skipped test fails the run.
 """
 
-import functools
 import io
 import json
 import os
@@ -236,12 +235,12 @@ class FakeDataApi:
 
 @pytest.fixture
 def data_api(monkeypatch) -> FakeDataApi:
+    """The fake behind the client the app shares."""
     from app.services import entities
-    from data_api import DataClient
+    from data_api import shared_http_client
 
     api = FakeDataApi()
-    transport = httpx.MockTransport(api.handle)
-    monkeypatch.setattr(entities, "DataClient", functools.partial(DataClient, transport=transport))
+    monkeypatch.setattr(entities, "_http", shared_http_client(httpx.MockTransport(api.handle)))
     monkeypatch.setattr(entities, "project_short_id", api.project_short_id)
     return api
 

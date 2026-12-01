@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
-from typing import Dict, Iterator, List, Optional, Sequence, Union
+import logging
+from contextlib import asynccontextmanager, contextmanager
+from typing import AsyncIterator, Dict, Iterator, List, Optional, Sequence, Union
 from urllib.parse import quote
 from uuid import UUID
 
 import httpx
-from data_api import DataClient
+from data_api import DataClient, shared_http_client
 
 from app.auth import Access
 from app.config import get_settings
@@ -16,10 +17,36 @@ from app.registry import PacsStore, S3Store, check_folder_name, layout_variables
 
 from .backends.base import StorageError
 
+logger = logging.getLogger(__name__)
+
 # Ids per data-api query, well below its largest page of 10000: each request, its id list and its answer, which
 # holds only the metadata asked for, stay small.
 _QUERY_LIMIT = 1000
 _PERMISSIONS = "permissions"  # the metadata key of an entity's home project
+
+_http: Optional[httpx.AsyncClient] = None
+"""The client every request's data-api client in this worker process sends on, so that connections are reused; open
+while ``shared_client`` runs."""
+_unshared_warned = False
+
+
+@asynccontextmanager
+async def shared_client() -> AsyncIterator[None]:
+    """Open ``_http`` while the worker process serves."""
+    global _http
+    async with shared_http_client() as _http:
+        yield
+    _http = None
+
+
+def _shared() -> Optional[httpx.AsyncClient]:
+    """``_http``; None, with one warning per process, if ``shared_client`` did not run: each request then builds a
+    client of its own."""
+    global _unshared_warned
+    if _http is None and not _unshared_warned:
+        _unshared_warned = True
+        logger.warning("No shared HTTP client, as the app's lifespan did not run: every request builds its own")
+    return _http
 
 
 @contextmanager
@@ -37,7 +64,9 @@ def _data_api_errors() -> Iterator[None]:
 def _data_api(access: Access) -> DataClient:
     """A client of data-api as the caller, narrowed by the caller's ``Project`` header."""
     project = None if access.project is None else str(access.project)
-    return DataClient(base_url=get_settings().data_api_url, access_token=access.token, project=project)
+    return DataClient(
+        base_url=get_settings().data_api_url, access_token=access.token, project=project, http_client=_shared()
+    )
 
 
 async def get_entity(entity_id: UUID, access: Access, metadata_keys: Sequence[str] = (_PERMISSIONS,)) -> dict:

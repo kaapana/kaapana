@@ -68,6 +68,13 @@ def _enforce_immutable_labels(
         raise HTTPException(status_code=422, detail=detail)
 
 
+async def _validate_definition(engine: WorkflowEngineAdapter, definition: str) -> None:
+    try:
+        await engine.validate_definition(definition)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 # Workflow service operations
 
 
@@ -109,6 +116,9 @@ async def create_workflow(db: AsyncSession, workflow: schemas.WorkflowCreate) ->
             },
         )
 
+    engine = get_workflow_engine(workflow.workflow_engine)
+    await _validate_definition(engine, workflow.definition)
+
     try:
         db_workflow = await crud.create_workflow(db, workflow=workflow)
     except IntegrityError as e:
@@ -129,7 +139,6 @@ async def create_workflow(db: AsyncSession, workflow: schemas.WorkflowCreate) ->
     schema_workflow = _workflow_to_schema(db_workflow)
     schema_revision = _revision_to_schema(current)
 
-    engine = get_workflow_engine(db_workflow.workflow_engine)
     await engine.submit_workflow_revision(revision=schema_revision)
 
     # parse workflow tasks in the background with retries
@@ -196,6 +205,14 @@ async def update_workflow(
     if update.labels is not None:
         _enforce_immutable_labels(current_rev.labels, update.labels)
 
+    versioned_change = (
+        update.definition is not None or update.workflow_parameters is not None or update.labels is not None
+    )
+    if versioned_change:
+        engine = get_workflow_engine(db_workflow.workflow_engine)
+        if update.definition is not None:
+            await _validate_definition(engine, update.definition)
+
     try:
         db_workflow = await crud.update_workflow(db, db_workflow, update)
     except IntegrityError as e:
@@ -209,11 +226,7 @@ async def update_workflow(
 
     # Submit the new revision to the engine whenever a versioned field changed (definition / parameters / labels)
     # Any of them appends a new revision, and the Airflow dag_id is based on (workflow id, increment), so the matching DAG file must be (re-)registered for that new increment
-    versioned_change = (
-        update.definition is not None or update.workflow_parameters is not None or update.labels is not None
-    )
     if versioned_change:
-        engine = get_workflow_engine(db_workflow.workflow_engine)
         await engine.submit_workflow_revision(revision=_revision_to_schema(current))
         asyncio.create_task(
             run_in_background_with_retries(

@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 sys.path.insert(0, str(Path(__file__).parent))
 
 from app import models  # noqa: E402
+from app.adapters.adapters.dummy_adapter import DummyAdapter  # noqa: E402
 from app.config import settings  # noqa: E402
 from test_data import (  # noqa: E402
     CREATE_WORKFLOW_TEST_CASES,
@@ -126,6 +127,24 @@ async def test_create_workflow_duplicate_labels(client: AsyncClient):
     response = await client.post("/v1/workflows", json=payload)
     assert response.status_code == 422
     assert "detail" in response.json()
+
+
+async def _reject_definition(self, definition: str) -> None:
+    raise ValueError("bad definition")
+
+
+@pytest.mark.POST
+@pytest.mark.post_workflows
+@pytest.mark.asyncio
+async def test_create_workflow_invalid_definition_saves_nothing(client: AsyncClient, monkeypatch):
+    """A definition the engine rejects returns 400 and creates no workflow."""
+    monkeypatch.setattr(DummyAdapter, "validate_definition", _reject_definition)
+    response = await client.post("/v1/workflows", json=WORKFLOW_BASIC)
+    assert response.status_code == 400
+    assert response.json()["detail"] == "bad definition"
+
+    listed = await client.get("/v1/workflows", params={"title": WORKFLOW_BASIC["title"]})
+    assert listed.json() == []
 
 
 # ============================================================
@@ -611,6 +630,22 @@ async def test_patch_workflow_unknown_field_rejected(session: AsyncSession, clie
     wf = _r.json()
     response = await client.patch(f"/v1/workflows/{wf['id']}", json={"id": "12345"})
     assert response.status_code == 422
+
+
+@pytest.mark.patch_workflow
+@pytest.mark.asyncio
+async def test_patch_workflow_invalid_definition_adds_no_revision(client: AsyncClient, monkeypatch):
+    """A definition the engine rejects returns 400 and keeps the current revision."""
+    _r = await client.post("/v1/workflows", json=WORKFLOW_BASIC)
+    assert _r.status_code == 201, _r.text
+    wf = _r.json()
+
+    monkeypatch.setattr(DummyAdapter, "validate_definition", _reject_definition)
+    response = await client.patch(f"/v1/workflows/{wf['id']}", json={"definition": "v2"})
+    assert response.status_code == 400
+
+    revisions = await client.get(f"/v1/workflows/{wf['id']}/revisions")
+    assert [r["increment"] for r in revisions.json()] == [1]
 
 
 # ============================================================

@@ -27,7 +27,6 @@ from .helpers import (
     commit_and_return_entity,
     commit_metadata_write,
     delete_artifact_files,
-    get_metadata_schema,
     get_metadata_schema_optional,
     lock_entity,
     require_entity,
@@ -115,7 +114,9 @@ async def list_metadata_keys(db: AsyncSession = Depends(get_async_db)) -> list[s
 
 @router.get("/metadata/keys/{key}", summary="Fetch a metadata schema by key")
 async def get_metadata_schema_endpoint(key: str, db: AsyncSession = Depends(get_async_db)) -> dict:
-    schema = await get_metadata_schema(db, key)
+    schema = await get_metadata_schema_optional(db, key)
+    if schema is None:
+        raise HTTPException(status_code=404, detail="Metadata schema not found")
     return {"key": schema.key, "schema": schema.schema}
 
 

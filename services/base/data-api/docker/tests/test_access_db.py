@@ -620,6 +620,11 @@ async def test_only_admins_replace_or_delete_a_schema(world) -> None:
     assert (await world.call("admin", "DELETE", f"/metadata/keys/{key}")).status_code == 204
 
 
+async def test_the_schema_of_an_unregistered_key_is_not_found(world) -> None:
+    response = await world.call("stranger", "GET", f"/metadata/keys/new-{uuid4().hex}")
+    assert (response.status_code, response.json()) == (404, {"detail": "Metadata schema not found"})
+
+
 # ---- maintenance --------------------------------------------------------------------------------
 
 

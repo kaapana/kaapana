@@ -291,7 +291,7 @@ async def test_a_body_101_levels_deep_is_refused_before_anything_is_written(ctx)
         assert (resp.status_code, resp.json()) == (400, {"detail": "JSON nested deeper than 100 levels is refused"})
     assert (await client.get(f"/entities/{entity}")).json() == before
     assert (await client.get(f"/entities/{new_id}")).status_code == 404
-    assert (await client.get(f"/metadata/keys/{schema_key}")).status_code == 400
+    assert (await client.get(f"/metadata/keys/{schema_key}")).status_code == 404
 
 
 @pytest.mark.asyncio

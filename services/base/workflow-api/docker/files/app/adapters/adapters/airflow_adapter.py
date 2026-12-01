@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import Any, List, Optional, Tuple
 
 import httpx
-from jinja2 import Template
 
 from app import schemas
 from app.adapters.base import WorkflowEngineAdapter
@@ -24,6 +23,7 @@ class AirflowPluginAdapter(WorkflowEngineAdapter):
     _BARE_LEVEL_RE = re.compile(r"^(?P<level>[A-Z]+)\s+-\s*(?P<msg>.*)$")
     _TS_OFFSET_RE = re.compile(r"([+-]\d{2})(\d{2})$")
     _KNOWN_LEVELS = {"DEBUG", "INFO", "WARNING", "WARN", "ERROR", "CRITICAL"}
+    _DAG_ID_PLACEHOLDER_RE = re.compile(r"\{\{\s*dag_id\s*\}\}")
 
     def __init__(self):
         super().__init__()
@@ -196,13 +196,7 @@ class AirflowPluginAdapter(WorkflowEngineAdapter):
         self.logger.info(
             f"Rendering DAG template for workflow {revision.workflow_id} inc{revision.increment} as {dag_filename}"
         )
-
-        try:
-            template = Template(revision.definition)
-            rendered_definition = template.render(dag_id=dag_id)
-        except Exception as e:
-            self.logger.error(f"Failed to render DAG template: {e}")
-            raise RuntimeError(f"Failed to render DAG template: {e}")
+        rendered_definition = self._DAG_ID_PLACEHOLDER_RE.sub(lambda _: dag_id, revision.definition)
 
         if target_path.exists() and target_path.read_text() != rendered_definition:
             self.logger.error(f"DAG file {dag_filename} already exists with a different definition")

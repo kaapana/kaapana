@@ -212,6 +212,16 @@ class DataClient:
         response.raise_for_status()
         return response.json()
 
+    async def get_metadata_schema(self, key: str) -> Optional[dict]:
+        """The JSON schema registered for a metadata key, None if there is none."""
+        response = await request_with_retries(
+            self._client, "GET", f"{self.base_url}/metadata/keys/{key}", retries=self.retries
+        )
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        return response.json()["schema"]
+
     async def create_entity(self, entity: dict) -> dict:
         """Create an entity; the server mints ``id`` when omitted and answers 409 if it already exists."""
         response = await request_with_retries(

@@ -170,6 +170,29 @@ async def test_list_metadata_keys_gets_the_registered_keys():
     assert captured == {"method": "GET", "path": "/v1/metadata/keys"}
 
 
+async def test_get_metadata_schema_answers_the_schema_or_none_for_an_unknown_key():
+    paths = []
+    schema = {"type": "object"}
+
+    def handler(request):
+        paths.append(request.url.path)
+        if request.url.path.endswith("/model"):
+            return httpx.Response(200, json={"key": "model", "schema": schema})
+        return httpx.Response(404, json={"detail": "Metadata schema not found"})
+
+    async with _client(handler) as client:
+        assert await client.get_metadata_schema("model") == schema
+        assert await client.get_metadata_schema("other") is None
+
+    assert paths == ["/v1/metadata/keys/model", "/v1/metadata/keys/other"]
+
+
+async def test_get_metadata_schema_raises_any_other_refusal():
+    async with _client(lambda request: httpx.Response(403, json={"detail": "no"})) as client:
+        with pytest.raises(httpx.HTTPStatusError):
+            await client.get_metadata_schema("model")
+
+
 async def test_create_entity_and_attach_metadata():
     seen = []
 

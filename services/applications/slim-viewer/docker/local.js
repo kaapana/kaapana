@@ -3,7 +3,7 @@ console.log("Hostname: "+hostname)
 
 // The viewer URL decides the project scope: served under
 // /project/<id>/slim (the portal-ui shell links it that way), DICOMweb
-// requests target the project-scoped dicom-web-filter route. Without the
+// requests target the project-scoped dicomweb-api route. Without the
 // prefix the plain, unscoped route is used.
 var projectPrefix = (window.location.pathname.match(/^\/project\/[^/]+/) || [""])[0];
 console.log("Project prefix: " + (projectPrefix || "(none)"));
@@ -14,7 +14,9 @@ window.config = {
   servers: [
     {
       id: "local",
-      url: "https://"+hostname+projectPrefix+"/dicom-web-filter",
+      url: "https://"+hostname+projectPrefix+"/dicomweb-api",
+      // Saves POST to this url too. dicomweb-api is read-only and nothing takes
+      // them yet, so a save fails.
       write: true
     }
   ],

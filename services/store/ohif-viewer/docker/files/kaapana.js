@@ -5,11 +5,11 @@ console.log("Mode: " + mode)
 
 // The viewer URL decides the project scope: served under
 // /project/<id>/ohif/ (the portal-ui shell links it that way), DICOMweb
-// requests target the project-scoped dicom-web-filter route. Without the
+// requests target the project-scoped dicomweb-api route. Without the
 // prefix the plain, unscoped route is used.
 var projectPrefix = (window.location.pathname.match(/^\/project\/[^/]+/) || [""])[0];
 console.log("Project prefix: " + (projectPrefix || "(none)"));
-var dicomWebFilterRoot = "https://" + hostname + projectPrefix + "/dicom-web-filter";
+var dicomwebApiRoot = "https://" + hostname + projectPrefix + "/dicomweb-api";
 
 const hotkeys = [
   {
@@ -112,12 +112,12 @@ const sharedDataSources = [
     namespace: "@ohif/extension-default.dataSourcesModule.dicomweb",
     sourceName: "dicomweb",
     configuration: {
-      name: "DicomWebFilter",
-      qidoRoot: dicomWebFilterRoot,
-      wadoRoot: dicomWebFilterRoot,
-      stowRoot: dicomWebFilterRoot,
+      name: "DicomwebApi",
+      qidoRoot: dicomwebApiRoot,
+      // Saves POST to wadoRoot too (stowRoot is never read). dicomweb-api is
+      // read-only and nothing takes them yet, so a save fails.
+      wadoRoot: dicomwebApiRoot,
       qidoSupportsIncludeField: true,
-      supportsReject: true,
       imageRendering: "wadors",
       thumbnailRendering: "wadors",
       enableStudyLazyLoad: true,

@@ -208,7 +208,7 @@ async def update_workflow(
     current = crud.latest_revision(db_workflow)
 
     # Submit the new revision to the engine whenever a versioned field changed (definition / parameters / labels)
-    # Any of them appends a new revision, and the Airflow dag_id is based on (title, increment), so the matching DAG file must be (re-)registered for that new increment
+    # Any of them appends a new revision, and the Airflow dag_id is based on (workflow id, increment), so the matching DAG file must be (re-)registered for that new increment
     versioned_change = (
         update.definition is not None or update.workflow_parameters is not None or update.labels is not None
     )

@@ -1,10 +1,12 @@
 import tempfile
 from datetime import UTC, datetime
+from itertools import groupby
+from operator import attrgetter
 from pathlib import Path
 from typing import NamedTuple
 
 from semver import Version
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, exists, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,18 +16,12 @@ from app.models import ApplicationVersion, EnabledApplication
 
 
 def _newest_first(versions: list[ApplicationVersion]) -> list[ApplicationVersion]:
+    # The database cannot order semantic versions, so the versions are ordered here.
     return sorted(versions, key=lambda version: Version.parse(version.version), reverse=True)
 
 
-async def _versions(db: AsyncSession, application_id: str | None = None) -> list[ApplicationVersion]:
-    query = select(ApplicationVersion)
-    if application_id is not None:
-        query = query.where(ApplicationVersion.application_id == application_id)
-    return list((await db.scalars(query)).all())
-
-
-def _application(versions: list[ApplicationVersion], enabled_project_ids: list[str]) -> schemas.Application:
-    newest, *_ = registered = _newest_first(versions)
+def _describe_application(versions: list[ApplicationVersion], enabled_project_ids: list[str]) -> schemas.Application:
+    newest, *_ = versions = _newest_first(versions)
     content = schemas.HelmChartContent.model_validate(newest.content)
     return schemas.Application(
         id=newest.application_id,
@@ -33,9 +29,14 @@ def _application(versions: list[ApplicationVersion], enabled_project_ids: list[s
         description=content.description,
         multi_deployable=content.multi_deployable,
         latest_version=newest.version,
-        versions=[version.version for version in registered],
-        enabled_project_ids=sorted(enabled_project_ids),
+        versions=[version.version for version in versions],
+        enabled_project_ids=enabled_project_ids,
     )
+
+
+async def _require_application(db: AsyncSession, application_id: str) -> None:
+    if not await db.scalar(select(exists().where(ApplicationVersion.application_id == application_id))):
+        raise NotFoundError(f"The application '{application_id}' does not exist.")
 
 
 class Registered(NamedTuple):
@@ -69,26 +70,29 @@ async def register_version(db: AsyncSession, application_id: str, version: str, 
         try:
             await db.flush()
         except IntegrityError:
-            # The version exists already. There is no check before the insert, because a second
-            # request could arrive between the check and the insert. The primary key decides
-            # which request is first.
+            # The primary key refused the insert, so this version is already registered. There is no
+            # lookup before the insert, because a second request could arrive between the two.
             await db.rollback()
             stored = await db.get(ApplicationVersion, (application_id, version))
             if stored is None:
                 # The version was deregistered in the meantime, so the insert is tried again.
                 continue
-            if stored.digest != new.digest:
+            if stored.digest != digest:
                 raise ConflictError(
                     f"Another content or chart is already registered as version '{version}' of '{application_id}'. "
                     "A changed content or chart needs a new version."
                 ) from None
             return Registered(stored, created=False)
-        count = await db.scalar(
-            select(func.count())
-            .select_from(ApplicationVersion)
-            .where(ApplicationVersion.application_id == application_id)
+
+        # The version of this request is inserted already, so the query looks for any other version.
+        is_new_application = not await db.scalar(
+            select(
+                exists().where(
+                    ApplicationVersion.application_id == application_id, ApplicationVersion.version != version
+                )
+            )
         )
-        if count == 1:
+        if is_new_application:
             # TODO: Is this the wanted behavior ?
             # Removes enablements left over from a deregistered application with the same id.
             await db.execute(delete(EnabledApplication).where(EnabledApplication.application_id == application_id))
@@ -113,46 +117,55 @@ async def get_version(db: AsyncSession, application_id: str, version: str) -> Ap
 
 
 async def list_versions(db: AsyncSession, application_id: str) -> list[ApplicationVersion]:
-    versions = await _versions(db, application_id)
-    if not versions:
+    versions = await db.scalars(select(ApplicationVersion).where(ApplicationVersion.application_id == application_id))
+    if not (versions := versions.all()):
         raise NotFoundError(f"The application '{application_id}' does not exist.")
     return _newest_first(versions)
 
 
+async def get_application(db: AsyncSession, application_id: str) -> schemas.Application:
+    versions = await list_versions(db, application_id)
+    enabled_project_ids = await db.scalars(
+        select(EnabledApplication.project_id)
+        .where(EnabledApplication.application_id == application_id)
+        .order_by(EnabledApplication.project_id)
+    )
+    return _describe_application(versions, list(enabled_project_ids))
+
+
 async def list_applications(db: AsyncSession, project_id: str | None = None) -> list[schemas.Application]:
-    versions_by_application: dict[str, list[ApplicationVersion]] = {}
-    for version in await _versions(db):
-        versions_by_application.setdefault(version.application_id, []).append(version)
-    projects_by_application: dict[str, list[str]] = {}
-    for enabled in (await db.scalars(select(EnabledApplication))).all():
-        projects_by_application.setdefault(enabled.application_id, []).append(enabled.project_id)
+    versions = select(ApplicationVersion).order_by(ApplicationVersion.application_id)
+    enabled_applications = select(EnabledApplication).order_by(
+        EnabledApplication.application_id, EnabledApplication.project_id
+    )
+    if project_id is not None:
+        enabled_in_project = select(EnabledApplication.application_id).where(
+            EnabledApplication.project_id == project_id
+        )
+        versions = versions.where(ApplicationVersion.application_id.in_(enabled_in_project))
+        enabled_applications = enabled_applications.where(EnabledApplication.application_id.in_(enabled_in_project))
+    enabled_project_ids = {
+        application_id: [enabled.project_id for enabled in group]
+        for application_id, group in groupby(await db.scalars(enabled_applications), key=attrgetter("application_id"))
+    }
     return [
-        _application(versions, projects_by_application.get(application_id, []))
-        for application_id, versions in sorted(versions_by_application.items())
-        if project_id is None or project_id in projects_by_application.get(application_id, [])
+        _describe_application(list(group), enabled_project_ids.get(application_id, []))
+        for application_id, group in groupby(await db.scalars(versions), key=attrgetter("application_id"))
     ]
 
 
-async def get_application(db: AsyncSession, application_id: str) -> schemas.Application:
-    for application in await list_applications(db):
-        if application.id == application_id:
-            return application
-    raise NotFoundError(f"The application '{application_id}' does not exist.")
-
-
 async def enable(db: AsyncSession, project_id: str, application_id: str) -> None:
-    await get_application(db, application_id)
-    if await db.get(EnabledApplication, (project_id, application_id)) is None:
-        db.add(EnabledApplication(project_id=project_id, application_id=application_id))
-        try:
-            await db.commit()
-        except IntegrityError:
-            # A second request enabled the application at the same time, which is the wanted state.
-            await db.rollback()
+    await _require_application(db, application_id)
+    await db.merge(EnabledApplication(project_id=project_id, application_id=application_id))
+    try:
+        await db.commit()
+    except IntegrityError:
+        # A second request inserted the row at the same moment, which is the wanted state.
+        await db.rollback()
 
 
 async def disable(db: AsyncSession, project_id: str, application_id: str) -> None:
-    await get_application(db, application_id)
+    await _require_application(db, application_id)
     await db.execute(
         delete(EnabledApplication).where(
             EnabledApplication.project_id == project_id, EnabledApplication.application_id == application_id

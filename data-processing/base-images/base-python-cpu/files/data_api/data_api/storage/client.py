@@ -64,7 +64,8 @@ class StorageClient:
         async with StorageClient(access_token=get_token, project=project_id) as storage:
             await storage.download_entities(ids, "/out")
 
-    ``access_token`` and ``project`` as for ``DataClient``.
+    ``access_token``, ``project`` and ``retries`` as for ``DataClient``; ``download_entities``
+    takes a budget of its own.
     """
 
     def __init__(
@@ -77,11 +78,13 @@ class StorageClient:
         connect_timeout: float = 10.0,
         read_timeout: float = 120.0,
         transport: Optional[httpx.AsyncBaseTransport] = None,
+        retries: int = RETRIES,
     ):
         # storage-api root; "/v1/..." is appended by the methods.
         self.base_url = (base_url or default_storage_api_url()).rstrip("/")
         self.access_token = access_token
         self.timeout = timeout
+        self.retries = retries
         # ``timeout`` bounds writes and pool waits only. The read timeout is per
         # chunk, so it caps the silence between bytes, not the transfer: a peer
         # that vanished without a TCP reset (a force-deleted pod) is detected in
@@ -183,13 +186,16 @@ class StorageClient:
             "POST",
             f"{self.base_url}/v1/entities/{entity_id}/locations",
             json={"store": store, "locator": locator},
+            retries=self.retries,
         )
         response.raise_for_status()
         return response.json()
 
     async def locations(self, entity_id: str) -> List[dict]:
         """The locations recorded for ``entity_id``."""
-        response = await request_with_retries(self._client, "GET", f"{self.base_url}/v1/entities/{entity_id}/locations")
+        response = await request_with_retries(
+            self._client, "GET", f"{self.base_url}/v1/entities/{entity_id}/locations", retries=self.retries
+        )
         response.raise_for_status()
         return response.json()
 

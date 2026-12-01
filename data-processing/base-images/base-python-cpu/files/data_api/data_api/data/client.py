@@ -13,6 +13,7 @@ from typing import Any, Callable, Dict, List, Optional, Union
 import httpx
 
 from data_api._http import (
+    RETRIES,
     default_data_api_url,
     project_headers,
     request_with_retries,
@@ -34,7 +35,8 @@ class DataClient:
             ids = await data.query_index(where={...})
 
     ``access_token`` is a token or a callable returning one (see ``token_auth``); ``project`` narrows
-    every request to that project.
+    every request to that project; ``retries`` is how often a request is resent after a transport error or a
+    429/5xx answer (see ``request_with_retries``).
     """
 
     def __init__(
@@ -45,10 +47,12 @@ class DataClient:
         *,
         project: Optional[str] = None,
         transport: Optional[httpx.AsyncBaseTransport] = None,
+        retries: int = RETRIES,
     ):
         self.base_url = (base_url or default_data_api_url()).rstrip("/")
         self.access_token = access_token
         self.timeout = timeout
+        self.retries = retries
         self._client = httpx.AsyncClient(
             timeout=timeout,
             auth=token_auth(access_token),
@@ -82,7 +86,9 @@ class DataClient:
             payload["cursor"] = cursor
         if metadata_keys is not None:
             payload["metadata_keys"] = metadata_keys
-        response = await request_with_retries(self._client, "POST", f"{self.base_url}/entities/query", json=payload)
+        response = await request_with_retries(
+            self._client, "POST", f"{self.base_url}/entities/query", json=payload, retries=self.retries
+        )
         response.raise_for_status()
         return response.json()
 
@@ -113,7 +119,7 @@ class DataClient:
         if sort is not None:
             payload["sort"] = sort
         response = await request_with_retries(
-            self._client, "POST", f"{self.base_url}/entities/query/aggregate", json=payload
+            self._client, "POST", f"{self.base_url}/entities/query/aggregate", json=payload, retries=self.retries
         )
         response.raise_for_status()
         return response.json()
@@ -135,6 +141,7 @@ class DataClient:
                 "POST",
                 f"{self.base_url}/entities/query/index",
                 json=payload,
+                retries=self.retries,
             )
             response.raise_for_status()
             data = response.json()
@@ -154,7 +161,7 @@ class DataClient:
             # httpx sends no parameter for an empty list, which would ask for all metadata; "" is no key.
             params = {"metadata_keys": metadata_keys or [""]}
         response = await request_with_retries(
-            self._client, "GET", f"{self.base_url}/entities/{entity_id}", params=params
+            self._client, "GET", f"{self.base_url}/entities/{entity_id}", params=params, retries=self.retries
         )
         response.raise_for_status()
         return response.json()
@@ -191,20 +198,24 @@ class DataClient:
 
         ``POST /metadata/keys/{key}`` is register-or-replace, so this is idempotent.
         """
-        response = await request_with_retries(self._client, "POST", f"{self.base_url}/metadata/keys/{key}", json=schema)
+        response = await request_with_retries(
+            self._client, "POST", f"{self.base_url}/metadata/keys/{key}", json=schema, retries=self.retries
+        )
         response.raise_for_status()
         return response.json()
 
     async def list_metadata_keys(self) -> List[str]:
         """Return the metadata keys that have a registered schema."""
-        response = await request_with_retries(self._client, "GET", f"{self.base_url}/metadata/keys")
+        response = await request_with_retries(
+            self._client, "GET", f"{self.base_url}/metadata/keys", retries=self.retries
+        )
         response.raise_for_status()
         return response.json()
 
     async def create_entity(self, entity: dict) -> dict:
         """Create an entity; the server mints ``id`` when omitted and answers 409 if it already exists."""
         response = await request_with_retries(
-            self._client, "POST", f"{self.base_url}/entities", json=entity, idempotent=False
+            self._client, "POST", f"{self.base_url}/entities", json=entity, idempotent=False, retries=self.retries
         )
         response.raise_for_status()
         return response.json()
@@ -225,7 +236,9 @@ class DataClient:
         errors (the endpoint is idempotent on ``where``).
         """
         payload = {"where": where, "entity": entity}
-        response = await request_with_retries(self._client, "POST", f"{self.base_url}/entities/ensure", json=payload)
+        response = await request_with_retries(
+            self._client, "POST", f"{self.base_url}/entities/ensure", json=payload, retries=self.retries
+        )
         response.raise_for_status()
         return response.json()
 
@@ -246,6 +259,7 @@ class DataClient:
             "POST",
             f"{self.base_url}/entities/{entity_id}/metadata",
             json=payload,
+            retries=self.retries,
         )
         response.raise_for_status()
         return response.json()
@@ -277,6 +291,7 @@ class DataClient:
             "POST",
             f"{self.base_url}/entities/{source_id}/links",
             json=payload,
+            retries=self.retries,
         )
         response.raise_for_status()
         return response.json()

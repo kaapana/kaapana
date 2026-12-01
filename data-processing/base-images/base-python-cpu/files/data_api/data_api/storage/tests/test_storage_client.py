@@ -395,6 +395,21 @@ async def test_locations_lists_the_entitys_locations():
     assert (request.method, request.url.path) == ("GET", "/v1/entities/e-1/locations")
 
 
+async def test_the_retry_budget_is_the_clients_own(monkeypatch):
+    monkeypatch.setattr("data_api._http.backoff_delay", lambda attempt, factor: 0)
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(503)
+
+    async with StorageClient(base_url="http://s", retries=1, transport=httpx.MockTransport(handler)) as storage:
+        with pytest.raises(httpx.HTTPStatusError):
+            await storage.locations("e-1")
+
+    assert len(calls) == 2
+
+
 async def test_token_callable_and_project_reach_every_request(tmp_path):
     project = "4f1c2a9e-0000-4000-8000-000000000001"
     tokens = iter(["tok-1", "tok-2"])

@@ -368,6 +368,20 @@ async def test_request_reraises_the_last_transport_error_after_the_budget(sleeps
     assert exc_info.value is raised[-1]
 
 
+async def test_the_retry_budget_is_the_clients_own(sleeps):
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(503)
+
+    async with DataClient(base_url="http://data-api/v1", retries=1, transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(httpx.HTTPStatusError):
+            await client.get_entity("e1")
+
+    assert len(calls) == 2
+
+
 @pytest.mark.parametrize(
     "pick, expected",
     [(min, [1.0, 2.0, 4.0, 8.0, 15.0, 15.0]), (max, [2.0, 4.0, 8.0, 16.0, 30.0, 30.0])],

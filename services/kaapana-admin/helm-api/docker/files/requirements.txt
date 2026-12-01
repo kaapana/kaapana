@@ -4,3 +4,4 @@ SQLAlchemy==2.0.41
 asyncpg==0.30.0
 pydantic_settings==2.10.1
 alembic==1.16.4
+semver==3.0.4

@@ -90,7 +90,9 @@ spec:
 {{- end }}
       volumes:
         - name: tmp
-          emptyDir: {}
+          # The root filesystem is read-only, so a registration unpacks its archive into this volume.
+          emptyDir:
+            sizeLimit: 1Gi
 {{- if .Values.global.dev_files }}
         - name: helm-api-dev
           persistentVolumeClaim:

@@ -26,6 +26,13 @@ async def test_database_health_answers_503_when_the_database_does_not_answer(cli
     assert response.json() == {"detail": "The database does not answer."}
 
 
+async def test_database_health(client):
+    response = await client.get("/v1/health/db")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+
 async def test_content_schema_describes_helm_chart_content_json(client):
     schema = (await client.get("/v1/helm-chart-content-schema")).json()
 
@@ -37,13 +44,11 @@ async def test_content_schema_describes_helm_chart_content_json(client):
 @pytest.mark.parametrize(
     ("method", "path", "body"),
     [
-        ("GET", "/v1/applications", None),
-        ("PUT", "/v1/applications/jupyterlab/versions/4.3.0", None),
-        ("DELETE", "/v1/applications/jupyterlab/versions/4.3.0", None),
         ("POST", "/v1/releases/dry-run", examples.DEPLOY_REQUEST),
         ("POST", "/v1/releases", examples.DEPLOY_REQUEST),
         ("GET", "/v1/releases", None),
-        ("PUT", "/v1/projects/project-1/enabled-applications/jupyterlab", None),
+        ("GET", "/v1/releases/7c1e4b9a-2f6d-4a83-b0c5-9e8d3f1a6b24", None),
+        ("DELETE", "/v1/releases/7c1e4b9a-2f6d-4a83-b0c5-9e8d3f1a6b24", None),
     ],
 )
 async def test_a_route_without_implementation_answers_501(client, method, path, body):

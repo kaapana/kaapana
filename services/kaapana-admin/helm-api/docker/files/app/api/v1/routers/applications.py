@@ -1,8 +1,11 @@
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.v1.routers import NotImplementedYet
+from app import applications
+from app.dependencies import get_db
+from app.errors import PayloadTooLargeError, UnsupportedMediaTypeError
 from app.schemas import Application, ApplicationVersion, Error, HelmChartContent
 
 router = APIRouter(tags=["Applications"])
@@ -14,14 +17,28 @@ REGISTRATION_LOCATION = {
 }
 
 CHART_ARCHIVE_TYPE = "application/gzip"
+MAX_CHART_ARCHIVE_BYTES = 2 * 1024 * 1024
+
+
+async def read_chart_archive(request: Request) -> bytes:
+    media_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
+    if media_type != CHART_ARCHIVE_TYPE:
+        raise UnsupportedMediaTypeError(f"The body must be a tar.gz archive sent as '{CHART_ARCHIVE_TYPE}'.")
+    archive = bytearray()
+    async for chunk in request.stream():
+        archive += chunk
+        if len(archive) > MAX_CHART_ARCHIVE_BYTES:
+            raise PayloadTooLargeError(f"The archive is larger than {MAX_CHART_ARCHIVE_BYTES // 2**20} MiB.")
+    return bytes(archive)
 
 
 @router.get("/applications")
-def list_applications(
+async def list_applications(
     project_id: Annotated[
         str | None,
         Query(description="Only applications that are enabled in this project."),
     ] = None,
+    db: AsyncSession = Depends(get_db),
 ) -> list[Application]:
     """List the applications that have at least one registered version.
 
@@ -33,37 +50,39 @@ def list_applications(
     so they see none. The Helm API takes the projects of the caller and the rights in
     them from the access token.
     """
-    raise NotImplementedYet
+    return await applications.list_applications(db, project_id)
 
 
 @router.get("/applications/{application_id}", responses={404: {"model": Error}})
-def get_application(application_id: str) -> Application:
+async def get_application(application_id: str, db: AsyncSession = Depends(get_db)) -> Application:
     """Get one application with its registered versions."""
-    raise NotImplementedYet
+    return await applications.get_application(db, application_id)
 
 
 @router.get("/applications/{application_id}/versions", responses={404: {"model": Error}})
-def list_versions(
+async def list_versions(
     application_id: str,
     include_deregistered: Annotated[
         bool, Query(description="Also list deregistered versions. This has no effect yet.")
     ] = False,
+    db: AsyncSession = Depends(get_db),
 ) -> list[ApplicationVersion]:
     """List the versions of an application, newest first.
 
     Several versions of one application can be registered at the same time.
     """
-    raise NotImplementedYet
+    # A deregistered version is deleted for now, so `include_deregistered` changes nothing.
+    return await applications.list_versions(db, application_id)
 
 
 @router.get("/applications/{application_id}/versions/{version}", responses={404: {"model": Error}})
-def get_version(application_id: str, version: str) -> ApplicationVersion:
+async def get_version(application_id: str, version: str, db: AsyncSession = Depends(get_db)) -> ApplicationVersion:
     """Get one version with its deploy parameters.
 
     `content.parameters` declares which values a deploy accepts, with their types, limits and
     defaults.
     """
-    raise NotImplementedYet
+    return await applications.get_version(db, application_id, version)
 
 
 @router.put(
@@ -95,7 +114,13 @@ def get_version(application_id: str, version: str) -> ApplicationVersion:
         415: {"model": Error, "description": "The body is not sent as `application/gzip`."},
     },
 )
-def register_version(application_id: str, version: str) -> ApplicationVersion:
+async def register_version(
+    application_id: str,
+    version: str,
+    chart_archive: Annotated[bytes, Depends(read_chart_archive)],
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+) -> ApplicationVersion:
     """Register a version of a helm-chart content. The Extension Manager calls this when it installs an extension.
 
     The body is the folder `helm-chart-content` of the extension as a tar.gz archive, sent as
@@ -126,14 +151,18 @@ def register_version(application_id: str, version: str) -> ApplicationVersion:
 
     A newly registered application is disabled in all projects.
     """
-    raise NotImplementedYet
+    stored, created = await applications.register_version(db, application_id, version, chart_archive)
+    if not created:
+        response.status_code = status.HTTP_200_OK
+    response.headers["Location"] = f"/applications/{application_id}/versions/{version}"
+    return stored
 
 
 @router.delete(
     "/applications/{application_id}/versions/{version}",
     status_code=status.HTTP_204_NO_CONTENT,
 )
-def deregister_version(application_id: str, version: str) -> None:
+async def deregister_version(application_id: str, version: str, db: AsyncSession = Depends(get_db)) -> None:
     """Deregister a version. The Extension Manager calls this when it uninstalls the extension.
 
     The version can no longer be deployed. Its releases keep running and are marked with
@@ -144,7 +173,7 @@ def deregister_version(application_id: str, version: str) -> None:
     registers the same version for several extensions must deregister it only when the last of
     them is uninstalled.
     """
-    raise NotImplementedYet
+    await applications.deregister_version(db, application_id, version)
 
 
 @router.get("/helm-chart-content-schema")

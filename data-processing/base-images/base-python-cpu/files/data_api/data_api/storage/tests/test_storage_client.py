@@ -395,6 +395,22 @@ async def test_locations_lists_the_entitys_locations():
     assert (request.method, request.url.path) == ("GET", "/v1/entities/e-1/locations")
 
 
+async def test_a_503_that_says_when_to_come_back_is_not_resent(monkeypatch):
+    monkeypatch.setattr("data_api._http.backoff_delay", lambda attempt, factor: 0)
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(503, headers={"Retry-After": "30"}, json={"detail": "busy"})
+
+    async with StorageClient(base_url="http://s", transport=httpx.MockTransport(handler)) as storage:
+        with pytest.raises(httpx.HTTPStatusError) as listed:
+            await storage.locations("e-1")
+
+    assert len(calls) == 1
+    assert listed.value.response.headers["retry-after"] == "30"
+
+
 async def test_the_retry_budget_is_the_clients_own(monkeypatch):
     monkeypatch.setattr("data_api._http.backoff_delay", lambda attempt, factor: 0)
     calls = []

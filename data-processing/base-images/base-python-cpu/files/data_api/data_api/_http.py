@@ -28,6 +28,15 @@ _MAX_DELAY = 30.0
 _NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
 
+def resendable(response: httpx.Response) -> bool:
+    """Whether an answer is worth resending: a 429 or 5xx, but not a 503 that says when to come back (Retry-After).
+    A resend sooner would ignore it and waiting it out would hold an interactive caller as long, so the caller
+    decides."""
+    return response.status_code in _RETRY_STATUS and not (
+        response.status_code == 503 and "retry-after" in response.headers
+    )
+
+
 def backoff_delay(attempt: int, factor: float) -> float:
     """Capped exponential delay, randomised so clients that failed together do not retry in lockstep."""
     delay = min(_MAX_DELAY, factor * 2**attempt)
@@ -92,7 +101,7 @@ async def request_with_retries(
     idempotent: bool = True,
     **kwargs,
 ) -> httpx.Response:
-    """Issue a request, retrying transport errors and 429/5xx with jittered exponential backoff.
+    """Issue a request, retrying transport errors and ``resendable`` answers with jittered exponential backoff.
 
     Only safe for idempotent/replayable payloads (JSON bodies) — do NOT use for
     streamed file uploads, whose body would be consumed on the first attempt.
@@ -116,7 +125,7 @@ async def request_with_retries(
                 raise
             reason = type(exc).__name__
         else:
-            if response.status_code not in _RETRY_STATUS or attempt == retries:
+            if not resendable(response) or attempt == retries:
                 return response
             reason = response.status_code
         delay = backoff_delay(attempt, backoff_factor)

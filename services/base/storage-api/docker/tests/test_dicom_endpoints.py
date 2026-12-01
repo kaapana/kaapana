@@ -14,6 +14,7 @@ from app.api.v1.dicom import (
     retrieve_dicom_bulkdata,
     retrieve_dicom_frames,
     retrieve_dicom_instance,
+    retrieve_dicom_rendered,
     retrieve_dicom_series,
 )
 from app.main import app
@@ -54,6 +55,7 @@ _BULK = "00400275/0/00091011"  # a bulk data element in a sequence item
 _RETRIEVES = {
     f"instances/{_SOP}/frames/1,3": f"{_INSTANCE_URL}/frames/1,3",
     f"instances/{_SOP}/bulkdata/{_BULK}": f"{_INSTANCE_URL}/bulkdata/{_BULK}",
+    f"instances/{_SOP}/rendered": f"{_INSTANCE_URL}/rendered",
     f"instances/{_SOP}": _INSTANCE_URL,
     "": _SERIES_URL,
 }
@@ -317,9 +319,10 @@ def test_a_retrieve_is_a_multipart_of_what_is_stored(series, read, media_type, p
         "instances/1.2.3.9/metadata",
         "instances/1.2.3.9/frames/1",
         f"instances/1.2.3.9/bulkdata/{_BULK}",
+        "instances/1.2.3.9/rendered",
         "instances/1.2.3.9",
     ],
-    ids=["metadata", "frames", "bulkdata", "instance"],
+    ids=["metadata", "frames", "bulkdata", "rendered", "instance"],
 )
 def test_a_read_of_an_instance_the_series_does_not_have_is_404(series, read):
     resp = _read(read)
@@ -621,7 +624,7 @@ def test_metadata_of_an_instance_the_pacs_does_not_have_is_404(dicomweb, status,
     assert (resp.status_code, resp.json()) == (404, {"detail": "No instance 1.2.3.9 in series 1.2.3"})
 
 
-@pytest.mark.parametrize("read, url", _RETRIEVES.items(), ids=["frames", "bulkdata", "instance", "series"])
+@pytest.mark.parametrize("read, url", _RETRIEVES.items(), ids=["frames", "bulkdata", "rendered", "instance", "series"])
 def test_a_retrieve_streams_the_pacs_answer_in_its_media_type(dicomweb, read, url):
     content_type = 'multipart/related; type="application/octet-stream"; transfer-syntax=*; boundary=Frames'
     dicomweb.answers[url] = (200, content_type, _Raw(b"--Frames\r\n", b"pixels", b"\r\n--Frames--\r\n"))
@@ -656,6 +659,25 @@ def test_a_retrieve_without_accept_adds_none_so_the_http_library_default_applies
     assert dicomweb.requests[0]["headers"] is None
 
 
+_PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"  # the start of a PNG file
+_RENDERING = {"viewport": "512,512", "window": "40,400,linear", "quality": "90", "annotation": "patient"}
+
+
+@pytest.mark.parametrize("params", [None, _RENDERING], ids=["as-slim-asks", "rendering-parameters"])
+def test_a_rendered_instance_is_the_pacs_image_as_it_sends_it_asked_for_without_parameters(dicomweb, params):
+    url = f"{_INSTANCE_URL}/rendered"
+    dicomweb.answers[url] = (200, "image/png", _Raw(_PNG[:5], _PNG[5:]))
+
+    resp = _read(f"instances/{_SOP}/rendered", headers={"Accept": "image/png"}, params=params)
+
+    assert (resp.status_code, resp.headers["content-type"], resp.content) == (200, "image/png", _PNG)
+    assert (resp.headers["content-disposition"], resp.headers["x-content-type-options"]) == ("attachment", "nosniff")
+    assert dicomweb.requests == [
+        {"url": url, "params": None, "headers": {"Accept": "image/png"}, "stream": True, "allow_redirects": True}
+    ]
+    assert [session.closed for session in dicomweb.sessions] == [True]
+
+
 @pytest.mark.parametrize(
     "answer, status, detail",
     [
@@ -668,7 +690,7 @@ def test_a_retrieve_without_accept_adds_none_so_the_http_library_default_applies
     ],
     ids=["404", "406", "206", "400", "5xx", "unreachable"],
 )
-@pytest.mark.parametrize("read, url", _RETRIEVES.items(), ids=["frames", "bulkdata", "instance", "series"])
+@pytest.mark.parametrize("read, url", _RETRIEVES.items(), ids=["frames", "bulkdata", "rendered", "instance", "series"])
 def test_a_retrieve_maps_the_pacs_answer_and_closes_it(dicomweb, read, url, answer, status, detail):
     raw = _Raw(b"answer")
     dicomweb.answers[url] = (answer, "text/plain", raw) if isinstance(answer, int) else (200, "", answer)
@@ -683,12 +705,23 @@ def test_a_retrieve_maps_the_pacs_answer_and_closes_it(dicomweb, read, url, answ
     assert raw.closed is isinstance(answer, int)
 
 
-def test_a_retrieve_passes_each_chunk_of_the_pacs_answer_on_as_read(dicomweb, stores):
+@pytest.mark.parametrize(
+    "url, route",
+    [
+        (_SERIES_URL, lambda stores: retrieve_dicom_series(UUID(ENTITY), None, admin_access(), ListSession(), stores)),
+        (
+            f"{_INSTANCE_URL}/rendered",
+            lambda stores: retrieve_dicom_rendered(UUID(ENTITY), _SOP, None, admin_access(), ListSession(), stores),
+        ),
+    ],
+    ids=["series", "rendered"],
+)
+def test_a_retrieve_passes_each_chunk_of_the_pacs_answer_on_as_read(dicomweb, stores, url, route):
     raw = _Raw(b"--B\r\n", b"instance", b"\r\n--B--\r\n")
-    dicomweb.answers[_SERIES_URL] = (200, _MULTIPART, raw)
+    dicomweb.answers[url] = (200, _MULTIPART, raw)
 
     async def scenario():
-        response = await retrieve_dicom_series(UUID(ENTITY), None, admin_access(), ListSession(), stores)
+        response = await route(stores)
         answered = raw.reads
         return answered, [chunk async for chunk in response.body_iterator]
 
@@ -734,6 +767,9 @@ _INVALID = [
     f"instances/{_SOP}/bulkdata/7FE0.0010",
     f"instances/{_SOP}/bulkdata/7FE00010%3Foffset=0",
     "instances/1..2/bulkdata/7FE00010",
+    "instances/1..2/rendered",
+    "instances/%2E%2E/rendered",
+    f"instances/{_LONGEST_UID}1/rendered",
 ]
 
 
@@ -770,7 +806,8 @@ def test_a_dicom_read_of_an_entity_data_api_does_not_return_is_404_without_a_sto
 def test_a_dicom_read_needs_data_read_in_the_entity_project(series, read, rights, status):
     resp = _read(read, TestClient(app, headers=headers(token("caller", **rights))))
 
-    assert resp.status_code == status
+    rendered_from_files = isinstance(series, _S3Series) and read.endswith("/rendered")  # refused past the access check
+    assert resp.status_code == (501 if rendered_from_files and status == 200 else status)
     if status == 403:
         assert resp.json() == {"detail": f"DATA_READ is not granted in project {PROJECT}"}
         assert series.calls() == []

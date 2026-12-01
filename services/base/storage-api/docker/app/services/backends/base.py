@@ -155,3 +155,8 @@ class DicomReader:
 
     def retrieve_bulkdata(self, instance, path: str, accept: Optional[str]) -> Tuple[str, Iterator[bytes]]:
         raise NotImplementedError
+
+    def retrieve_rendered(self, instance, accept: Optional[str]) -> Tuple[str, Iterator[bytes]]:
+        """The instance rendered as an image by the store's defaults; a 501 ``StorageError`` from a store that has
+        no renderer."""
+        raise NotImplementedError

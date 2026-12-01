@@ -402,6 +402,11 @@ class PacsBackend(StorageBackend, DicomReader):
         url = f"{self._series_url(locator)}/instances/{sop_uid}/bulkdata/{path}"
         return _stream(url, accept, f"No bulk data {path} of instance {sop_uid} in series {locator.series_uid}")
 
+    def retrieve_rendered(self, instance: _Instance, accept: Optional[str]) -> Tuple[str, Iterator[bytes]]:
+        locator, sop_uid = instance
+        url = f"{self._series_url(locator)}/instances/{sop_uid}/rendered"
+        return _stream(url, accept, f"No instance {sop_uid} in series {locator.series_uid}")
+
     def store(
         self,
         prefix: Optional[str],

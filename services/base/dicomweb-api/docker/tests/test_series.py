@@ -34,12 +34,14 @@ _ROUTES = [
     "/instances/1.2.3.1/metadata",
     "/instances/1.2.3.1/frames/1,2",
     "/instances/1.2.3.1/bulkdata/7FE00010",
+    "/instances/1.2.3.1/rendered",
 ]
 _STREAMED = {
     "": "",
     "/instances/1.2.3.1": "instances/1.2.3.1",
     "/instances/1.2.3.1/frames/1,2": "instances/1.2.3.1/frames/1,2",
     "/instances/1.2.3.1/bulkdata/00400275/0/00420011": "instances/1.2.3.1/bulkdata/00400275/0/00420011",
+    "/instances/1.2.3.1/rendered": "instances/1.2.3.1/rendered",
 }
 _NOT_FOUND = (404, f"No series {SERIES} in study {STUDY}")
 
@@ -79,6 +81,7 @@ def test_every_route_needs_a_token_and_calls_no_service_without_one(storage_api,
         (f"{_BASE}/instances/1.2.3.1/bulkdata/7FE0%2F..%2Fx", "Invalid bulk data path '7FE0/../x'"),
         (f"{_BASE}/instances/1.2.3.1/bulkdata/7FE0//1", "Invalid bulk data path '7FE0//1'"),
         (f"{_BASE}/instances/1.2.3.1/bulkdata/7FE0%3Fx", "Invalid bulk data path '7FE0?x'"),
+        (f"{_BASE}/instances/1..3/rendered", "Invalid SOPInstanceUID '1..3'"),
     ],
 )
 def test_an_invalid_path_part_is_400_before_any_call(storage_api, data_api, path, detail) -> None:
@@ -179,6 +182,32 @@ def test_the_callers_accept_reaches_storage_api(storage_api) -> None:
     assert storage_api.requests[0].headers["accept"] == accept
 
 
+def test_a_rendered_instance_is_passed_on_as_sent_but_not_the_rendering_parameters(storage_api) -> None:
+    png = b"\x89PNG\r\n\x1a\n"
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        storage_api.requests.append(request)
+        return httpx.Response(200, headers={"Content-Type": "image/png", **UNTRUSTED}, content=png)
+
+    storage_api.handle = handle
+
+    response = _get(
+        "/instances/1.2.3.1/rendered",
+        headers={**_USER, "Accept": "image/png"},
+        params={"viewport": "512,512", "window": "40,400,linear", "quality": "90"},
+    )
+
+    assert (response.status_code, response.headers["content-type"], response.content) == (200, "image/png", png)
+    assert {name: response.headers[name] for name in UNTRUSTED} == UNTRUSTED
+    [request] = storage_api.requests
+    assert (request.url.path, request.url.query, request.headers["accept"]) == (
+        f"/v1/entities/{ENTITY}/dicom/instances/1.2.3.1/rendered",
+        b"",
+        "image/png",
+    )
+    assert storage_api.clients_closed == 1
+
+
 def test_no_accept_reaches_storage_api_if_the_caller_sent_none(storage_api) -> None:
     client = TestClient(app)
     del client.headers["accept"]
@@ -231,7 +260,8 @@ def _answer(storage_api, upstream: _Upstream) -> None:
     storage_api.handle = handle
 
 
-async def test_a_retrieve_passes_each_part_on_as_it_arrives_and_then_closes_storage_api(storage_api) -> None:
+@pytest.mark.parametrize("route", ["", "/instances/1.2.3.1/rendered"], ids=["series", "rendered"])
+async def test_a_retrieve_passes_each_part_on_as_it_arrives_and_then_closes_storage_api(storage_api, route) -> None:
     upstream = _Upstream(b"second")
     _answer(storage_api, upstream)
     received, sent = [], []
@@ -248,7 +278,7 @@ async def test_a_retrieve_passes_each_part_on_as_it_arrives_and_then_closes_stor
             upstream.go.set()
 
     # Buffering would wait for "second", which comes only once "first" has been sent.
-    await asyncio.wait_for(app(_scope(""), receive, send), 5)
+    await asyncio.wait_for(app(_scope(route), receive, send), 5)
 
     assert sent[0]["status"] == 200
     assert [message["body"] for message in sent[1:]] == [b"first", b"second", b""]
@@ -298,6 +328,7 @@ _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
         ((404, b"<html>Not Found</html>"), (404, None)),
         ((406, "The PACS answers in none of the media types of Accept: x"),) * 2,
         ((501, "DICOM reads from a store of type 'nfs' are not supported yet"),) * 2,
+        ((501, "Rendering is not available for a series stored as files"),) * 2,
         ((422, [{"loc": ["path", "entity_id"], "msg": "bad"}]), (422, "storage-api answered 422")),
         ((422, "Data API answered 422"), (422, "storage-api answered 422")),
         (UNSERVABLE, UNSERVABLE),
@@ -312,6 +343,7 @@ _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
         "no-json",
         "not-acceptable",
         "not-implemented",
+        "not-rendered",
         "list-detail",
         "other-422",
         "unservable-file",

@@ -166,3 +166,7 @@ class FileDicomReader(DicomReader):
             answer = dicom_file.bulkdata(_header(instance), path)
         _negotiate(accept, answer.media_type, answer.transfer_syntax)
         return dicom_file.multipart(answer)
+
+    def retrieve_rendered(self, instance: _Instance, accept: Optional[str]) -> Tuple[str, Iterator[bytes]]:
+        """Refused without a store call: the files are served as stored, nothing here decodes pixels."""
+        raise StorageError(501, "Rendering is not available for a series stored as files")

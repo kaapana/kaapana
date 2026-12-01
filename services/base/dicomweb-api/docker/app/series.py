@@ -348,3 +348,15 @@ async def retrieve_bulkdata(
     _check(_BULKDATA_PATH, path, "bulk data path")
     missing = _no_instance(study_uid, series_uid, sop_uid)
     return await _retrieve(request, access, study_uid, series_uid, f"instances/{sop_uid}/bulkdata/{path}", missing)
+
+
+@router.get("/instances/{sop_uid}/rendered")
+async def retrieve_rendered(
+    request: Request, study_uid: str, series_uid: str, sop_uid: str, access: Access = Depends(get_access)
+) -> StreamingResponse:
+    """One instance rendered as an image by the store, in the media type it negotiates from Accept; 501 for a series
+    stored as files. The rendering parameters (``viewport``, ``window``, ``quality``, ...) are ignored."""
+    _check_series(study_uid, series_uid)
+    _check(_UID, sop_uid, "SOPInstanceUID")
+    missing = _no_instance(study_uid, series_uid, sop_uid)
+    return await _retrieve(request, access, study_uid, series_uid, f"instances/{sop_uid}/rendered", missing)

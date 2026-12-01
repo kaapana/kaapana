@@ -26,7 +26,7 @@ def _storage_errors() -> Iterator[None]:
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except StorageError as exc:
-        if exc.status_code >= 500:
+        if exc.status_code >= 500 and exc.status_code != 501:  # 501: a read the store type lacks, no failure
             logger.warning("Store request failed: %s", exc.detail, exc_info=exc)
         raise HTTPException(status_code=exc.status_code, detail=exc.detail, headers=exc.headers)
 

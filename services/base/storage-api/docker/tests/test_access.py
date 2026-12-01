@@ -97,7 +97,7 @@ def test_every_route_but_health_refuses_a_missing_or_invalid_token(data_api, rou
 
 
 def test_the_route_list_covers_the_api() -> None:
-    assert len(V1_ROUTES) == 14
+    assert len(V1_ROUTES) == 15
     assert {tuple(route.tags) for route in V1_ROUTES if "/dicom" in route.path} == {("dicom",)}
     assert {tuple(route.tags) for route in V1_ROUTES if "/dicom" not in route.path} == {(), ("admin",)}
 

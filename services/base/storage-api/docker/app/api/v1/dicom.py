@@ -192,6 +192,30 @@ async def retrieve_dicom_bulkdata(
     )
 
 
+@router.get("/entities/{entity_id}/dicom/instances/{sop_instance_uid}/rendered")
+async def retrieve_dicom_rendered(
+    entity_id: UUID,
+    sop_instance_uid: str,
+    accept: Optional[str] = Header(None),
+    access: Access = Depends(get_access),
+    session: AsyncSession = Depends(get_async_db, scope="function"),  # as for ``download``
+    stores: Stores = Depends(get_stores),
+) -> StreamingResponse:
+    """Stream an instance of the entity's DICOM series rendered as an image by the store, in the media type it
+    negotiates from ``Accept``. The rendering parameters (``viewport``, ``window``, ``quality``, ``annotation``,
+    ``iccprofile``, ...) are ignored and not passed on: the store renders by its defaults. 501 for a series an S3
+    store holds, which has no renderer."""
+    _check(_SOP_UID, sop_instance_uid, "SOPInstanceUID")
+    return await _dicom_retrieve(
+        session,
+        stores,
+        entity_id,
+        access,
+        lambda backend, instance: backend.retrieve_rendered(instance, accept),
+        sop_instance_uid,
+    )
+
+
 @router.get("/entities/{entity_id}/dicom/instances/{sop_instance_uid}")
 async def retrieve_dicom_instance(
     entity_id: UUID,

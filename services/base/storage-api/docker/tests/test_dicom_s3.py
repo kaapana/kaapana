@@ -106,6 +106,19 @@ def test_the_store_calls_of_each_read(folder, read, calls):
     assert bool(whole) == (read in ("", f"instances/{_ONE}"))
 
 
+def test_a_rendered_instance_is_501_without_a_store_call_beyond_the_lookup_and_logs_no_failure(folder, caplog):
+    folder.objects = {_key(sop_uid): data for sop_uid, data in _MANY.items()}
+
+    resp = _read(f"instances/{_ONE}/rendered", headers={"Accept": "image/png"})
+
+    assert (resp.status_code, resp.json()) == (
+        501,
+        {"detail": "Rendering is not available for a series stored as files"},
+    )
+    assert folder.reads == [_HEAD]  # the HEAD that finds the instance, as for every instance read
+    assert "Store request failed" not in caplog.text
+
+
 def test_headers_are_read_a_bounded_number_at_a_time_and_answered_in_listing_order(folder, monkeypatch):
     many = {f"1.2.3.{n}": _instance(f"1.2.3.{n}") for n in range(10, 30)}
     folder.objects = {_key(sop_uid): data for sop_uid, data in many.items()}

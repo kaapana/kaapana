@@ -1,9 +1,11 @@
-"""The search requests OHIF and SLIM send, as they send them: none may be refused, and each answer must carry what
-the viewer reads. Their query strings are ``key=encodeURIComponent(value)``."""
+"""The search requests OHIF and SLIM send, and SLIM's request for a slide's label and overview images, as they send
+them: none may be refused, and each answer must carry what the viewer reads. Their query strings are
+``key=encodeURIComponent(value)``."""
 
 import re
 from urllib.parse import quote
 
+import httpx
 import pytest
 import tokens
 from app.main import app
@@ -210,3 +212,26 @@ def test_slim_instances_of_a_modality_in_a_study(storage_api, world, modality, i
 @pytest.mark.parametrize("modality, series", [("ANN", [f"{_S}.2"]), ("SEG", [f"{_S}.3"]), ("OT", [])])
 def test_slim_series_of_a_modality_in_a_study(modality, series) -> None:
     assert _uids(_get(f"/studies/{_S}/series", ("Modality", modality)), "0020000E") == series
+
+
+def test_slim_label_and_overview_images(storage_api, world) -> None:
+    png = b"\x89PNG\r\n\x1a\n"
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        storage_api.requests.append(request)
+        return httpx.Response(200, headers={"Content-Type": "image/png"}, content=png)
+
+    storage_api.handle = handle
+
+    # SLIM's only way to load them: no parameters, PNG.
+    response = TestClient(app).get(
+        f"/studies/{_S}/series/{_S}.1/instances/{_S}.1.2/rendered", headers={**_HEADERS, "Accept": "image/png"}
+    )
+
+    assert (response.status_code, response.headers["content-type"], response.content) == (200, "image/png", png)
+    [request] = storage_api.requests
+    assert (request.url.path, request.url.query, request.headers["accept"]) == (
+        f"/v1/entities/{world['S SM']['id']}/dicom/instances/{_S}.1.2/rendered",
+        b"",
+        "image/png",
+    )

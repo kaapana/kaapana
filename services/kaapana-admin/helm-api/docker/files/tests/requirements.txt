@@ -9,3 +9,4 @@ pytest-cov==7.1.0
 httpx==0.28.1
 semver==3.0.4
 aiosqlite==0.21.0
+PyYAML==6.0.3

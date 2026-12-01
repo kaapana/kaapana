@@ -84,7 +84,13 @@ class HelmChartContent(Strict):
 
     model_config = ConfigDict(json_schema_extra={"examples": [examples.HELM_CHART_CONTENT]})
 
-    name: str
+    name: str = Field(
+        max_length=44,
+        pattern=r"^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+        description="This is the id of the application. It consists of lowercase letters, digits and single hyphens, "
+        "and starts with a letter. It appears in URLs. A helm release name is built from the id, a hyphen and 8 "
+        "characters. Helm allows 53 characters for a release name, so the id may have at most 44.",
+    )
     version: str = Field(
         description="This is the version of the content. It must be a semantic version. The Helm API "
         "does not look at the version of the extension."

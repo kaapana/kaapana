@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """This script stands in for `helm` in the tests, which have no cluster.
 
-It keeps releases in the JSON file that FAKE_HELM_STATE names. It refuses `--set`, so a test fails if
-values do not go in as a file. Its output and error texts are those of helm 4.
+It refuses `--set`, so a test fails if values do not go in as a file. Its output and error texts are those of helm 4.
 """
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -18,7 +18,24 @@ def fail(message: str) -> None:
     sys.exit(1)
 
 
+def lint(chart: Path) -> None:
+    if re.search(r"^version:\s*\S", (chart / "Chart.yaml").read_text(), re.MULTILINE):
+        return
+    print(
+        f"==> Linting {chart}\n"
+        "[ERROR] Chart.yaml: version is required\n"
+        "[WARNING] Chart.yaml: version '' is not a valid SemVerV2\n"
+        "[ERROR] templates/: validation: chart.metadata.version is required\n"
+        "[ERROR] : unable to load chart\n"
+        "\tvalidation: chart.metadata.version is required\n"
+    )
+    fail("1 chart(s) linted, 1 chart(s) failed")
+
+
 def main() -> None:
+    if sys.argv[1] == "lint":
+        lint(Path(next(argument for argument in sys.argv[2:] if not argument.startswith("--"))))
+        return
     command, release, *rest = sys.argv[1:]
     if any(argument.startswith("--set") for argument in rest):
         fail("the fake helm accepts values only as a file")

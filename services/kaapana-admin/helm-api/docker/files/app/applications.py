@@ -8,13 +8,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import NamedTuple
 
+import yaml
 from pydantic import ValidationError
 from semver import Version
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import schemas
+from app import helm, schemas
 from app.errors import ConflictError, InvalidRequestError, NotFoundError
 from app.models import ApplicationVersion, EnabledApplication
 
@@ -22,6 +23,25 @@ CONTENT_FILE = "helm-chart-content.json"
 CHART_FOLDER = "chart"
 MAX_ENTRIES = 2000
 MAX_UNPACKED_BYTES = 32 * 1024 * 1024
+
+PLATFORM_VALUES = "global.kaapana"
+
+# Kaapana sets these values on every deploy. The check of a chart sets placeholders for them,
+# because a template that reads one of them cannot be rendered without it.
+PLATFORM_VALUE_PLACEHOLDERS = {
+    "release": {"id": "00000000-0000-0000-0000-000000000000", "name": "placeholder"},
+    "application": {"id": "placeholder", "version": "0.0.0"},
+    "project": {"id": "placeholder", "short_id": "placeholder", "namespace": "placeholder", "bucket": "placeholder"},
+    "url_path": "/placeholder",
+    "hostname": "placeholder.example.org",
+    "registry_url": "registry.example.org",
+    "pull_policy": "IfNotPresent",
+    "image_pull_secret": "placeholder",
+    "namespaces": {"services": "services", "admin": "admin"},
+    "build_version": "0.0.0",
+    "platform_prefix": "",
+    "internal_cidrs": [],
+}
 
 
 def _unpack_tar(archive: bytes, directory: Path) -> None:
@@ -112,6 +132,48 @@ def _digest(directory: Path) -> str:
     return digest.hexdigest()
 
 
+def _exists(values: object, path: str) -> bool:
+    for key in path.split("."):
+        if not isinstance(values, dict) or key not in values:
+            return False
+        values = values[key]
+    return True
+
+
+def _parameter_problems(parameters: list[schemas.ParameterDeclaration], values: object) -> list[str]:
+    problems = []
+    for parameter in parameters:
+        chart_value = parameter.chart_value
+        # A parent such as `global` is refused too, because setting it would replace the platform values.
+        if f"{PLATFORM_VALUES}.".startswith(f"{chart_value}.") or chart_value.startswith(f"{PLATFORM_VALUES}."):
+            problems.append(
+                f"The parameter '{parameter.key}' sets the chart value '{chart_value}', but everything under "
+                f"'{PLATFORM_VALUES}' is set by Kaapana on every deploy."
+            )
+        elif not _exists(values, chart_value):
+            problems.append(
+                f"The parameter '{parameter.key}' sets the chart value '{chart_value}', which does not exist in "
+                "the values.yaml of the chart."
+            )
+    return problems
+
+
+async def _chart_problems(chart: Path, parameters: list[schemas.ParameterDeclaration]) -> list[str]:
+    problems = []
+    # The file lies next to the chart and not in it, so that it is not part of the digest.
+    platform_values = chart.parent / "platform-values.yaml"
+    platform_values.write_text(yaml.safe_dump({"global": {"kaapana": PLATFORM_VALUE_PLACEHOLDERS}}))
+    lint = await helm.lint(chart, platform_values)
+    if not lint.ok:
+        problems.append(f"helm lint rejects the chart:\n{lint.message}")
+    values_file = chart / "values.yaml"
+    try:
+        values = yaml.safe_load(values_file.read_text()) if values_file.is_file() else {}
+    except (yaml.YAMLError, UnicodeDecodeError, RecursionError) as error:
+        return [*problems, f"The values.yaml of the chart is not valid YAML: {error}"]
+    return problems + _parameter_problems(parameters, values)
+
+
 def _newest_first(versions: list[ApplicationVersion]) -> list[ApplicationVersion]:
     return sorted(versions, key=lambda version: Version.parse(version.version), reverse=True)
 
@@ -151,6 +213,12 @@ async def register_version(db: AsyncSession, application_id: str, version: str, 
             raise InvalidRequestError("The version in the path differs from `version` in helm-chart-content.json.")
         if not Version.is_valid(version):
             raise InvalidRequestError(f"The version '{version}' is not a semantic version.")
+        problems = await _chart_problems(chart, parsed.parameters)
+        if problems:
+            raise InvalidRequestError(
+                "The extension brings a helm-chart content that cannot be registered. Its developer has to fix "
+                "these problems:\n- " + "\n- ".join(problems)
+            )
         content = parsed.model_dump(mode="json")
         digest = _digest(Path(directory))
 

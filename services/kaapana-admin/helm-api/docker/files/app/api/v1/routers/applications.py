@@ -137,9 +137,12 @@ async def register_version(
     and unpack to at most 32 MiB. No path may lead out of it.
 
     The Helm API validates `helm-chart-content.json` against its schema, which
-    `/helm-chart-content-schema` serves. `application_id` must equal `name` in
+    `/helm-chart-content-schema` serves, and checks the chart with `helm lint`. Every `chart_value`
+    of a parameter must exist in `values.yaml` of the chart and must not point into
+    `global.kaapana`, where the values of the platform live. `application_id` must equal `name` in
     `helm-chart-content.json`, and `version` must equal its `version`. If a check fails, the route
-    answers 400 and says why.
+    answers 400 and says why. A chart that fails its checks is answered with every problem found
+    in it.
 
     The Helm API stores the archive as it was sent, and a digest over the bytes of
     `helm-chart-content.json` and of every file of the chart. A later registration of the same

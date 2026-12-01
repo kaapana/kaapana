@@ -13,7 +13,7 @@ from sqlalchemy import select
 
 from tests.helpers import CHART, archive, put, register, registration
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("fake_helm")]
 
 
 def _entry(name, data=b"", **attributes):
@@ -258,8 +258,70 @@ async def test_a_content_with_an_unknown_field_answers_400(client):
     assert "unknown" in _problems(await register(client, unknown=1))
 
 
+async def test_an_invalid_chart_answers_400_with_every_problem(client, changed_chart):
+    (changed_chart / "Chart.yaml").write_text("apiVersion: v2\nname: jupyterlab\n")
+    (changed_chart / "values.yaml").write_text(
+        (changed_chart / "values.yaml").read_text() + "global:\n  kaapana:\n    hostname: x\n"
+    )
+    parameters = examples.HELM_CHART_CONTENT["parameters"] + [
+        {"key": "cpus", "label": "CPUs", "type": "integer", "chart_value": "resources.limits.cpu"},
+        {"key": "host", "label": "Host", "type": "string", "chart_value": "global.kaapana.hostname"},
+    ]
+
+    detail = _problems(await register(client, chart=changed_chart, parameters=parameters))
+
+    assert "version is required" in detail
+    assert "'resources.limits.cpu'" in detail
+    assert "'global.kaapana.hostname'" in detail
+    assert "'data.projectFolder'" not in detail
+    assert await _json(client, "/v1/applications") == []
+
+
+@pytest.mark.parametrize("chart_value", ["global", "global.kaapana", "global.kaapana.hostname"])
+async def test_a_parameter_cannot_set_the_platform_values_or_a_parent_of_them(client, changed_chart, chart_value):
+    values = changed_chart / "values.yaml"
+    values.write_text(values.read_text() + "global:\n  kaapana:\n    hostname: x\n")
+    parameters = [{"key": "host", "label": "Host", "type": "string", "chart_value": chart_value}]
+
+    assert "set by Kaapana" in _problems(await register(client, chart=changed_chart, parameters=parameters))
+
+
+async def test_a_parameter_can_set_another_value_below_global(client, changed_chart):
+    values = changed_chart / "values.yaml"
+    values.write_text(values.read_text() + "global:\n  kaapanax: x\n")
+    parameters = [{"key": "x", "label": "X", "type": "string", "chart_value": "global.kaapanax"}]
+
+    assert (await register(client, chart=changed_chart, parameters=parameters)).status_code == 201
+
+
+@pytest.mark.parametrize("values", [b"data: [", b"data:\n  projectFolder: \xff\xfe\n"], ids=["not YAML", "not UTF-8"])
+async def test_a_values_file_that_cannot_be_read_answers_400(client, changed_chart, values):
+    (changed_chart / "values.yaml").write_bytes(values)
+
+    assert "values.yaml of the chart is not valid YAML" in _problems(await register(client, chart=changed_chart))
+
+
+@pytest.mark.parametrize(
+    "name", ["JupyterLab", "1lab", "jupyter--lab", "jupyterlab-", "jupyter_lab", "a" * 45], ids=str
+)
+async def test_an_invalid_application_id_answers_400(client, name):
+    assert "name" in _problems(await register(client, name=name))
+
+
+async def test_an_application_id_of_44_characters_is_accepted(client):
+    assert (await register(client, name="a" * 44)).status_code == 201
+
+
 async def test_the_temporary_files_are_removed_after_a_registration(client, temporary_files):
     assert (await register(client)).status_code == 201
+
+    assert list(temporary_files.iterdir()) == []
+
+
+async def test_the_temporary_files_are_removed_after_a_failed_registration(client, changed_chart, temporary_files):
+    (changed_chart / "Chart.yaml").write_text("apiVersion: v2\nname: jupyterlab\n")
+
+    assert (await register(client, chart=changed_chart)).status_code == 400
 
     assert list(temporary_files.iterdir()) == []
 

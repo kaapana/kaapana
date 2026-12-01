@@ -27,11 +27,17 @@ class ReleaseStatus:
     manifest: str
 
 
-async def _run(*arguments: str) -> tuple[int, str, str]:
+async def _run(*arguments: str, timeout_s: float | None = None) -> tuple[int | None, str, str]:
     process = await asyncio.create_subprocess_exec(
         HELM_PATH, *arguments, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
     )
-    stdout, stderr = await process.communicate()
+    try:
+        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout_s)
+    finally:
+        # Kill a helm process that still runs after a timeout or a cancelled request, so that it stops using the CPU.
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
     return process.returncode, stdout.decode(), stderr.decode().strip()
 
 
@@ -66,6 +72,23 @@ async def upgrade(
 
 async def dry_run(release: str, chart: Path, namespace: str, values_file: Path | None = None) -> HelmResult:
     return await _apply("install", release, chart, namespace, values_file, "--dry-run=server")
+
+
+async def lint(chart: Path, values_file: Path | None = None, timeout_s: int = 60) -> HelmResult:
+    arguments = ["lint", "--quiet", str(chart)]
+    if values_file is not None:
+        arguments += ["--values", str(values_file)]
+    try:
+        returncode, stdout, stderr = await _run(*arguments, timeout_s=timeout_s)
+    except TimeoutError:
+        # A template can loop for a very long time, and the chart comes from outside the service.
+        return HelmResult(ok=False, message=f"helm lint did not finish within {timeout_s} seconds.")
+    if returncode == 0:
+        return HelmResult(ok=True, message="")
+    # The first line of the findings names the directory, which means nothing to the reader.
+    findings = "\n".join(line for line in stdout.splitlines() if not line.startswith("==> Linting")).strip()
+    # The directory is a temporary one of the service, so its path is replaced by a name that the reader knows.
+    return HelmResult(ok=False, message=(findings or stderr).replace(str(chart), "chart"))
 
 
 async def uninstall(release: str, namespace: str) -> HelmResult:

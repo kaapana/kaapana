@@ -1,7 +1,10 @@
+import shutil
 from pathlib import Path
 
 import pytest
 from app import helm
+
+from tests.helpers import CHART as VALID_CHART
 
 CHART = Path("chart")
 
@@ -120,3 +123,17 @@ async def test_a_failed_uninstall_reports_the_error_of_helm(monkeypatch):
 
     assert not result.ok
     assert "cluster unreachable" in result.message
+
+
+async def test_lint_passes_a_valid_chart():
+    assert await helm.lint(VALID_CHART) == helm.HelmResult(ok=True, message="")
+
+
+async def test_lint_reports_the_findings_of_helm(tmp_path):
+    chart = shutil.copytree(VALID_CHART, tmp_path / "chart")
+    (chart / "Chart.yaml").write_text("apiVersion: v2\nname: jupyterlab\n")
+
+    result = await helm.lint(chart)
+
+    assert not result.ok
+    assert result.message.startswith("[ERROR] Chart.yaml: version is required")

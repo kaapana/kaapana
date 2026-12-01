@@ -36,7 +36,7 @@ async def test_install_of_an_existing_release_reports_the_error_of_helm():
     result = await helm.install("demo", CHART, "project-1")
 
     assert not result.ok
-    assert "cannot re-use a name" in result.message
+    assert "cannot reuse a name" in result.message
     assert result.manifest is None
 
 

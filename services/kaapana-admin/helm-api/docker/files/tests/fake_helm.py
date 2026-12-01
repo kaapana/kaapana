@@ -34,7 +34,7 @@ def main() -> None:
             message = values.removeprefix("message: ").strip()
         existing = releases.get(key)
         if command == "install" and existing:
-            fail("INSTALLATION FAILED: cannot re-use a name that is still in use")
+            fail("INSTALLATION FAILED: cannot reuse a name that is still in use")
         if command == "upgrade" and "--reset-values" not in rest and "--values" not in rest:
             message = existing["message"] if existing else message
         if command == "upgrade" and not existing:

@@ -148,13 +148,14 @@ class AggregateSpec(BaseModel):
     op: Literal["count", "count_distinct", "sum", "min", "max", "distinct"] = Field(
         ...,
         description=(
-            "count: entities in the group (no field). count_distinct and distinct (the distinct values, ascending "
-            "as JSON values: strings, numbers, booleans) consider string, number and boolean values. sum adds the "
-            "numbers and ignores everything else. min and max compare numbers when the registered schema declares "
-            "the path number or integer, otherwise strings; other values are ignored. sum, min and max are null "
-            "for a group without such a value. An integer result is exact; one with a fraction is the nearest "
-            "double, as every stored fraction is; a result of more than 4300 digits is a 422. A returned group with "
-            f"more than {MAX_DISTINCT_VALUES} distinct values fails the request with 422 instead of being cut short."
+            "count: entities in the group (no field). count_distinct and distinct (the distinct values, ascending: "
+            "strings by code point, then numbers, then booleans) consider string, number and boolean values. sum "
+            "adds the numbers and ignores everything else. min and max compare numbers when the registered schema "
+            "declares the path number or integer, otherwise strings by code point; other values are ignored. sum, "
+            "min and max are null for a group without such a value. An integer result is exact; one with a "
+            "fraction is the nearest double, as every stored fraction is; a result of more than 4300 digits is a "
+            f"422. A returned group with more than {MAX_DISTINCT_VALUES} distinct values fails the request with 422 "
+            "instead of being cut short."
         ),
     )
     field: Optional[str] = Field(
@@ -196,7 +197,11 @@ class AggregateRequest(BaseModel):
         ),
     )
     sort: Optional[AggregateSort] = Field(
-        None, description="Group order. Omitted ⇒ ascending key. Keys order as JSON values: strings, numbers, booleans."
+        None,
+        description=(
+            "Group order. Omitted ⇒ ascending key. Keys order strings first, by code point, then numbers, then "
+            "booleans."
+        ),
     )
     # The statement binds it as a 4-byte integer.
     offset: int = Field(0, ge=0, le=2**31 - 1, description="Number of groups to skip.")

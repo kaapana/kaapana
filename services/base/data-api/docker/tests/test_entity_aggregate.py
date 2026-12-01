@@ -6,6 +6,7 @@ from app.services.entity_query import (
     AggregateNotReturnable,
     QueryTranslationError,
     _aggregate_page,
+    _distinct_values,
     _parse_aggregate_request,
 )
 from pydantic import ValidationError
@@ -105,4 +106,24 @@ def test_each_other_metadata_key_is_joined_once_and_outer() -> None:
 
 def test_a_sort_by_aggregate_falls_back_to_the_key() -> None:
     request = _request(aggregates={"n": {"op": "count"}}, sort={"by": "n", "direction": "desc"})
-    assert re.search(r"order by a0 desc nulls last, p\w*\.k asc", _sql(request))
+    order = _sql(request).split("order by")[1]
+    assert order.startswith(" a0 desc nulls last, case when")
+    assert 'end collate "c" asc' in order
+
+
+# Whatever the database's collation, text is ordered by code point: the test database's may itself be C.
+def test_the_page_orders_keys_and_compares_text_by_code_point() -> None:
+    request = _request(aggregates={"last": {"op": "max", "field": "metadata.series.description"}})
+    sql = _sql(request)
+    group_by, order_by = sql.split("group by")[1].split("order by")
+    assert "#>> '{}' end collate \"c\"" in group_by and "#>> '{}' end collate \"c\" asc" in order_by
+    # The text max's input, so the max and a sort by it go by code point.
+    assert '->> %(data_2)s) end collate "c"]' in sql
+
+
+def test_distinct_values_are_ordered_and_capped_by_code_point() -> None:
+    request = _request(aggregates={"m": {"op": "distinct", "field": "metadata.series.modality"}})
+    group_field, fields = _parse_aggregate_request(request)
+    stmt = _distinct_values(request, group_field, fields, None, ['"a"'])
+    sql = str(stmt.compile(dialect=postgresql.dialect())).lower()
+    assert sql.count('end collate "c"') == 2  # the row_number ranking and the jsonb_agg order

@@ -49,9 +49,10 @@ async def query_entities(
         "exactly as /entities/query matches them. Groups are ordered by `sort`, ties broken by ascending key, so "
         "`offset` pages are stable while the data does not change. There is no total: ask for one more group "
         "than you show to learn whether more exist. Distinct values are read for the returned groups only, from "
-        "the same snapshot as the other aggregates. A path that is not 'metadata.<key>.<path>' or deeper than 100 "
-        "levels, or a `sort.by` naming no aggregate or a distinct one, is a 400. An aggregation running longer "
-        f"than {AGGREGATE_TIMEOUT_SECONDS} s is stopped and answered with 422: narrow the query."
+        "the same snapshot as the other aggregates. Text is ordered and compared by code point, not by the "
+        "database's locale, so every database answers alike. A path that is not 'metadata.<key>.<path>' or deeper "
+        "than 100 levels, or a `sort.by` naming no aggregate or a distinct one, is a 400. An aggregation running "
+        f"longer than {AGGREGATE_TIMEOUT_SECONDS} s is stopped and answered with 422: narrow the query."
     ),
 )
 async def aggregate_entities(

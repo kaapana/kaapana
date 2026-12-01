@@ -323,6 +323,46 @@ async def test_sort_puts_nulls_last_and_breaks_ties_by_ascending_key(sort, keys)
     assert [group["key"] for group in await _aggregate(_sorted_seed, body)] == keys
 
 
+# In code-point order, which a locale collation such as en_US.utf8 changes: it skips the dots, puts lower case
+# first and sorts É with E.
+_CODE_POINT_ORDER = ["1.2.826.1.10", "1.2.826.1.2", "1.2.826.10.1", "CT", "Zeta", "alpha", "beta", "ct", "Écho"]
+
+
+@pytest.mark.asyncio
+async def test_text_is_ordered_by_code_point() -> None:
+    assert sorted(_CODE_POINT_ORDER) == _CODE_POINT_ORDER
+
+    def seed(key, _):
+        groups = [*reversed(_CODE_POINT_ORDER[4:]), *_CODE_POINT_ORDER[:4]]
+        return [
+            *(_entity(**{key: {"g": g, "t": t}}) for g in groups for t in (g.lower(), g.upper())),
+            *(_entity(**{key: {"g": "all", "t": t}}) for t in reversed(_CODE_POINT_ORDER)),
+        ]
+
+    def body(**page):
+        aggregates = {
+            "values": {"op": "distinct", "field": "metadata.{key}.t"},
+            "max": {"op": "max", "field": "metadata.{key}.t"},
+            "min": {"op": "min", "field": "metadata.{key}.t"},
+        }
+        return lambda key, _: json.loads(
+            json.dumps({"group_by": "metadata.{key}.g", "aggregates": aggregates, **page}).replace("{key}", key)
+        )
+
+    groups = await _aggregate(seed, body(limit=100))
+    keys = [g["key"] for g in groups]
+    pages = [await _aggregate(seed, body(limit=3, offset=offset)) for offset in range(0, 12, 3)]
+    by_max = await _aggregate(seed, body(limit=100, sort={"by": "max", "direction": "desc"}))
+    descending = await _aggregate(seed, body(limit=100, sort={"by": "key", "direction": "desc"}))
+
+    assert keys == sorted([*_CODE_POINT_ORDER, "all"])
+    assert [g["key"] for page in pages for g in page] == keys
+    assert [g["key"] for g in descending] == keys[::-1]
+    assert _by_key(groups)["all"]["values"] == _CODE_POINT_ORDER
+    assert _by_key(groups)["ct"] == {"values": ["CT", "ct"], "max": "ct", "min": "CT"}
+    assert [g["aggregates"]["max"] for g in by_max] == sorted((g["aggregates"]["max"] for g in groups), reverse=True)
+
+
 @pytest.mark.asyncio
 async def test_offset_pages_add_up_to_the_whole() -> None:
     def seed(key, _):

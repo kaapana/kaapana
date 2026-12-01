@@ -345,22 +345,38 @@ def _aggregate_page(
         if spec.op != "distinct"
     }
     key = _canonical_json(p.c.k)
+    key_order = _code_point_order(p.c.k)
     sort = request.sort or AggregateSort()
     return (
         stmt.add_columns(key.label("group_key"), cast(key, Text).label("key_text"), *aggregated.values())
-        .group_by(p.c.k)
-        .order_by(*_aggregate_order(p.c.k, aggregated.get(sort.by), sort.direction))
+        # Grouped by the key's sort keys as well, which it determines, so one sort serves grouping and order.
+        .group_by(*key_order, p.c.k)
+        .order_by(*_aggregate_order(key_order, aggregated.get(sort.by), sort.direction))
         .offset(request.offset)
         .limit(request.limit)
     )
 
 
-def _aggregate_order(key, by, direction: str) -> list:
-    """Groups by ``by`` (None: by ``key``). The key is unique per group, so as tie-break it makes offset pages
-    stable."""
-    first = key if by is None else by
-    order = [(first.desc() if direction == "desc" else first.asc()).nulls_last()]
-    return order if by is None else [*order, key.asc()]
+def _aggregate_order(key_order: list, by, direction: str) -> list:
+    """Groups by ``by`` (None: by the key's sort keys ``key_order``). The key is unique per group, so as
+    tie-break it makes offset pages stable."""
+    if by is None:
+        return [part.desc() if direction == "desc" else part.asc() for part in key_order]
+    return [(by.desc() if direction == "desc" else by.asc()).nulls_last(), *(part.asc() for part in key_order)]
+
+
+def _code_point_order(value) -> list[ColumnElement[Any]]:
+    """Sort keys of a scalar jsonb ``value`` in jsonb's order, strings before numbers before booleans, but with
+    strings by code point: jsonb compares them by the database's collation, which differs between Postgres
+    images and from what callers sort by."""
+    kind = func.jsonb_typeof(value)
+    scalar = value.op("#>>", return_type=Text)(literal_column("'{}'"))
+    return [
+        case((kind == literal("string"), 0), (kind == literal("number"), 1), else_=2),
+        case((kind == literal("string"), scalar)).collate("C"),
+        case((kind == literal("number"), cast(scalar, Numeric))),
+        case((kind == literal("boolean"), cast(scalar, Boolean))),
+    ]
 
 
 def _distinct_values(
@@ -383,7 +399,9 @@ def _distinct_values(
     # As text, so no number is rounded on the way. Planned with the keys at hand the lookup is hashed; a cached
     # generic plan would search them one by one for every row read.
     page_keys = cast(bindparam("page_keys", keys, ARRAY(Text)), ARRAY(JSONB))
-    rank = func.row_number().over(partition_by=(p.c.k, unpivoted.c.position), order_by=unpivoted.c.value)
+    rank = func.row_number().over(
+        partition_by=(p.c.k, unpivoted.c.position), order_by=_code_point_order(unpivoted.c.value)
+    )
     ranked = (
         stmt.join(unpivoted, true())
         .add_columns(p.c.k, unpivoted.c.position, unpivoted.c.value, rank.label("rank"))
@@ -391,7 +409,8 @@ def _distinct_values(
         .group_by(p.c.k, unpivoted.c.position, unpivoted.c.value)
         .subquery("ranked")
     )
-    values = func.jsonb_agg(aggregate_order_by(_canonical_json(ranked.c.value), ranked.c.value), type_=JSONB)
+    ordered = aggregate_order_by(_canonical_json(ranked.c.value), *_code_point_order(ranked.c.value))
+    values = func.jsonb_agg(ordered, type_=JSONB)
     return (
         select(cast(_canonical_json(ranked.c.k), Text), ranked.c.position, values)
         .where(ranked.c.rank <= MAX_DISTINCT_VALUES + 1)
@@ -410,7 +429,8 @@ def _aggregate_input(op: str, value, numeric: bool) -> ColumnElement[Any]:
     if op == "sum" or (op in ("min", "max") and numeric):
         return case((func.jsonb_typeof(value) == literal("number"), cast(value.astext, Numeric)))
     if op in ("min", "max"):
-        return case((func.jsonb_typeof(value) == literal("string"), value.astext))
+        # By code point, as the keys are sorted, and not by the database's collation.
+        return case((func.jsonb_typeof(value) == literal("string"), value.astext)).collate("C")
     return case((func.jsonb_typeof(value).in_(_SCALAR_JSON_TYPES), value))
 
 

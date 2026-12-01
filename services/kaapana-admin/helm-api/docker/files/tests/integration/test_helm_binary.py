@@ -3,7 +3,7 @@ import shutil
 import pytest
 import yaml
 from app import helm
-from app.applications import PLATFORM_VALUE_PLACEHOLDERS
+from app.charts import PLATFORM_VALUE_PLACEHOLDERS
 
 from tests.helpers import CHART, register
 

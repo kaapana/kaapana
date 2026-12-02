@@ -15,7 +15,7 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
-    "@kaapana/base-ui": "file:../../../base-ui/docker/files",
+    "@kaapana/base-ui": "file:../../../../base/base-ui/docker/files",
     "@kyvg/vue3-notification": "^3.4.1",
     "@mdi/font": "^7.4.47",
     "axios": "^1.12.2",

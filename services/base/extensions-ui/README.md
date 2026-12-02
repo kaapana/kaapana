@@ -8,7 +8,7 @@ and parameterizing them against the `kube-helm-api` backend. Discovered via the
 `kaapana.ai/ui.*` Ingress annotations and scoped to a project through the
 `/project/<short_id>/` document-URL prefix.
 
-> Not to be confused with the adjacent `services/base/extension-manager-ui`,
+> Not to be confused with the adjacent `services/kaapana-admin/extension-manager-ui`,
 > a separate newer service (backed by `extension-manager-service`, OCI-registry
 > catalog + repository management). `extensions-ui` is the legacy-derived
 > `kube-helm-api` view and is the one described here.

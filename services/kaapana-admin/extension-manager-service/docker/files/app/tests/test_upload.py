@@ -161,6 +161,22 @@ async def test_an_extension_with_an_extra_manifest_key_is_installed(client: Asyn
 
 
 @pytest.mark.asyncio
+async def test_an_extension_with_an_invalid_content_name_is_not_installed(
+    client: AsyncClient, mocked_installer, upload_registry
+):
+    manifest = _with_content(name="..")
+    tag = _tag(manifest)
+    (upload_registry.root / tag).mkdir()
+    (upload_registry.root / tag / upload.MANIFEST_FILE).write_text(json.dumps(manifest))
+
+    response = await _install(client, tag)
+    assert response.status_code == 400
+    assert "contents.0.name" in response.json()["detail"]
+    assert (await client.get("/extensions")).json() == []
+    mocked_installer.install_content.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_an_install_fails_when_the_manifest_changes_after_the_request(
     client: AsyncClient, mocked_installer, upload_registry, monkeypatch
 ):

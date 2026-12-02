@@ -15,7 +15,7 @@ from v1.services.database.exceptions import (
 )
 from v1.services.dispatch.exceptions import ContentError
 from v1.services.logger import get_logger
-from v1.services.oci.exceptions import ExtensionNotFoundException
+from v1.services.oci.exceptions import ExtensionNotFoundException, InvalidManifestException
 from v1.services.oci.models import ExtensionManifest
 from v1.services.oci.service import ociService
 
@@ -225,6 +225,8 @@ async def install_extension(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Extension with tag {tag} not found in {oci.repository_url}",
         ) from e
+    except InvalidManifestException as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
 
     _ensure_installers_exist(extension_manifest)
     db_extension = await _install_or_update(db, repository_id, tag, extension_manifest, response, background_tasks)

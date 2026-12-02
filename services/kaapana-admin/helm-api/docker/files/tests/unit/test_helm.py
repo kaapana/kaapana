@@ -1,3 +1,4 @@
+import logging
 import shutil
 from pathlib import Path
 
@@ -137,3 +138,50 @@ async def test_lint_reports_the_findings_of_helm(tmp_path):
 
     assert not result.ok
     assert result.message.startswith("[ERROR] Chart.yaml: version is required")
+
+
+async def test_a_command_that_hangs_is_stopped_and_reported_as_failed(monkeypatch):
+    monkeypatch.setenv("FAKE_HELM_HANGS", "1")
+    monkeypatch.setattr(helm, "READ_ONLY_TIMEOUT_S", 0.5)
+
+    result = await helm.dry_run("demo", CHART, "project-1")
+
+    assert not result.ok
+    assert result.message == "helm install did not finish within 0.5 seconds."
+
+
+async def test_status_raises_when_helm_hangs(monkeypatch):
+    monkeypatch.setenv("FAKE_HELM_HANGS", "1")
+    monkeypatch.setattr(helm, "READ_ONLY_TIMEOUT_S", 0.5)
+
+    with pytest.raises(helm.HelmError, match="did not finish"):
+        await helm.status("demo", "project-1")
+
+
+UNREADABLE_OUTPUTS = pytest.mark.parametrize("output", ["WARNING: this is not JSON", "{}"], ids=["not JSON", "empty"])
+
+
+@UNREADABLE_OUTPUTS
+async def test_install_reports_output_that_it_cannot_read(monkeypatch, output):
+    monkeypatch.setenv("FAKE_HELM_OUTPUT", output)
+
+    result = await helm.install("demo", CHART, "project-1")
+
+    assert not result.ok
+    assert result.message == "helm install succeeded, but its output could not be read."
+
+
+@UNREADABLE_OUTPUTS
+async def test_status_raises_on_output_that_it_cannot_read(monkeypatch, output):
+    monkeypatch.setenv("FAKE_HELM_OUTPUT", output)
+
+    with pytest.raises(helm.HelmError, match="its output could not be read"):
+        await helm.status("demo", "project-1")
+
+
+async def test_every_call_is_logged(caplog):
+    caplog.set_level(logging.INFO, logger="app.helm")
+
+    await helm.status("demo", "project-1")
+
+    assert "helm status demo --namespace project-1 --output json exited with code 1" in caplog.text

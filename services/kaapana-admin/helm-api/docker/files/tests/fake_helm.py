@@ -8,6 +8,7 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 STATE = Path(os.environ["FAKE_HELM_STATE"])
@@ -41,6 +42,11 @@ def main() -> None:
         fail("the fake helm accepts values only as a file")
     if os.environ.get("FAKE_HELM_UNREACHABLE"):
         fail("Kubernetes cluster unreachable")
+    if os.environ.get("FAKE_HELM_HANGS"):
+        time.sleep(600)
+    if "FAKE_HELM_OUTPUT" in os.environ:
+        print(os.environ["FAKE_HELM_OUTPUT"])
+        return
     releases = json.loads(STATE.read_text()) if STATE.exists() else {}
     key = f"{rest[rest.index('--namespace') + 1]}/{release}"
 

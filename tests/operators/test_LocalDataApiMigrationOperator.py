@@ -2,6 +2,7 @@ import asyncio
 import copy
 import importlib.util
 import itertools
+import json
 import sys
 import types
 from datetime import datetime, timezone
@@ -29,6 +30,9 @@ FOUND = {
     "00111004 ValidationDate_datetime": "2026-01-02 03:05:00.000000",
 }
 REPORT = "staticwebsiteresults/batch/{uid}/dicom-validator/results-service-process-incoming-dcm-260102030400000000.html"
+ALICE = "a11ce000-0000-4000-8000-000000000001"
+# The fake data-api's links per page, so that a few links take several pages.
+LINKS_PAGE = 2
 
 
 def _project(prefix, short_id):
@@ -53,18 +57,24 @@ def _matches(where, entity):
     if where["type"] == "group":
         return all(_matches(child, entity) for child in where["children"])
     if where["field"] == "alternative_identifiers":
-        return where["value"] in entity["alternative_identifiers"]
-    return any(e["data"].get("project") == where["value"] for e in entity["metadata"] if e["key"] == "permissions")
+        return where["value"] in entity.get("alternative_identifiers", [])
+    _, key, field = where["field"].split(".")
+    return any(e["data"].get(field) == where["value"] for e in entity["metadata"] if e["key"] == key)
 
 
 class OldStores:
-    """dicom-web-filter's mapping and PACS, the OpenSearch indices and the MinIO buckets, as ingest left them."""
+    """dicom-web-filter's mapping and PACS, the OpenSearch indices and the MinIO buckets, as ingest left them, and
+    kaapana-backend's datasets with the access-information service's users."""
 
     def __init__(self):
         self.mapping, self.pacs, self.documents, self.objects = {}, {}, {}, {}
         # {(series UID, "instances" or "metadata"): the answer dicom-web-filter gives instead}
         self.answers = {}
         self.calls = []
+        # kaapana-backend's datasets by project id and Keycloak's ids by username, or the answer instead.
+        self.datasets, self.users = {}, {"alice": ALICE}
+        # The requests to kaapana-backend and the access-information service, apart from ``calls``.
+        self.asked = []
 
     def add(self, uid, projects=(LUNG,), numbers=(2, 1), modality="CT", document=True, thumbnail=True, report=True):
         """A series mapped to ``projects`` with instances of the InstanceNumbers ``numbers``; its document is in
@@ -81,8 +91,40 @@ class OldStores:
             if report:
                 self.objects[bucket, REPORT.format(uid=uid)] = (f"<html>{bucket}/{uid}".encode(), _at(1))
 
+    def add_dataset(self, project, name, uids, access_level="project", username="alice"):
+        self.datasets.setdefault(project["id"], []).append(
+            {
+                "name": name,
+                "time_created": "2026-01-02T03:04:05Z",
+                "time_updated": "2026-01-03T03:04:05Z",
+                "username": username,
+                "identifiers": list(uids),
+                "access_level": access_level,
+            }
+        )
+
     def named(self, kind):
         return [call for call in self.calls if call[0] == kind]
+
+    def handle_datasets(self, request):
+        """kaapana-backend's ``GET /client/datasets/all``."""
+        assert request.url.path == "/client/datasets/all"
+        assert request.headers["x-forwarded-access-token"] == "token-1"
+        project_id = json.loads(request.headers["project"])["id"]
+        self.asked.append(("datasets", project_id))
+        answer = self.datasets.get(project_id, [])
+        return answer if isinstance(answer, httpx.Response) else httpx.Response(200, json=answer)
+
+    def handle_user(self, request):
+        """The access-information service's user lookup by username."""
+        username = request.url.path.removeprefix("/users/username/")
+        self.asked.append(("user", username))
+        answer = self.users.get(username)
+        if isinstance(answer, httpx.Response):
+            return answer
+        if answer is None:
+            return httpx.Response(404, json={"detail": "User not found"})
+        return httpx.Response(200, json={"id": answer, "username": username})
 
     def handle(self, request):
         """dicom-web-filter."""
@@ -170,9 +212,13 @@ class DataApi:
     """data-api and storage-api over one state, as their clients answer. A call whose name is in ``fail`` raises the
     error given there once the call names a series in ``fail_series`` (default: any)."""
 
+    base_url = "http://data-api"
+
     def __init__(self, schemas=INGEST_SCHEMAS):
         self.schemas = dict(schemas)
         self.entities, self.located, self.files = {}, {}, {}
+        # {(source id, target id)} of the contains links
+        self.links = set()
         self.fail, self.fail_series = {}, None
         self.calls = []
         self.ids = itertools.count(1)
@@ -190,7 +236,7 @@ class DataApi:
             raise self.fail[name]
 
     def writes(self):
-        return [call for call in self.calls if call[0] in ("create", "location", "attach", "artifact")]
+        return [call for call in self.calls if call[0] in ("create", "location", "attach", "artifact", "link")]
 
     async def list_metadata_keys(self):
         return list(self.schemas)
@@ -238,6 +284,55 @@ class DataApi:
         self.files[entity_id, key, artifact_id] = content
         return copy.deepcopy(self.entities[entity_id])
 
+    async def create_link(self, source_id, target_id):
+        self._record("link", source_id, target_id)
+        assert target_id in self.entities
+        if (source_id, target_id) in self.links:
+            raise _status_error(409)
+        self.links.add((source_id, target_id))
+
+    def handle(self, request):
+        """``GET /entities/{id}/links``, outgoing contains links only, ``LINKS_PAGE`` a page."""
+        assert request.headers["authorization"] == "Bearer token-1"
+        _, _, source_id, _ = request.url.path.split("/")
+        params = request.url.params
+        assert (params["direction"], params["link_type"]) == ("outgoing", "contains")
+        self.calls.append(("links", source_id))
+        start = int(params.get("cursor", 0))
+        targets = sorted(target for source, target in self.links if source == source_id)
+        return httpx.Response(
+            200,
+            json={
+                "items": [{"source_id": source_id, "target_id": t} for t in targets[start : start + LINKS_PAGE]],
+                "next_cursor": str(start + LINKS_PAGE) if start + LINKS_PAGE < len(targets) else None,
+            },
+        )
+
+    def add_dataset(self, project, name):
+        """A dataset entity as ingest leaves it."""
+        entity_id = f"entity-{next(self.ids)}"
+        self.entities[entity_id] = {
+            "id": entity_id,
+            "alternative_identifiers": [],
+            "metadata": [
+                {"key": "dataset", "data": {"name": name}, "artifacts": []},
+                {"key": "permissions", "data": {"project": project["id"], "owner": None}, "artifacts": []},
+            ],
+        }
+        return entity_id
+
+    def datasets(self):
+        """``{(project id, name): entity id}`` of the dataset entities."""
+        return {
+            (self.project_of(e), self.entry(e, "dataset")["data"]["name"]): e
+            for e in self.entities
+            if self.entry(e, "dataset")
+        }
+
+    def contained(self, dataset_id):
+        """``{(series UID, project id)}`` of the entities the dataset contains."""
+        return {(self.series_of(t), self.project_of(t)) for s, t in self.links if s == dataset_id}
+
     def add(self, uid, project, entries=("dicom-series", "thumbnail", "dicom-series-validation", "dicomweb")):
         """An entity as ingest leaves it, with its location and the given ``entries`` only."""
         entity_id = f"entity-{next(self.ids)}"
@@ -255,7 +350,9 @@ class DataApi:
         return entity_id
 
     def series_of(self, entity_id):
-        return self.entities[entity_id]["alternative_identifiers"][0].removeprefix("dicom-series:")
+        """None for a dataset entity."""
+        identifiers = self.entities[entity_id].get("alternative_identifiers")
+        return identifiers[0].removeprefix("dicom-series:") if identifiers else None
 
     def project_of(self, entity_id):
         return self.entry(entity_id, "permissions")["data"]["project"]
@@ -301,7 +398,13 @@ def migrate(monkeypatch):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     monkeypatch.setattr(module, "get_project_user_access_token", lambda: "token-1")
-    monkeypatch.setattr(module, "ServicesSettings", lambda: types.SimpleNamespace(dicom_web_filter_url="http://filter"))
+    monkeypatch.setattr(
+        module,
+        "ServicesSettings",
+        lambda: types.SimpleNamespace(
+            dicom_web_filter_url="http://filter", kaapana_backend_url="http://backend", aii_url="http://aii"
+        ),
+    )
     monkeypatch.setattr(module, "_projects_by_short_id", lambda: {p["short_id"]: p for p in (ADMIN, LUNG, LIVER)})
     real_async_client = httpx.AsyncClient
 
@@ -313,11 +416,9 @@ def migrate(monkeypatch):
             )
         monkeypatch.setattr(module, "get_opensearch_client", lambda: old)
         monkeypatch.setattr(module, "HelperMinioSessionManager", lambda: old)
-        monkeypatch.setattr(
-            httpx,
-            "AsyncClient",
-            lambda **kwargs: real_async_client(transport=httpx.MockTransport(old.handle), **kwargs),
-        )
+        services = {"backend": old.handle_datasets, "aii": old.handle_user, "data-api": new.handle}
+        transport = httpx.MockTransport(lambda request: services.get(request.url.host, old.handle)(request))
+        monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: real_async_client(transport=transport, **kwargs))
         with patch.object(KaapanaPythonBaseOperator, "__init__", lambda self, **kwargs: None):
             op = module.LocalDataApiMigrationOperator(dag=None)
         op.task_id = "migrate-pacs-to-data-api"
@@ -813,3 +914,329 @@ def test_the_report_names_at_most_a_hundred_series_of_a_list(migrate, capsys):
     listed = capsys.readouterr().out.split("Series incomplete, the old stores lack what is named: 102\n")[1]
     assert listed.splitlines()[0] == "  1.2.0 in lung: dicom-series, no OpenSearch document"
     assert listed.splitlines()[100] == "  and 2 more"
+
+
+DEFERRED = "Datasets left for a later run, their members unresolved"
+
+
+def _source(name, access_level="project"):
+    """The report entry's ``source`` of alice's dataset as ``OldStores.add_dataset`` makes it."""
+    return {
+        "name": name,
+        "access_level": access_level,
+        "username": "alice",
+        "sub": ALICE,
+        "created": "2026-01-02T03:04:05Z",
+        "updated": "2026-01-03T03:04:05Z",
+    }
+
+
+def test_a_project_dataset_keeps_its_name_and_contains_its_series(migrate):
+    old, new = OldStores(), DataApi()
+    old.add("1.2.1")
+    old.add("1.2.2")
+    old.add_dataset(LUNG, "lung-ct", ["1.2.1", "1.2.2"])
+
+    migrate(old, new)
+
+    assert set(new.datasets()) == {(LUNG["id"], "lung-ct")}
+    dataset_id = new.datasets()[LUNG["id"], "lung-ct"]
+    assert new.entry(dataset_id, "permissions")["data"] == {"project": LUNG["id"], "owner": None}
+    assert new.contained(dataset_id) == {("1.2.1", LUNG["id"]), ("1.2.2", LUNG["id"])}
+    # Filed under no collection, unlike ingest's datasets.
+    assert not any(target == dataset_id for _, target in new.links)
+    data = new.entry(dataset_id, "migration-report")["data"]
+    assert data == {
+        "migrated_at": data["migrated_at"],
+        "source": _source("lung-ct"),
+        "series": {"listed": 2, "linked": 2},
+        "outside_project": [],
+        "missing": [],
+    }
+    assert datetime.fromisoformat(data["migrated_at"]).tzinfo == timezone.utc
+    assert new.schemas["migration-report"] == migrate.module.REPORT_SCHEMA
+
+
+def test_a_private_dataset_becomes_a_project_dataset_named_after_and_owned_by_its_user(migrate):
+    old, new = OldStores(), DataApi()
+    old.add("1.2.1")
+    old.add_dataset(LUNG, "lung", ["1.2.1"])
+    old.add_dataset(LUNG, "lung", ["1.2.1"], access_level="private")
+    old.add_dataset(LUNG, "solo", ["1.2.1"], access_level="private")
+
+    migrate(old, new)
+
+    assert set(new.datasets()) == {(LUNG["id"], "lung"), (LUNG["id"], "lung (alice)"), (LUNG["id"], "solo (alice)")}
+    private = new.datasets()[LUNG["id"], "lung (alice)"]
+    assert new.entry(private, "permissions")["data"] == {"project": LUNG["id"], "owner": ALICE}
+    assert new.entry(private, "migration-report")["data"]["source"] == _source("lung", "private")
+    assert new.entry(new.datasets()[LUNG["id"], "lung"], "permissions")["data"]["owner"] is None
+    assert old.asked.count(("user", "alice")) == 1
+
+
+@pytest.mark.parametrize("access_level, username", [("private", "bob"), ("project", None)], ids=["gone", "ingest"])
+def test_a_dataset_whose_user_keycloak_does_not_know_has_no_owner_and_no_sub(migrate, access_level, username):
+    old, new = OldStores(), DataApi()
+    old.add("1.2.1")
+    old.add_dataset(LUNG, "lung", ["1.2.1"], access_level=access_level, username=username)
+
+    migrate(old, new)
+
+    [dataset_id] = new.datasets().values()
+    assert new.entry(dataset_id, "permissions")["data"]["owner"] is None
+    assert new.entry(dataset_id, "migration-report")["data"]["source"]["sub"] is None
+    # kaapana-backend names no user for the datasets ingest made.
+    assert [call for call in old.asked if call[0] == "user"] == ([("user", username)] if username else [])
+
+
+def test_a_dataset_entity_of_the_name_in_the_project_is_used_and_gets_only_the_missing_links(migrate):
+    old, new = OldStores(), DataApi()
+    for uid in ("1.2.1", "1.2.2", "1.2.3"):
+        old.add(uid)
+    old.add_dataset(LUNG, "lung-ct", ["1.2.1", "1.2.2", "1.2.3"])
+    ingested = new.add("1.2.1", LUNG)
+    dataset_id = new.add_dataset(LUNG, "lung-ct")
+    new.links.add((dataset_id, ingested))
+    new.add_dataset(LIVER, "lung-ct")
+
+    migrate(old, new)
+
+    assert len(new.datasets()) == 2 and new.datasets()[LUNG["id"], "lung-ct"] == dataset_id
+    assert new.contained(dataset_id) == {(uid, LUNG["id"]) for uid in ("1.2.1", "1.2.2", "1.2.3")}
+    assert sorted(new.series_of(call[2]) for call in new.writes() if call[0] == "link") == ["1.2.2", "1.2.3"]
+
+
+def test_a_member_is_linked_in_the_project_else_to_each_entity_elsewhere_else_named_missing(migrate, capsys):
+    old, new = OldStores(), DataApi()
+    old.add("1.2.1", [ADMIN])
+    old.add("1.2.2", [ADMIN, LUNG])
+    old.add("1.2.3", [LUNG, LIVER])
+    old.add("1.2.4", [ADMIN, LUNG])
+    old.pacs["1.2.4"] = []
+    # 1.2.5 is mapped to no project.
+    old.add_dataset(ADMIN, "all", ["1.2.1", "1.2.2", "1.2.3", "1.2.4", "1.2.5"])
+
+    migrate(old, new)
+
+    dataset_id = new.datasets()[ADMIN["id"], "all"]
+    assert new.contained(dataset_id) == {
+        ("1.2.1", ADMIN["id"]),
+        ("1.2.2", LUNG["id"]),
+        ("1.2.3", LUNG["id"]),
+        ("1.2.3", LIVER["id"]),
+    }
+    data = new.entry(dataset_id, "migration-report")["data"]
+    assert data["series"] == {"listed": 5, "linked": 3}
+    assert (data["outside_project"], data["missing"]) == (["1.2.2", "1.2.3"], ["1.2.4", "1.2.5"])
+    out = capsys.readouterr().out
+    assert "Datasets with members outside their project: 1" in out
+    assert "Datasets with members on the platform nowhere: 1" in out
+
+
+def test_a_migrated_dataset_costs_its_lookup_and_link_pages_and_is_written_nothing(migrate, capsys):
+    old, new = OldStores(), DataApi()
+    for uid in ("1.2.1", "1.2.2", "1.2.3"):
+        old.add(uid)
+    old.add_dataset(LUNG, "lung-ct", ["1.2.1", "1.2.2", "1.2.3"])
+    old.add_dataset(LUNG, "lung", ["1.2.1"], access_level="private")
+    migrate(old, new)
+    entities, links, calls = copy.deepcopy(new.entities), set(new.links), len(new.calls)
+    old.asked.clear()
+    capsys.readouterr()
+
+    migrate(old, new)
+
+    assert (new.entities, new.links) == (entities, links)
+    # Three series, and two datasets of three links (two pages) and one (one page).
+    assert sorted(call[0] for call in new.calls[calls:]) == ["ensure"] * 5 + ["links"] * 3 + ["locations"] * 3
+    assert sorted(old.asked) == sorted([("datasets", p["id"]) for p in (ADMIN, LUNG, LIVER)] + [("user", "alice")])
+    out = capsys.readouterr().out
+    assert "Datasets migrated or changed: 0" in out and "Datasets unchanged: 2" in out
+
+
+def test_a_series_that_left_the_dataset_keeps_its_link_and_the_report_entry_follows(migrate):
+    old, new = OldStores(), DataApi()
+    old.add("1.2.1")
+    old.add("1.2.2")
+    old.add_dataset(LUNG, "lung-ct", ["1.2.1", "1.2.2"])
+    migrate(old, new)
+    old.datasets[LUNG["id"]][0]["identifiers"] = ["1.2.1"]
+    writes = len(new.writes())
+
+    migrate(old, new)
+
+    dataset_id = new.datasets()[LUNG["id"], "lung-ct"]
+    assert new.writes()[writes:] == [("attach", dataset_id, "migration-report")]
+    assert len(new.contained(dataset_id)) == 2
+    assert new.entry(dataset_id, "migration-report")["data"]["series"] == {"listed": 1, "linked": 1}
+
+
+def test_a_dataset_with_a_series_this_run_did_not_migrate_is_left_for_a_later_run(migrate, capsys):
+    old, new = OldStores(), DataApi()
+    for uid in ("1.2.1", "1.2.2", "1.2.3"):
+        old.add(uid)
+    old.add_dataset(LUNG, "lung-ct", ["1.2.1", "1.2.2", "1.2.3"])
+    # The first fails before it is written to, the second takes the limit's slot, the third is left.
+    old.answers["1.2.1", "instances"] = httpx.Response(200, json={"errorMessage": "Read timed out"})
+
+    with pytest.raises(RuntimeError, match="Migration failed for 1 of 3 series; dataset failures: 0"):
+        migrate(old, new, limit=1)
+
+    assert not new.datasets()
+    assert report(capsys.readouterr().out, DEFERRED) == [
+        "lung: lung-ct, members 1 failed in this run before its entity was made, 1 not processed in this run"
+    ]
+
+
+def test_a_series_failing_after_its_entity_was_made_holds_back_only_datasets_needing_another(migrate, capsys):
+    old, new = OldStores(), DataApi()
+    old.add("1.2.1", [ADMIN, LUNG, LIVER])
+    # Its lung entity is there, the request creating its liver entity fails.
+    new.add("1.2.1", LUNG)
+    new.fail["create"], new.fail_series = _status_error(500), {"1.2.1"}
+    old.add_dataset(LUNG, "lung-ct", ["1.2.1"])
+    old.add_dataset(ADMIN, "all", ["1.2.1"])
+
+    with pytest.raises(RuntimeError, match="Migration failed for 1 of 1 series; dataset failures: 0"):
+        migrate(old, new)
+
+    assert set(new.datasets()) == {(LUNG["id"], "lung-ct")}
+    assert new.contained(new.datasets()[LUNG["id"], "lung-ct"]) == {("1.2.1", LUNG["id"])}
+    assert report(capsys.readouterr().out, DEFERRED) == [
+        "admin: all, members 1 failed in this run before its entity was made"
+    ]
+
+
+def test_a_series_failing_after_all_its_entities_were_made_holds_back_no_dataset(migrate, capsys):
+    old, new = OldStores(), DataApi()
+    old.add("1.2.1", [ADMIN, LUNG, LIVER])
+    old.add("1.2.2", [ADMIN, LUNG, LIVER])
+    # Without a Modality its dicomweb entry cannot be built: it fails in lung on every run, before liver's steps.
+    for instance in old.pacs["1.2.1"]:
+        del instance["00080060"]
+    for project, name in ((LUNG, "lung"), (LIVER, "liver"), (ADMIN, "all")):
+        old.add_dataset(project, name, ["1.2.1", "1.2.2"])
+
+    with pytest.raises(RuntimeError, match="Migration failed for 1 of 2 series; dataset failures: 0"):
+        migrate(old, new)
+
+    assert {("1.2.1", LUNG["id"]), ("1.2.1", LIVER["id"])} <= set(new.by_target())
+    datasets = new.datasets()
+    assert set(datasets) == {(LUNG["id"], "lung"), (LIVER["id"], "liver"), (ADMIN["id"], "all")}
+    for project, name in ((LUNG, "lung"), (LIVER, "liver")):
+        assert new.contained(datasets[project["id"], name]) == {("1.2.1", project["id"]), ("1.2.2", project["id"])}
+    admin = datasets[ADMIN["id"], "all"]
+    assert new.contained(admin) == {(uid, p["id"]) for uid in ("1.2.1", "1.2.2") for p in (LUNG, LIVER)}
+    assert new.entry(admin, "migration-report")["data"]["outside_project"] == ["1.2.1", "1.2.2"]
+    out = capsys.readouterr().out
+    [failure] = report(out, "Failures")
+    assert failure.startswith("1.2.1: ")
+    assert report(out, DEFERRED) == []
+
+
+def test_a_link_made_since_the_links_were_read_is_taken_as_made(migrate, capsys):
+    class Racing(DataApi):
+        """Ingest links the series between the operator's read of the links and its own request."""
+
+        async def create_link(self, source_id, target_id):
+            self.links.add((source_id, target_id))
+            await super().create_link(source_id, target_id)
+
+    old, new = OldStores(), Racing()
+    old.add("1.2.1")
+    old.add_dataset(LUNG, "lung-ct", ["1.2.1"])
+
+    migrate(old, new)
+
+    dataset_id = new.datasets()[LUNG["id"], "lung-ct"]
+    assert new.entry(dataset_id, "migration-report")["data"]["series"] == {"listed": 1, "linked": 1}
+    assert "Dataset failures: 0" in capsys.readouterr().out
+
+
+def test_datasets_do_not_count_for_the_limit(migrate, capsys):
+    old, new = OldStores(), DataApi()
+    old.add("1.2.1")
+    old.add("1.2.2")
+    new.add("1.2.1", LUNG)
+    old.add_dataset(LUNG, "a", ["1.2.1"])
+    old.add_dataset(LUNG, "b", ["1.2.2"])
+
+    migrate(old, new, limit=1)
+
+    assert set(new.datasets()) == {(LUNG["id"], "a"), (LUNG["id"], "b")}
+    out = capsys.readouterr().out
+    assert "Series written to: 1" in out and "Datasets migrated or changed: 2" in out
+
+
+def test_a_dataset_with_a_series_whose_entity_is_outside_the_projects_waits_for_a_run_with_them(migrate, capsys):
+    old, new = OldStores(), DataApi()
+    old.add("1.2.1", [ADMIN, LUNG])
+    old.add("1.2.2", [ADMIN])
+    old.add_dataset(ADMIN, "all", ["1.2.1", "1.2.2"])
+
+    migrate(old, new, projects=["admin"])
+
+    assert not new.datasets()
+    assert report(capsys.readouterr().out, DEFERRED) == [
+        "admin: all, members 1 with entities in a project outside this run's projects"
+    ]
+    migrate(old, new, projects=["admin", "lung"])
+    assert new.contained(new.datasets()[ADMIN["id"], "all"]) == {("1.2.1", LUNG["id"]), ("1.2.2", ADMIN["id"])}
+
+
+def test_a_failing_dataset_is_listed_and_the_other_datasets_go_on(migrate, capsys):
+    old, new = OldStores(), DataApi()
+    old.add("1.2.1")
+    old.users["carol"] = httpx.Response(500)
+    old.add_dataset(LUNG, "a", ["1.2.1"], access_level="private", username="carol")
+    old.add_dataset(LUNG, "b", ["1.2.1"], access_level="private")
+
+    with pytest.raises(RuntimeError, match="Migration failed for 0 of 1 series; dataset failures: 1"):
+        migrate(old, new)
+
+    assert set(new.datasets()) == {(LUNG["id"], "b (alice)")}
+    [failure] = report(capsys.readouterr().out, "Dataset failures")
+    assert failure.startswith("lung: a (carol): HTTPStatusError: Server error '500 Internal Server Error'")
+
+
+def test_a_project_whose_datasets_cannot_be_listed_is_listed_and_the_other_projects_go_on(migrate, capsys):
+    old, new = OldStores(), DataApi()
+    old.add("1.2.1")
+    old.datasets[ADMIN["id"]] = httpx.Response(500)
+    old.add_dataset(LUNG, "lung-ct", ["1.2.1"])
+
+    with pytest.raises(RuntimeError, match="Migration failed for 0 of 1 series; dataset failures: 1"):
+        migrate(old, new)
+
+    assert set(new.datasets()) == {(LUNG["id"], "lung-ct")}
+    [failure] = report(capsys.readouterr().out, "Dataset failures")
+    assert failure.startswith("admin: the project's datasets: HTTPStatusError: Server error '500 Internal Server")
+
+
+def test_an_unreachable_service_stops_the_dataset_pass(migrate, capsys):
+    old, new = OldStores(), DataApi()
+    old.add("1.2.1")
+    new.add("1.2.1", LUNG)
+    for name in ("a", "b", "c"):
+        old.add_dataset(LUNG, name, ["1.2.1"])
+    new.fail["create"] = httpx.ConnectError("data-api down")
+
+    with pytest.raises(RuntimeError, match="dataset failures: 1"):
+        migrate(old, new)
+
+    out = capsys.readouterr().out
+    assert report(out, "Dataset failures") == ["lung: a: ConnectError: data-api down"]
+    assert "Datasets not processed, a service is unreachable: 2" in out
+
+
+def test_the_datasets_of_a_project_outside_the_restriction_are_not_read(migrate):
+    old, new = OldStores(), DataApi()
+    old.add("1.2.1", [LUNG])
+    old.add("1.2.2", [LIVER])
+    old.add_dataset(LUNG, "lung-ct", ["1.2.1"])
+    old.add_dataset(LIVER, "liver-ct", ["1.2.2"])
+
+    migrate(old, new, projects=["lung"])
+
+    assert old.asked == [("datasets", LUNG["id"]), ("user", "alice")]
+    assert set(new.datasets()) == {(LUNG["id"], "lung-ct")}

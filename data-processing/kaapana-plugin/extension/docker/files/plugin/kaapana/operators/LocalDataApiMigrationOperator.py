@@ -1,9 +1,11 @@
 import asyncio
+import json
 import math
 import traceback
 from collections import Counter, defaultdict
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
+from urllib.parse import quote
 
 import httpx
 from data_api import DataClient, StorageClient
@@ -61,6 +63,57 @@ COUNTS = (
     "series not processed, a service is unreachable",
 )
 
+DATASET_COUNTS = (
+    "datasets in scope",
+    "datasets migrated or changed",
+    "datasets unchanged",
+    "datasets not processed, a service is unreachable",
+    "datasets with members outside their project",
+    "datasets with members on the platform nowhere",
+)
+
+# data-api's most links per page.
+LINKS_PAGE = 1000
+
+REPORT_KEY = "migration-report"
+REPORT_SCHEMA = {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "title": "Migration report",
+    "description": "What the migration made of the kaapana-backend dataset this dataset entity was migrated from.",
+    "properties": {
+        "migrated_at": {"type": "string", "description": "UTC time of the run that last changed the dataset."},
+        "source": {
+            "type": "object",
+            "description": "The kaapana-backend dataset; sub is its user's Keycloak id, null if Keycloak has none.",
+            "properties": {
+                "name": {"type": "string"},
+                "access_level": {"type": "string", "enum": ["project", "private"]},
+                "username": {"type": ["string", "null"]},
+                "sub": {"type": ["string", "null"]},
+                "created": {"type": "string"},
+                "updated": {"type": "string"},
+            },
+        },
+        "series": {
+            "type": "object",
+            "description": "SeriesInstanceUIDs the dataset listed, and those of them it contains.",
+            "properties": {"listed": {"type": "integer"}, "linked": {"type": "integer"}},
+        },
+        "outside_project": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Series without an entity in the dataset's project, linked to their entities in others.",
+        },
+        "missing": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Series on the platform nowhere: mapped to no project, or the PACS holds no instance.",
+        },
+    },
+    "additionalProperties": True,
+}
+
 
 class LocalDataApiMigrationOperator(KaapanaPythonBaseOperator):
     """
@@ -84,6 +137,12 @@ class LocalDataApiMigrationOperator(KaapanaPythonBaseOperator):
 
     A series the PACS holds no instance of gets nothing, whatever entities it has: dicom-web-filter keeps mapping a
     series the PACS no longer has, and an entity of it would point at nothing. The report names such a series.
+
+    Then each dataset kaapana-backend keeps for a project of the run becomes a dataset entity of that project, found
+    as ingest finds one (``_ensure_dataset_entity``) but filed under no collection, with ``contains`` links to its
+    series' entities and a ``migration-report`` entry (``REPORT_SCHEMA``). Members are resolved from the series pass
+    alone, never looked up in data-api one by one: a dataset with a member that pass did not settle is left for a
+    later run.
     """
 
     def start(self, ds, **kwargs):
@@ -99,7 +158,11 @@ class LocalDataApiMigrationOperator(KaapanaPythonBaseOperator):
 
         counts = Counter()
         studies, mapped, targets = {}, {}, {}
-        written, failed, incomplete, absent = set(), {}, [], []
+        # {(series, project short id): entity id}, so that the dataset pass needs no lookup per member.
+        entity_ids = {}
+        written, failed, incomplete, absent = set(), {}, [], set()
+        deferred, dataset_failures, subs = [], [], {}
+        migrated_at = datetime.now(timezone.utc).isoformat()
         budget, held, unreachable = math.inf if params["limit"] is None else params["limit"], 0, False
         semaphore, slots = asyncio.Semaphore(CONCURRENCY), asyncio.Condition()
 
@@ -114,23 +177,28 @@ class LocalDataApiMigrationOperator(KaapanaPythonBaseOperator):
             instances = await _dicom_json(http, f"{url}/instances")
             if not instances:
                 return None
-            lacking, entry = [], None
+            lacking, entry, ensured = [], None, {}
+            # Every project's entity before any project's other steps: a series failing in those on every run must not
+            # hold back the datasets listing it, which need only its entities.
             for short_id in targets[series_uid]:
                 project = projects[short_id]
                 # 1. the entity
                 identifier = f"dicom-series:{series_uid}"
                 permissions = {"project": project["id"], "owner": None}
-                result = await data_api.ensure_entity(
+                result = ensured[short_id] = await data_api.ensure_entity(
                     where=_series_in_project(identifier, project["id"]),
                     entity={
                         "alternative_identifiers": [identifier, run_identifier],
                         "metadata": [{"key": "permissions", "data": permissions, "artifacts": []}],
                     },
                 )
-                entity_id, entries = result["entity"]["id"], _entries(result["entity"])
+                entity_ids[series_uid, short_id] = result["entity"]["id"]
                 counts["entities created"] += result["created"]
                 if result["created"]:
                     written.add(series_uid)
+            for short_id, result in ensured.items():
+                project = projects[short_id]
+                entity_id, entries = result["entity"]["id"], _entries(result["entity"])
                 # 2. the PACS location
                 locator = {"study_uid": study_uid, "series_uid": series_uid}
                 if result["created"] or not any(
@@ -233,7 +301,7 @@ class LocalDataApiMigrationOperator(KaapanaPythonBaseOperator):
                     unreachable |= isinstance(e, UNREACHABLE)
                 else:
                     if lacking is None:
-                        absent.append(series_uid)
+                        absent.add(series_uid)
                     else:
                         incomplete.extend(f"{series_uid} in {reason}" for reason in lacking)
                         counts["series complete, nothing written"] += not lacking and series_uid not in written
@@ -247,6 +315,84 @@ class LocalDataApiMigrationOperator(KaapanaPythonBaseOperator):
                         budget += 1
                     slots.notify_all()
 
+        def resolve(series_uid: str, short_id: str) -> dict | str:
+            """The series' entities a dataset of the project contains, ``{project short id: entity id}``, none if the
+            series is on the platform nowhere; instead of them why this run cannot tell yet."""
+            owners = target_projects(mapped.get(series_uid, []))
+            if not owners or series_uid in absent:
+                return {}
+            owners = [short_id] if short_id in owners else owners
+            if not all(owner in scope for owner in owners):
+                return "with entities in a project outside this run's projects"
+            # An entity counts once ensured, whatever failed after: a series failing on every run must not hold back
+            # its datasets.
+            if not all((series_uid, owner) in entity_ids for owner in owners):
+                return (
+                    "failed in this run before its entity was made"
+                    if series_uid in failed
+                    else "not processed in this run"
+                )
+            return {owner: entity_ids[series_uid, owner] for owner in owners}
+
+        async def migrate_dataset(project: dict, dataset: dict, name: str) -> None:
+            """Writes what the dataset's entity ``name`` lacks, or leaves the dataset for a later run while a member
+            is unresolved."""
+            short_id = project["short_id"]
+            members = {series_uid: resolve(series_uid, short_id) for series_uid in dataset["identifiers"]}
+            if unresolved := Counter(member for member in members.values() if isinstance(member, str)):
+                reasons = ", ".join(f"{n} {reason}" for reason, n in sorted(unresolved.items()))
+                deferred.append(f"{short_id}: {name}, members {reasons}")
+                return
+            username = dataset["username"]
+            if username not in subs:
+                # Ingest's datasets have no user.
+                subs[username] = await _keycloak_id(http, username) if username else None
+            owner = subs[username] if dataset["access_level"] == "private" else None
+            result = await data_api.ensure_entity(
+                where=_dataset_in_project(name, project["id"]),
+                entity={
+                    "metadata": [
+                        {"key": "dataset", "data": {"name": name}, "artifacts": []},
+                        {"key": "permissions", "data": {"project": project["id"], "owner": owner}, "artifacts": []},
+                    ]
+                },
+            )
+            dataset_id = result["entity"]["id"]
+            wanted = {entity_id for ids in members.values() for entity_id in ids.values()}
+            links = sorted(wanted - await _contained(http, data_api.base_url, dataset_id))
+            for entity_id in links:
+                try:
+                    await data_api.create_link(dataset_id, entity_id)
+                except httpx.HTTPStatusError as e:
+                    # Linked since the links were read: by ingest, or by this POST before the client resent it.
+                    if e.response.status_code != 409:
+                        raise
+            missing = sorted(series_uid for series_uid, ids in members.items() if not ids)
+            outside = sorted(series_uid for series_uid, ids in members.items() if ids and short_id not in ids)
+            report = {
+                "migrated_at": migrated_at,
+                "source": {
+                    "name": dataset["name"],
+                    "access_level": dataset["access_level"],
+                    "username": username,
+                    "sub": subs[username],
+                    "created": dataset["time_created"],
+                    "updated": dataset["time_updated"],
+                },
+                "series": {"listed": len(members), "linked": len(members) - len(missing)},
+                "outside_project": outside,
+                "missing": missing,
+            }
+            # Attached last, so that its numbers are final once it is there.
+            entry = _entries(result["entity"]).get(REPORT_KEY)
+            if links or entry is None or {**entry["data"], "migrated_at": migrated_at} != report:
+                await data_api.attach_metadata(dataset_id, REPORT_KEY, report)
+                counts["datasets migrated or changed"] += 1
+            else:
+                counts["datasets unchanged"] += 1
+            counts["datasets with members outside their project"] += bool(outside)
+            counts["datasets with members on the platform nowhere"] += bool(missing)
+
         try:
             async with (
                 DataClient(access_token=get_project_user_access_token) as data_api,
@@ -257,11 +403,35 @@ class LocalDataApiMigrationOperator(KaapanaPythonBaseOperator):
                 # Their schemas are literals inside the ingest upload, which registers them with its first series.
                 assert not missing, f"No schema registered for {sorted(missing)}: ingest one series first"
                 await ensure_schema(data_api, entry_schema(*levels))
+                if await data_api.get_metadata_schema(REPORT_KEY) is None:
+                    await data_api.register_metadata_schema(REPORT_KEY, REPORT_SCHEMA)
                 studies, mapped = await _mapping(http, projects)
                 for series_uid, short_ids in mapped.items():
                     if in_scope := [short_id for short_id in target_projects(short_ids) if short_id in scope]:
                         targets[series_uid] = in_scope
                 await asyncio.gather(*(attempt(series_uid) for series_uid in sorted(targets)))
+                for short_id in sorted(scope):
+                    try:
+                        datasets = await _datasets(http, projects[short_id])
+                    except Exception as e:
+                        traceback.print_exc()
+                        dataset_failures.append(_failure(f"{short_id}: the project's datasets", e))
+                        unreachable |= isinstance(e, UNREACHABLE)
+                        continue
+                    for dataset in datasets:
+                        counts["datasets in scope"] += 1
+                        name = dataset["name"]
+                        if dataset["access_level"] == "private":
+                            name = f"{name} ({dataset['username']})"
+                        if unreachable:
+                            counts["datasets not processed, a service is unreachable"] += 1
+                            continue
+                        try:
+                            await migrate_dataset(projects[short_id], dataset, name)
+                        except Exception as e:
+                            traceback.print_exc()
+                            dataset_failures.append(_failure(f"{short_id}: {name}", e))
+                            unreachable |= isinstance(e, UNREACHABLE)
         finally:
             print(f"Projects: {len(projects)}, in scope: {', '.join(sorted(scope))}")
             print(f"Series mapped: {len(mapped)}, in scope: {len(targets)}")
@@ -271,8 +441,15 @@ class LocalDataApiMigrationOperator(KaapanaPythonBaseOperator):
             _print_list("Series incomplete, the old stores lack what is named", sorted(incomplete))
             _print_list("Series mapped, but the PACS has no instance of them, nothing written", sorted(absent))
             _print_list("Failures", [failed[series_uid] for series_uid in sorted(failed)])
-        if failed:
-            raise RuntimeError(f"Migration failed for {len(failed)} of {len(targets)} series")
+            for name in DATASET_COUNTS:
+                print(f"{name.capitalize()}: {counts[name]}")
+            _print_list("Datasets left for a later run, their members unresolved", sorted(deferred))
+            _print_list("Dataset failures", sorted(dataset_failures))
+        if failed or dataset_failures:
+            raise RuntimeError(
+                f"Migration failed for {len(failed)} of {len(targets)} series; "
+                f"dataset failures: {len(dataset_failures)}"
+            )
 
     def __init__(self, dag, name: str = "migrate-pacs-to-data-api", **kwargs):
         super().__init__(
@@ -342,6 +519,48 @@ async def _dicom_json(http: httpx.AsyncClient, url: str) -> list:
     return answer
 
 
+async def _datasets(http: httpx.AsyncClient, project: dict) -> list:
+    """Every dataset kaapana-backend keeps for the project, each user's private ones included."""
+    response = await http.get(
+        f"{ServicesSettings().kaapana_backend_url}/client/datasets/all",
+        # The route reads the admin role from this token, which in-cluster no gateway sets.
+        headers={
+            "Project": json.dumps({"id": project["id"]}),
+            "x-forwarded-access-token": get_project_user_access_token(),
+        },
+    )
+    response.raise_for_status()
+    return response.json()
+
+
+async def _keycloak_id(http: httpx.AsyncClient, username: str) -> str | None:
+    """The user's Keycloak id, None if Keycloak has no user of that name."""
+    response = await http.get(f"{ServicesSettings().aii_url}/users/username/{quote(username, safe='')}")
+    if response.status_code == 404:
+        return None
+    response.raise_for_status()
+    return response.json()["id"]
+
+
+async def _contained(http: httpx.AsyncClient, data_api_url: str, dataset_id: str) -> set:
+    """The ids of the entities the dataset contains, from its links: data-api's queries would count and sort them
+    first, and DataClient has no method for the links."""
+    params, contained = {"direction": "outgoing", "link_type": "contains", "limit": LINKS_PAGE}, set()
+    while True:
+        token = get_project_user_access_token()
+        response = await http.get(
+            f"{data_api_url}/entities/{dataset_id}/links",
+            params=params,
+            headers={"Authorization": f"Bearer {token}", "x-forwarded-access-token": token},
+        )
+        response.raise_for_status()
+        page = response.json()
+        contained.update(link["target_id"] for link in page["items"])
+        if page["next_cursor"] is None:
+            return contained
+        params["cursor"] = page["next_cursor"]
+
+
 async def _document(index: str, series_uid: str) -> dict | None:
     """The series' document in the OpenSearch index, None if it has none."""
     found = await asyncio.to_thread(get_opensearch_client().get, index=index, id=series_uid, ignore=404)
@@ -373,6 +592,18 @@ def _series_in_project(identifier: str, project_id: str) -> dict:
         "op": "and",
         "children": [
             {"type": "filter", "field": "alternative_identifiers", "op": "contains", "value": identifier},
+            {"type": "filter", "field": "metadata.permissions.project", "op": "eq", "value": project_id},
+        ],
+    }
+
+
+def _dataset_in_project(name: str, project_id: str) -> dict:
+    """The ``where`` of ingest's ``_ensure_dataset_entity``, so that ingest and the migration find each other's."""
+    return {
+        "type": "group",
+        "op": "and",
+        "children": [
+            {"type": "filter", "field": "metadata.dataset.name", "op": "eq", "value": name},
             {"type": "filter", "field": "metadata.permissions.project", "op": "eq", "value": project_id},
         ],
     }

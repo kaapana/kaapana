@@ -8,6 +8,16 @@ series is mapped to (in the admin project only for a series mapped to nothing el
 its validation result. It writes only what an entity lacks and deletes nothing. The task log ends with a report:
 counts, and each incomplete or failed series with its reason. A run with a failed series fails.
 
+Then every dataset kaapana-backend keeps for a project of the run, each user's private ones included, becomes a
+dataset entity of the same project: a project dataset keeps its name, a private one is named ``<name> (<username>)``
+and, if Keycloak still knows its user, owned by them. A dataset entity of that name already in the project, ingest's
+for example, is used as it is, owner and filing included. It contains the entity of each of its series in that
+project; of a series with none there, its entities in the other projects; of a series on the platform nowhere (mapped
+to no project, or without an instance in the PACS), nothing. Its ``migration-report`` entry names the last two kinds
+and the dataset it came from. A link whose series has left the dataset stays. A run with a failed dataset fails. A
+later run puts back what users changed on a migrated dataset in the Data view meanwhile: a member link they removed
+is created again, and a dataset they renamed is created again under its old name.
+
 - A series is complete when each of its entities has its location, the ``dicomweb``, ``dicom-series`` (with a
   thumbnail, unless its modality has none) and ``dicom-series-validation`` (with each report it names) entries. A run
   keeps nothing of an earlier one: every run looks at every series again, and tries an incomplete or failed one again.
@@ -17,6 +27,9 @@ counts, and each incomplete or failed series with its reason. A run with a faile
 - The validation entry is a reduced one: the old stores kept only the error and warning counts and the time of the
   validator's summary, and the HTML report.
 - dicom-web-filter's mapping decides which projects see a series, as it does for the old viewer path.
+- A run migrates a dataset only once it knows the entities of each of its series: one left by ``limit``, failed before
+  its entity was made, or with entities in a project outside ``projects`` leaves the dataset for a later run, and the
+  report names it. Datasets do not count for ``limit``.
 
 Params (trigger form or run conf):
 

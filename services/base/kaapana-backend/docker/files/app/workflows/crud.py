@@ -1146,6 +1146,15 @@ def get_datasets(db: Session, project_id: UUID, limit=None, username: str = None
     return datasets
 
 
+def get_all_datasets(db: Session, project_id: UUID) -> List[models.Dataset]:
+    return (
+        db.query(models.Dataset)
+        .filter(models.Dataset.project_id == project_id)
+        .order_by(desc(models.Dataset.time_updated))
+        .all()
+    )
+
+
 def delete_dataset(
     db: Session,
     name: str,

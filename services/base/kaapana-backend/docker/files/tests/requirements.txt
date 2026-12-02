@@ -2,3 +2,5 @@ pytest==8.3.3
 requests==2.32.3
 pytest-cov==7.1.0
 pydantic==2.9.2
+SQLAlchemy==2.0.36
+sqlalchemy-json==0.7.0

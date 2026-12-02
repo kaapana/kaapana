@@ -655,6 +655,31 @@ def get_datasets(
     ]
 
 
+@router.get("/datasets/all", response_model=List[schemas.Dataset])
+def get_all_datasets(
+    access_token=Depends(get_access_token),
+    db: Session = Depends(get_db),
+    project=Depends(get_project),
+):
+    """Includes every user's private datasets, which no other route lists; the migration into data-api needs them."""
+    if "admin" not in access_token.get("realm_access", {}).get("roles", []):
+        raise HTTPException(status_code=403, detail="Only admins can list all datasets of a project.")
+
+    db_objs = crud.get_all_datasets(db, project_id=project.get("id"))
+
+    return [
+        schemas.Dataset(
+            name=db_obj.name,
+            time_created=db_obj.time_created,
+            time_updated=db_obj.time_updated,
+            username=db_obj.username,
+            identifiers=[x.id for x in db_obj.identifiers],
+            access_level=db_obj.access_level,
+        )
+        for db_obj in db_objs
+    ]
+
+
 @router.put("/dataset", response_model=schemas.Dataset)
 def put_dataset(
     request: Request,

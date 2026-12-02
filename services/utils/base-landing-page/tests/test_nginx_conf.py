@@ -32,3 +32,14 @@ def test_app_page_is_revalidated_and_every_route_reaches_it():
     root = _location_block(conf, "/")
     assert re.search(r"index\s+index\.html;", root)
     assert re.search(r"try_files\s+[^;]*\s/index\.html;", root)
+
+
+def test_files_the_app_fetches_by_script_are_revalidated():
+    """/jsons/ holds the version and settings of the running deployment under fixed names; a
+    cached copy outlives an update or a migration, and no reload replaces it."""
+    conf = NGINX_CONF.read_text()
+    jsons = _location_block(conf, "^~ /jsons/")
+    assert 'add_header Cache-Control "no-cache";' in jsons
+    assert 'add_header X-Frame-Options "SAMEORIGIN";' in jsons
+    # A missing file still falls back to the app page, as under "/".
+    assert re.search(r"try_files\s+[^;]*\s/index\.html;", jsons)

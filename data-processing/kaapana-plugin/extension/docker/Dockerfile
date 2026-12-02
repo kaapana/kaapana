@@ -14,6 +14,7 @@ COPY files/dags/dag_import_dicoms_from_data_upload.py /kaapana/tmp/dags/
 COPY files/dags/dag_segmentation_evaluation.py /kaapana/tmp/dags/
 COPY files/dags/dag_send_dicom.py /kaapana/tmp/dags/
 COPY files/dags/dag_service_daily_cleanup_jobs.py /kaapana/tmp/dags/
+COPY files/dags/dag_service_migrate_pacs_to_data_api.py /kaapana/tmp/dags/
 COPY files/dags/dag_service_process_incoming_dcm.py /kaapana/tmp/dags/
 COPY files/dags/dag_service_reindex_dicom_data.py /kaapana/tmp/dags/
 COPY files/dags/dag_service_send_email.py /kaapana/tmp/dags/

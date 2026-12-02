@@ -100,7 +100,8 @@ Example for a single-workflow extension:
 ``contents``
   List of content items bundled in this extension. Each item specifies:
 
-  - ``name`` — identifier for this content item; must match the subdirectory name
+  - ``name`` — alphanumeric identifier for this content item (hyphens and
+    underscores allowed); must match the subdirectory name
   - ``contentType`` — ``workflow-v1`` for Airflow DAG workflows
   - ``files`` — file paths relative to the content item's subdirectory
 

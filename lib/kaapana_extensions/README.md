@@ -38,7 +38,7 @@ Every extension directory must contain an `extension_manifest.json` at its root:
 - `name` — human-readable identifier, alphanumeric plus `-` and `_`.
 - `id` — stable UUID used to derive the registry tag. Generated automatically on first local `build` and written back into the file — **commit it**. Required before pushing from a URL.
 - `version` — semver string (`MAJOR.MINOR.PATCH`).
-- `contents[].name` — name of the subfolder containing the content files.
+- `contents[].name` — name of the subfolder containing the content files, alphanumeric plus `-` and `_`.
 - `contents[].files[].path` — file path **relative to the content subfolder**.
 
 The on-disk layout matching the manifest above:

@@ -6,6 +6,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
 from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 import httpx
 from data_api import DataClient, StorageClient
@@ -42,6 +43,8 @@ ERRORS, WARNINGS, VALIDATED_AT = (
     "00111003 ValidationWarnings_integer",
     "00111004 ValidationDate_datetime",
 )
+# LocalValidationResult2MetaOperator kept a report's file time as Europe/Berlin wall time; ingest writes UTC.
+REPORT_TIME_ZONE, TIME_FORMAT = ZoneInfo("Europe/Berlin"), "%Y-%m-%d %H:%M:%S.%f"
 
 # Low, so that ingest keeps its share of data-api, the PACS, OpenSearch and MinIO.
 CONCURRENCY = 4
@@ -490,6 +493,10 @@ def validation_entry(found: dict | None, report: str | None) -> dict | None:
         entry["error_count"] = int(found[ERRORS] or 0)
         entry["warning_count"] = int(found[WARNINGS] or 0)
         entry["validation_time"] = found[VALIDATED_AT]
+        if report:
+            # Without a report the time is the validator's own, the one ingest writes too.
+            kept = datetime.strptime(found[VALIDATED_AT], TIME_FORMAT).replace(tzinfo=REPORT_TIME_ZONE)
+            entry["validation_time"] = kept.astimezone(timezone.utc).strftime(TIME_FORMAT)
     return entry
 
 

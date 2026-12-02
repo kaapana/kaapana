@@ -485,7 +485,8 @@ def test_a_series_gets_what_ingest_writes_read_from_the_old_stores(migrate):
             "source": "DcmValidatorOperator",
             "error_count": 0,
             "warning_count": 4,
-            "validation_time": "2026-01-02 03:05:00.000000",
+            # Kept with a report, so Europe/Berlin wall time: written as UTC.
+            "validation_time": "2026-01-02 02:05:00.000000",
         },
         "artifacts": [{"id": f"report-{report_name[:-5]}", "filename": report_name, "content_type": "text/html"}],
     }
@@ -640,6 +641,20 @@ def test_a_project_document_without_a_validation_result_takes_the_admin_document
         },
         "artifacts": [],
     }
+
+
+def test_a_validation_time_kept_with_a_report_follows_berlin_summer_time(migrate):
+    old, new = OldStores(), DataApi()
+    old.add("1.2.1")
+    old.documents["project_lung", "1.2.1"]["00111001 ValidationResults_object"] = {
+        **FOUND,
+        "00111004 ValidationDate_datetime": "2026-07-02 03:05:00.000000",
+    }
+
+    migrate(old, new)
+
+    [entity_id] = new.entities
+    assert new.entry(entity_id, "dicom-series-validation")["data"]["validation_time"] == "2026-07-02 01:05:00.000000"
 
 
 def test_a_series_without_any_validation_result_is_listed_as_incomplete(migrate, capsys):

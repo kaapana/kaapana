@@ -80,9 +80,10 @@ import tempfile
 from pathlib import Path
 from uuid import UUID
 
+from pydantic import ValidationError
 from v1.routers.dependencies import get_oci_service_for_repository
 from v1.services import encryption, upload
-from v1.services.oci.exceptions import ExtensionNotFoundException
+from v1.services.oci.exceptions import ExtensionNotFoundException, InvalidManifestException
 from v1.services.oci.mock_service import ociService as MockOciService
 from v1.services.oci.models import ExtensionManifest
 
@@ -111,7 +112,10 @@ class FakeUploadRegistry:
     async def get_extension_manifest(self, tag: str) -> ExtensionManifest:
         if tag not in await self.get_extensions_for_repository():
             raise ExtensionNotFoundException(f"Extension with tag {tag} not found in {self.repository_url}")
-        return ExtensionManifest(**json.loads((self.root / tag / upload.MANIFEST_FILE).read_text()))
+        try:
+            return ExtensionManifest(**json.loads((self.root / tag / upload.MANIFEST_FILE).read_text()))
+        except ValidationError as e:
+            raise InvalidManifestException(f"The manifest of {tag} is invalid: {e}") from e
 
     async def pull_extension(self, tag: str) -> Path:
         if tag not in await self.get_extensions_for_repository():

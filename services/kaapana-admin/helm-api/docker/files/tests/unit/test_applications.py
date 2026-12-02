@@ -14,6 +14,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from tests.helpers import CHART, archive, put, register, registration
 
+PROJECT_1 = "0b1e8f0a-5c1d-4f6e-9a57-3d2c8e4b7a11"
+PROJECT_2 = "7f3a2c94-1e0b-4d8a-b6c5-9e2f1a0d4c33"
+
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("fake_helm")]
 
 
@@ -444,67 +447,84 @@ async def test_a_new_application_is_enabled_in_no_project(client):
     await register(client)
 
     assert (await _json(client, "/v1/applications/jupyterlab"))["enabled_project_ids"] == []
-    assert await _json(client, "/v1/applications", project_id="project-1") == []
+    assert await _json(client, "/v1/applications", project_id=PROJECT_1) == []
 
 
 async def test_enabling_lists_the_application_in_that_project_only(client):
     await register(client)
     await register(client, "1.0.0", name="mitk-workbench")
 
-    response = await client.put("/v1/projects/project-1/enabled-applications/jupyterlab")
+    response = await client.put(f"/v1/projects/{PROJECT_1}/enabled-applications/jupyterlab")
 
     assert response.status_code == 204
-    enabled = await _json(client, "/v1/applications", project_id="project-1")
+    enabled = await _json(client, "/v1/applications", project_id=PROJECT_1)
     assert [application["id"] for application in enabled] == ["jupyterlab"]
-    assert await _json(client, "/v1/applications", project_id="project-2") == []
-    assert (await _json(client, "/v1/applications/jupyterlab"))["enabled_project_ids"] == ["project-1"]
+    assert await _json(client, "/v1/applications", project_id=PROJECT_2) == []
+    assert (await _json(client, "/v1/applications/jupyterlab"))["enabled_project_ids"] == [PROJECT_1]
+
+
+async def test_a_project_id_that_is_no_uuid_is_refused(client):
+    await register(client)
+
+    assert (await client.put("/v1/projects/lung-ct/enabled-applications/jupyterlab")).status_code == 422
+    assert (await client.delete("/v1/projects/lung-ct/enabled-applications/jupyterlab")).status_code == 422
+    assert (await client.get("/v1/applications", params={"project_id": "lung-ct"})).status_code == 422
+
+
+async def test_a_project_id_means_the_same_project_in_upper_and_lower_case(client):
+    await register(client)
+
+    await client.put(f"/v1/projects/{PROJECT_1.upper()}/enabled-applications/jupyterlab")
+
+    assert (await _json(client, "/v1/applications/jupyterlab"))["enabled_project_ids"] == [PROJECT_1]
+    assert len(await _json(client, "/v1/applications", project_id=PROJECT_1)) == 1
 
 
 async def test_enabling_twice_changes_nothing(client):
     await register(client)
-    await client.put("/v1/projects/project-1/enabled-applications/jupyterlab")
+    await client.put(f"/v1/projects/{PROJECT_1}/enabled-applications/jupyterlab")
 
-    assert (await client.put("/v1/projects/project-1/enabled-applications/jupyterlab")).status_code == 204
-    assert (await _json(client, "/v1/applications/jupyterlab"))["enabled_project_ids"] == ["project-1"]
+    assert (await client.put(f"/v1/projects/{PROJECT_1}/enabled-applications/jupyterlab")).status_code == 204
+    assert (await _json(client, "/v1/applications/jupyterlab"))["enabled_project_ids"] == [PROJECT_1]
 
 
 async def test_disabling_removes_the_application_from_the_project(client):
     await register(client)
-    await client.put("/v1/projects/project-1/enabled-applications/jupyterlab")
-    await client.put("/v1/projects/project-2/enabled-applications/jupyterlab")
+    await client.put(f"/v1/projects/{PROJECT_1}/enabled-applications/jupyterlab")
+    await client.put(f"/v1/projects/{PROJECT_2}/enabled-applications/jupyterlab")
 
-    response = await client.delete("/v1/projects/project-1/enabled-applications/jupyterlab")
+    response = await client.delete(f"/v1/projects/{PROJECT_1}/enabled-applications/jupyterlab")
 
     assert response.status_code == 204
-    assert (await _json(client, "/v1/applications/jupyterlab"))["enabled_project_ids"] == ["project-2"]
+    assert (await _json(client, "/v1/applications/jupyterlab"))["enabled_project_ids"] == [PROJECT_2]
 
 
 async def test_disabling_an_application_that_is_not_enabled_changes_nothing(client):
     await register(client)
 
-    assert (await client.delete("/v1/projects/project-1/enabled-applications/jupyterlab")).status_code == 204
+    assert (await client.delete(f"/v1/projects/{PROJECT_1}/enabled-applications/jupyterlab")).status_code == 204
 
 
 @pytest.mark.parametrize("method", ["PUT", "DELETE"])
 async def test_enablement_of_an_unknown_application_answers_404(client, method):
-    response = await client.request(method, "/v1/projects/project-1/enabled-applications/unknown")
+    response = await client.request(method, f"/v1/projects/{PROJECT_1}/enabled-applications/unknown")
 
     assert response.status_code == 404
 
 
 async def test_an_enablement_covers_a_version_that_is_registered_later(client):
     await register(client, "4.2.5")
-    await client.put("/v1/projects/project-1/enabled-applications/jupyterlab")
+    await client.put(f"/v1/projects/{PROJECT_1}/enabled-applications/jupyterlab")
 
     await register(client, "4.3.0")
 
-    listed = await _json(client, "/v1/applications", project_id="project-1")
+    listed = await _json(client, "/v1/applications", project_id=PROJECT_1)
     assert listed[0]["versions"] == ["4.3.0", "4.2.5"]
 
 
 async def test_an_application_that_is_registered_again_starts_disabled(client):
     await register(client)
-    await client.put("/v1/projects/project-1/enabled-applications/jupyterlab")
+    await client.put(f"/v1/projects/{PROJECT_1}/enabled-applications/jupyterlab")
     await client.delete("/v1/applications/jupyterlab/versions/4.3.0")
 
     await register(client)
@@ -515,9 +535,9 @@ async def test_an_application_that_is_registered_again_starts_disabled(client):
 async def test_an_enablement_that_outlived_its_application_does_not_enable_the_next_one(client):
     await register(client, "4.2.5")
     await register(client, "4.3.0")
-    await client.put("/v1/projects/project-1/enabled-applications/jupyterlab")
+    await client.put(f"/v1/projects/{PROJECT_1}/enabled-applications/jupyterlab")
     await client.delete("/v1/applications/jupyterlab/versions/4.2.5")
-    assert (await _json(client, "/v1/applications/jupyterlab"))["enabled_project_ids"] == ["project-1"]
+    assert (await _json(client, "/v1/applications/jupyterlab"))["enabled_project_ids"] == [PROJECT_1]
     await client.delete("/v1/applications/jupyterlab/versions/4.3.0")
 
     await register(client, "5.0.0")

@@ -1,4 +1,5 @@
 from datetime import datetime
+from uuid import UUID
 
 from sqlalchemy import JSON, DateTime
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -29,5 +30,5 @@ class ApplicationVersion(Base):
 class EnabledApplication(Base):
     __tablename__ = "enabled_applications"
 
-    project_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[UUID] = mapped_column(primary_key=True)
     application_id: Mapped[str] = mapped_column(primary_key=True)

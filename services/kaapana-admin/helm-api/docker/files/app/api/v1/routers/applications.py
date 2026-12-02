@@ -1,4 +1,5 @@
 from typing import Annotated, Any
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,7 +36,7 @@ async def read_chart_archive(request: Request) -> bytes:
 @router.get("/applications")
 async def list_applications(
     project_id: Annotated[
-        str | None,
+        UUID | None,
         Query(description="Only applications that are enabled in this project."),
     ] = None,
     db: AsyncSession = Depends(get_db),

@@ -16,7 +16,7 @@ CREATE_EXAMPLES = {
 
 @router.get("/releases")
 def list_releases(
-    project_id: Annotated[str | None, Query(description="Only releases of this project.")] = None,
+    project_id: Annotated[UUID | None, Query(description="Only releases of this project.")] = None,
     name: Annotated[str | None, Query(description="Only releases with this name.")] = None,
     application_id: str | None = None,
     version: Annotated[str | None, Query(description="Only releases of this version of the application.")] = None,

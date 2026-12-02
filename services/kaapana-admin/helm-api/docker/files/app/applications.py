@@ -4,6 +4,7 @@ from itertools import groupby
 from operator import attrgetter
 from pathlib import Path
 from typing import NamedTuple
+from uuid import UUID
 
 from semver import Version
 from sqlalchemy import delete, exists, select
@@ -20,7 +21,7 @@ def _newest_first(versions: list[ApplicationVersion]) -> list[ApplicationVersion
     return sorted(versions, key=lambda version: Version.parse(version.version), reverse=True)
 
 
-def _describe_application(versions: list[ApplicationVersion], enabled_project_ids: list[str]) -> schemas.Application:
+def _describe_application(versions: list[ApplicationVersion], enabled_project_ids: list[UUID]) -> schemas.Application:
     versions = _newest_first(versions)
     newest = versions[0]
     content = schemas.HelmChartContent.model_validate(newest.content)
@@ -134,7 +135,7 @@ async def get_application(db: AsyncSession, application_id: str) -> schemas.Appl
     return _describe_application(versions, list(enabled_project_ids))
 
 
-async def list_applications(db: AsyncSession, project_id: str | None = None) -> list[schemas.Application]:
+async def list_applications(db: AsyncSession, project_id: UUID | None = None) -> list[schemas.Application]:
     versions = select(ApplicationVersion).order_by(ApplicationVersion.application_id)
     enabled_applications = select(EnabledApplication).order_by(
         EnabledApplication.application_id, EnabledApplication.project_id
@@ -155,7 +156,7 @@ async def list_applications(db: AsyncSession, project_id: str | None = None) -> 
     ]
 
 
-async def enable(db: AsyncSession, project_id: str, application_id: str) -> None:
+async def enable(db: AsyncSession, project_id: UUID, application_id: str) -> None:
     await _require_application(db, application_id)
     await db.merge(EnabledApplication(project_id=project_id, application_id=application_id))
     try:
@@ -165,7 +166,7 @@ async def enable(db: AsyncSession, project_id: str, application_id: str) -> None
         await db.rollback()
 
 
-async def disable(db: AsyncSession, project_id: str, application_id: str) -> None:
+async def disable(db: AsyncSession, project_id: UUID, application_id: str) -> None:
     await _require_application(db, application_id)
     await db.execute(
         delete(EnabledApplication).where(

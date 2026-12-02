@@ -1,3 +1,5 @@
+from uuid import UUID
+
 from fastapi import APIRouter, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,7 +18,7 @@ router = APIRouter(tags=["Projects"])
         404: {"model": Error, "description": "The application does not exist."},
     },
 )
-async def enable_application(project_id: str, application_id: str, db: AsyncSession = Depends(get_db)) -> None:
+async def enable_application(project_id: UUID, application_id: str, db: AsyncSession = Depends(get_db)) -> None:
     """Enable an application in a project. Only a kaapana-system-admin may do this.
 
     An enablement covers all registered versions of the application. Enabling an application
@@ -34,7 +36,7 @@ async def enable_application(project_id: str, application_id: str, db: AsyncSess
         404: {"model": Error, "description": "The application does not exist."},
     },
 )
-async def disable_application(project_id: str, application_id: str, db: AsyncSession = Depends(get_db)) -> None:
+async def disable_application(project_id: UUID, application_id: str, db: AsyncSession = Depends(get_db)) -> None:
     """Disable an application in a project. Only a kaapana-system-admin may do this.
 
     Existing releases of the application keep running. Disabling an application that is not

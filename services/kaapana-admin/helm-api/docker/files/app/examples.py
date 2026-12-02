@@ -2,7 +2,7 @@ DEPLOY_REQUEST = {
     "application_id": "jupyterlab",
     "version": "4.3.0",
     "name": "jonas-notebook-2",
-    "placement": {"scope": "project", "project_id": "project-1", "deployed_for": "jonas"},
+    "placement": {"scope": "project", "project_id": "0b1e8f0a-5c1d-4f6e-9a57-3d2c8e4b7a11", "deployed_for": "jonas"},
     "parameters": {"dataFolder": "cohort-a", "memory": 16},
     "origin": {"type": "user"},
 }

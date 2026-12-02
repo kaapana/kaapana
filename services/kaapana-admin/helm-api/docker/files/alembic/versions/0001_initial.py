@@ -27,7 +27,7 @@ def upgrade() -> None:
     )
     op.create_table(
         "enabled_applications",
-        sa.Column("project_id", sa.String(), nullable=False),
+        sa.Column("project_id", sa.Uuid(), nullable=False),
         sa.Column("application_id", sa.String(), nullable=False),
         sa.PrimaryKeyConstraint("project_id", "application_id"),
     )

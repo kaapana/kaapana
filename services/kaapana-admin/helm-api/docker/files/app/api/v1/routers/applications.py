@@ -11,7 +11,7 @@ from app.schemas import Application, ApplicationVersion, Error, HelmChartContent
 router = APIRouter(tags=["Applications"])
 
 REGISTRATION_LOCATION = {
-    "description": "Path of the version relative to /v1, e.g. /applications/jupyterlab/versions/4.3.0. "
+    "description": "Path of the version relative to /v1, for example /applications/jupyterlab/versions/4.3.0. "
     "The Extension Manager appends it to its base URL, which ends in /v1.",
     "schema": {"type": "string"},
 }

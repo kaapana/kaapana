@@ -21,7 +21,8 @@ def _newest_first(versions: list[ApplicationVersion]) -> list[ApplicationVersion
 
 
 def _describe_application(versions: list[ApplicationVersion], enabled_project_ids: list[str]) -> schemas.Application:
-    newest, *_ = versions = _newest_first(versions)
+    versions = _newest_first(versions)
+    newest = versions[0]
     content = schemas.HelmChartContent.model_validate(newest.content)
     return schemas.Application(
         id=newest.application_id,
@@ -116,8 +117,9 @@ async def get_version(db: AsyncSession, application_id: str, version: str) -> Ap
 
 
 async def list_versions(db: AsyncSession, application_id: str) -> list[ApplicationVersion]:
-    versions = await db.scalars(select(ApplicationVersion).where(ApplicationVersion.application_id == application_id))
-    if not (versions := versions.all()):
+    rows = await db.scalars(select(ApplicationVersion).where(ApplicationVersion.application_id == application_id))
+    versions = rows.all()
+    if not versions:
         raise NotFoundError(f"The application '{application_id}' does not exist.")
     return _newest_first(versions)
 

@@ -66,6 +66,7 @@ Interaction actions for the Gallery View are located above it. The first row is 
 Access Levels
 """""""""""""
 A dataset is either **project**-level or **private**. A project-level dataset is shared with every member of the project and named uniquely within it; a private dataset is scoped to the user who created it, letting you build and save your own selections without exposing them to the rest of the project. New datasets default to project-level.
+The migration to the Data API turns private datasets into project datasets in the Data view, visible to all members of the project (see :ref:`migration_dataapi`).
 
 The second row is dedicated to filtering and searching. We offer a Lucene-based full-text search. 
 

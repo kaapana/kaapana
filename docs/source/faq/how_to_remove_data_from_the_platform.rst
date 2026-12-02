@@ -15,6 +15,7 @@ DICOM data can be removed by triggering the :code:`delete-series` workflow in :r
 
 The :code:`delete-series` workflow deletes all series in the :term:`dataset` from the PACS and additionally deletes all corresponding metadata from OpenSearch.
 However, it is important to note that the corresponding series identifier will remain within any dataset it is associated with and will not be removed.
+When such a dataset is migrated to the Data API, the series stays linked where another project, such as the admin project, still holds it, and is listed as missing otherwise (see :ref:`migration_dataapi`).
 
 In case you want to delete a lot of data you can set :code:`Delete entire study: True` in the workflow dialog, which will be much faster.
 With this setting the entire study of each selected series will be deleted.

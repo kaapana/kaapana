@@ -234,7 +234,7 @@ It holds no data and no rights of its own.
 
 * A series is found only once its entity carries a **search record**, the metadata entry ``dicomweb``.
   Ingest writes it for each series from the files it received.
-  Series that were in the PACS before the upgrade have none and need a migration, which is not part of this change.
+  Series that were in the PACS before the upgrade have none until an admin has run the migration (see :ref:`migration_dataapi`).
   An upload through the Storage API alone writes none, so such a series does not appear in the viewers.
 * A caller with ``metadata_read`` but without ``data_read`` still finds the studies and series, but reading their instances, headers or frames is answered with **403**, and a study's instance list leaves those series out.
   The shipped project roles hold either both read rights or neither, so this concerns custom roles only.

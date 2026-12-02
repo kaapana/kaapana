@@ -7,6 +7,12 @@ Migration Guide
 +-------+-------+---------------------------+----------------------------------------------+
 | From  | To    | What is preserved?        | What is lost?                                |
 +=======+=======+===========================+==============================================+
+| 0.7.X | Data  | - PACS images             | - Privacy of private datasets: they become   |
+|       | API   | - Opensearch metadata     |   project datasets ``<name> (<username>)``   |
+|       |       | - Datasets                | - Admin project's view of every project's    |
+|       |       | - Thumbnails              |   data in OHIF and SLIM                      |
+|       |       | - Validation results      |                                              |
++-------+-------+---------------------------+----------------------------------------------+
 | 0.6.X | 0.7.X | - PACS images             | - Non-admin project workflow volumes         |
 |       |       | - Opensearch metadata     |   (e.g. installed models in the namespace)   |
 |       |       | - MinIO objects           | - External DICOM senders must switch         |
@@ -38,6 +44,7 @@ Migration Guide
     :hidden:
     :maxdepth: 3
 
+    migration_guide/migration_dataapi
     migration_guide/migration_guide_0.7
     migration_guide/migration_guide_0.5
     migration_guide/migration_guide_0.4

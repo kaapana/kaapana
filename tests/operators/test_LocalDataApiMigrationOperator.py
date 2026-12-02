@@ -763,6 +763,28 @@ def test_a_series_is_left_for_a_later_run_only_when_no_slot_can_come_back(migrat
     assert "Series left for a later run: 0" in out
 
 
+def test_a_series_waits_for_the_slot_of_a_complete_series_still_in_flight(migrate, capsys):
+    class Slow(DataApi):
+        """The complete second series answers late: the others wait on its slot after the first was written to."""
+
+        async def locations(self, entity_id):
+            if self.series_of(entity_id) == "1.2.11":
+                await asyncio.sleep(0.05)
+            return await super().locations(entity_id)
+
+    old, new = OldStores(), Slow()
+    for n in range(10, 16):
+        old.add(f"1.2.{n}")
+        if n > 10:
+            new.add(f"1.2.{n}", LUNG)
+
+    migrate(old, new, limit=2)
+
+    out = capsys.readouterr().out
+    assert "Series left for a later run: 0" in out
+    assert "Series written to: 1" in out
+
+
 def test_a_run_writes_to_exactly_as_many_series_as_the_limit(migrate, capsys):
     old, new = OldStores(), YieldingDataApi()
     for n in range(10, 20):

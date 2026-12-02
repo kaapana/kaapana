@@ -158,7 +158,7 @@ async def validate_chart(chart: Path, parameters: list[schemas.ParameterDeclarat
     platform_values.write_text(yaml.safe_dump({"global": {"kaapana": PLATFORM_VALUE_PLACEHOLDERS}}))
     lint = await helm.lint(chart, platform_values)
     if not lint.ok:
-        problems.append(f"helm lint rejects the chart:\n{lint.message}")
+        problems.append(f"helm lint rejects the chart:\n{lint.message.replace(str(chart), 'chart')}")
 
     values_file = chart / "values.yaml"
     try:

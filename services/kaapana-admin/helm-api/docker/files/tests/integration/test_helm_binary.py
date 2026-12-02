@@ -3,7 +3,8 @@ import shutil
 import pytest
 import yaml
 from app import helm
-from app.charts import PLATFORM_VALUE_PLACEHOLDERS
+from app.charts import PLATFORM_VALUE_PLACEHOLDERS, validate_chart
+from app.errors import InvalidRequestError
 
 from tests.helpers import CHART, register
 
@@ -32,13 +33,14 @@ async def test_a_chart_that_reads_a_platform_value_passes_with_the_placeholders(
     assert (await helm.lint(chart, values_file)).ok
 
 
-async def test_a_failed_lint_does_not_name_the_directory_of_the_chart(chart):
+async def test_a_refused_chart_is_not_named_by_its_directory(chart):
     (chart / "Chart.yaml").unlink()
 
-    result = await helm.lint(chart)
+    with pytest.raises(InvalidRequestError) as refused:
+        await validate_chart(chart, [])
 
-    assert not result.ok
-    assert str(chart) not in result.message
+    assert "helm lint rejects the chart" in str(refused.value)
+    assert str(chart) not in str(refused.value)
 
 
 async def test_a_lint_that_takes_too_long_is_stopped(chart):

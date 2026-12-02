@@ -85,10 +85,9 @@ async def lint(chart: Path, values_file: Path | None = None, timeout_s: int = 60
         return HelmResult(ok=False, message=f"helm lint did not finish within {timeout_s} seconds.")
     if returncode == 0:
         return HelmResult(ok=True, message="")
-    # The first line of the findings names the directory, which means nothing to the reader.
+    # Helm prints a heading before the findings. The heading is not a finding.
     findings = "\n".join(line for line in stdout.splitlines() if not line.startswith("==> Linting")).strip()
-    # The directory is a temporary one of the service, so its path is replaced by a name that the reader knows.
-    return HelmResult(ok=False, message=(findings or stderr).replace(str(chart), "chart"))
+    return HelmResult(ok=False, message=findings or stderr)
 
 
 async def uninstall(release: str, namespace: str) -> HelmResult:

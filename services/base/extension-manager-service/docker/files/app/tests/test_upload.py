@@ -291,7 +291,7 @@ async def test_an_upload_cannot_be_changed_while_an_update_pulls_it(client: Asyn
             "files that the manifest does not list: mock-workflow/notes.txt",
         ),
         (_archive(_manifest(contents=[])), "no-contents.tar.gz", "lists no contents"),
-        (_archive(_with_content(name="../mock-workflow")), "content-traversal.tar.gz", "must be a single folder name"),
+        (_archive(_with_content(name="../mock-workflow")), "content-traversal.tar.gz", "contents/0/name"),
         (
             _archive(_with_content(files=[{"path": "../../extension_manifest.json"}])),
             "file-traversal.tar.gz",

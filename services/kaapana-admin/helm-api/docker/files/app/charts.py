@@ -2,6 +2,7 @@ import gzip
 import hashlib
 import io
 import tarfile
+import tempfile
 import zlib
 from pathlib import Path
 
@@ -132,12 +133,17 @@ def _has_path(values: object, path: str) -> bool:
     return True
 
 
+def _overlaps_platform_values(chart_value: str) -> bool:
+    contains_them = f"{PLATFORM_VALUES_KEY}.".startswith(f"{chart_value}.")
+    lies_below_them = chart_value.startswith(f"{PLATFORM_VALUES_KEY}.")
+    return contains_them or lies_below_them
+
+
 def _check_parameters(parameters: list[schemas.ParameterDeclaration], values: object) -> list[str]:
     problems = []
     for parameter in parameters:
         chart_value = parameter.chart_value
-        # A parent such as `global` is refused too, because setting it would replace the platform values.
-        if f"{PLATFORM_VALUES_KEY}.".startswith(f"{chart_value}.") or chart_value.startswith(f"{PLATFORM_VALUES_KEY}."):
+        if _overlaps_platform_values(chart_value):
             problems.append(
                 f"The parameter '{parameter.key}' sets the chart value '{chart_value}', but everything under "
                 f"'{PLATFORM_VALUES_KEY}' is set by Kaapana on every deploy."
@@ -153,10 +159,10 @@ def _check_parameters(parameters: list[schemas.ParameterDeclaration], values: ob
 async def validate_chart(chart: Path, parameters: list[schemas.ParameterDeclaration]) -> None:
     """Raises an InvalidRequestError that names all problems of the chart."""
     problems = []
-    # The file lies next to the chart and not in it, so that it is not part of the digest.
-    platform_values = chart.parent / "platform-values.yaml"
-    platform_values.write_text(yaml.safe_dump({"global": {"kaapana": PLATFORM_VALUE_PLACEHOLDERS}}))
-    lint = await helm.lint(chart, platform_values)
+    with tempfile.NamedTemporaryFile("w", suffix=".yaml") as platform_values:
+        yaml.safe_dump({"global": {"kaapana": PLATFORM_VALUE_PLACEHOLDERS}}, platform_values)
+        platform_values.flush()
+        lint = await helm.lint(chart, Path(platform_values.name))
     if not lint.ok:
         problems.append(f"helm lint rejects the chart:\n{lint.message.replace(str(chart), 'chart')}")
 

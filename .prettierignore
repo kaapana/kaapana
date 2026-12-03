@@ -31,3 +31,4 @@ services/kaapana-admin/traefik/traefik-chart/crds/
 services/meta/os-dashboards/
 services/monitoring/grafana/grafana-chart/files/*.json
 services/store/ohif-viewer/docker/files/manifest.json
+**/pnpm-lock.yaml

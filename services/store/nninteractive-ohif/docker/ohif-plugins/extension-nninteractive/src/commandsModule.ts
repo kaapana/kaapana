@@ -1,15 +1,13 @@
 // Thin command layer. Every command delegates to a small model module — the command
 // module owns no data model, no server bookkeeping, and no viewport internals.
 
-import dcmjs from 'dcmjs'
+import * as dcmjs from 'dcmjs'
 import { cache, eventTarget, metaData } from '@cornerstonejs/core'
 import { Enums as csToolsEnums } from '@cornerstonejs/tools'
 import { adaptersSEG, helpers } from '@cornerstonejs/adapters'
 import { DicomMetadataStore } from '@ohif/core'
 import { createReportDialogPrompt } from '@ohif/extension-default'
-// Not re-exported from the package index; this extension is built next to OHIF's default
-// extension, so the relative path resolves at build time.
-import PROMPT_RESPONSES from '../../default/src/utils/_shared/PROMPT_RESPONSES'
+import PROMPT_RESPONSES from './utils/promptResponses'
 
 import * as sessionModel from './model/sessionModel'
 import * as serverApi from './model/serverApi'

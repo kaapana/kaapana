@@ -1,3 +1,4 @@
 ---
 global:
+  admin_namespace: "admin"
   dev_files: false

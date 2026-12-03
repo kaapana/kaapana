@@ -1,0 +1,21 @@
+{
+  "name": "@kaapana/nninteractive-ohif-plugins",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "packageManager": "pnpm@12.23.0",
+  "scripts": {
+    "build": "rspack build --config rspack.config.js && node write-manifest.js"
+  },
+  "dependencies": {
+    "@babel/runtime": "7.29.7",
+    "@cornerstonejs/adapters": "5.24.0",
+    "axios": "1.18.1",
+    "classnames": "2.5.1",
+    "lucide-react": "0.577.0"
+  },
+  "devDependencies": {
+    "@rspack/cli": "2.1.10",
+    "@rspack/core": "2.1.10"
+  }
+}

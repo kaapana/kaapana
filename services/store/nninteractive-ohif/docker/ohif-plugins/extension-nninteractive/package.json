@@ -1,0 +1,8 @@
+{
+  "name": "@kaapana/extension-nninteractive",
+  "version": "3.13.4",
+  "description": "Kaapana nnInteractive OHIF extension",
+  "author": "Kaapana",
+  "license": "MIT",
+  "private": true
+}

@@ -1,3 +1,13 @@
+FROM docker.io/node:26-alpine3.24 AS ohif-plugins
+
+RUN npm install -g pnpm@12.23.0
+
+WORKDIR /build
+COPY ohif-plugins/package.json ohif-plugins/pnpm-lock.yaml ohif-plugins/pnpm-workspace.yaml /build/
+RUN pnpm install --frozen-lockfile
+COPY ohif-plugins /build
+RUN pnpm run build
+
 FROM python:3.12-slim
 
 LABEL IMAGE="nninteractive-proxy"
@@ -20,6 +30,7 @@ RUN pip install --upgrade pip setuptools wheel \
     && pip install -r /kaapana/app/requirements.txt
 
 COPY files/app /kaapana/app/app
+COPY --from=ohif-plugins /build/dist /kaapana/app/plugins
 
 EXPOSE 8002
 

@@ -21,6 +21,7 @@ import requests
 import SimpleITK as sitk
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import Response
+from fastapi.staticfiles import StaticFiles
 from nnInteractive.inference.remote import (
     ServerAtCapacityError,
     SessionExpiredError,
@@ -48,8 +49,10 @@ STALE_SESSION_SECONDS = float(os.environ.get("STALE_SESSION_SECONDS", "120"))
 # A raw uint8 mask is one byte per voxel; this bounds what a single upload may occupy in memory.
 MAX_MASK_UPLOAD_BYTES = int(os.environ.get("MAX_MASK_UPLOAD_BYTES", str(1024**3)))
 REQUEST_TIMEOUT = float(os.environ.get("DICOMWEB_REQUEST_TIMEOUT", "120"))
+OHIF_PLUGIN_DIR = os.environ.get("OHIF_PLUGIN_DIR", "/kaapana/app/plugins")
 
 app = FastAPI(title="OHIF nnInteractive proxy", version="0.1.0")
+app.mount("/plugins", StaticFiles(directory=OHIF_PLUGIN_DIR, check_dir=False), name="plugins")
 
 
 @dataclass

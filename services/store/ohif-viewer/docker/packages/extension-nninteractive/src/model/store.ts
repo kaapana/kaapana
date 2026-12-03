@@ -1,44 +1,44 @@
 // Minimal observable store. Panels subscribe instead of polling; models push
 // changes through set().
 
-export type Unsubscribe = () => void;
+export type Unsubscribe = () => void
 
 export interface Store<T extends object> {
-  get(): Readonly<T>;
-  set(patch: Partial<T>): void;
-  update(fn: (prev: Readonly<T>) => Partial<T>): void;
-  subscribe(listener: () => void): Unsubscribe;
+  get(): Readonly<T>
+  set(patch: Partial<T>): void
+  update(fn: (prev: Readonly<T>) => Partial<T>): void
+  subscribe(listener: () => void): Unsubscribe
 }
 
 export function createStore<T extends object>(initial: T): Store<T> {
-  let state: T = { ...initial };
-  const listeners = new Set<() => void>();
+  let state: T = { ...initial }
+  const listeners = new Set<() => void>()
 
   const notify = () => {
-    listeners.forEach(listener => {
+    listeners.forEach((listener) => {
       try {
-        listener();
+        listener()
       } catch (error) {
-        console.warn('nnInteractive store listener failed:', error);
+        console.warn('nnInteractive store listener failed:', error)
       }
-    });
-  };
+    })
+  }
 
   return {
     get: () => state,
     set: (patch: Partial<T>) => {
-      state = { ...state, ...patch };
-      notify();
+      state = { ...state, ...patch }
+      notify()
     },
     update: (fn: (prev: Readonly<T>) => Partial<T>) => {
-      state = { ...state, ...fn(state) };
-      notify();
+      state = { ...state, ...fn(state) }
+      notify()
     },
     subscribe: (listener: () => void) => {
-      listeners.add(listener);
+      listeners.add(listener)
       return () => {
-        listeners.delete(listener);
-      };
+        listeners.delete(listener)
+      }
     },
-  };
+  }
 }

@@ -1,7 +1,7 @@
-import type { Button } from '@ohif/core/types';
+import type { Button } from '@ohif/core/types'
 
-import { EVENTS } from '@cornerstonejs/core';
-import { ViewportGridService } from '@ohif/core';
+import { EVENTS } from '@cornerstonejs/core'
+import { ViewportGridService } from '@ohif/core'
 
 const callbacks = (toolName: string) => [
   {
@@ -10,14 +10,14 @@ const callbacks = (toolName: string) => [
       toolName,
     },
   },
-];
+]
 
 const setToolActiveToolbar = {
   commandName: 'setToolActiveToolbar',
   commandOptions: {
     toolGroupIds: ['default', 'mpr', 'SRToolGroup', 'volume3d'],
   },
-};
+}
 
 const toolbarButtons: Button[] = [
   // sections
@@ -518,6 +518,6 @@ const toolbarButtons: Button[] = [
       },
     },
   },
-];
+]
 
-export default toolbarButtons;
+export default toolbarButtons

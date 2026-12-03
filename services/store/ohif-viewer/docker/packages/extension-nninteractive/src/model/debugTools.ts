@@ -2,50 +2,50 @@
 // "which object is active, which mask does the server hold, which response is stale,
 // and what did Cornerstone attach to each viewport?" without spelunking minified bundles.
 
-import { cache, setPreferSizeOverAccuracy } from '@cornerstonejs/core';
-import { Enums as csToolsEnums, segmentation as csToolsSegmentation } from '@cornerstonejs/tools';
+import { cache, setPreferSizeOverAccuracy } from '@cornerstonejs/core'
+import { Enums as csToolsEnums, segmentation as csToolsSegmentation } from '@cornerstonejs/tools'
 
-import { getActiveSource } from './imageModel';
-import * as objectModel from './objectModel';
-import * as promptModel from './promptModel';
-import { sessionState } from './sessionModel';
-import { viewportKind } from './coordinateMapping';
+import { getActiveSource } from './imageModel'
+import * as objectModel from './objectModel'
+import * as promptModel from './promptModel'
+import { sessionState } from './sessionModel'
+import { viewportKind } from './coordinateMapping'
 
-const LABELMAP = csToolsEnums.SegmentationRepresentations.Labelmap;
+const LABELMAP = csToolsEnums.SegmentationRepresentations.Labelmap
 
 function callSafely<T>(fn: () => T): T | string | undefined {
   try {
-    return fn();
+    return fn()
   } catch (error) {
-    return `ERR ${(error as Error)?.message ?? error}`;
+    return `ERR ${(error as Error)?.message ?? error}`
   }
 }
 
 function hasCachedVolume(volumeId: unknown): boolean {
   if (typeof volumeId !== 'string' || !volumeId) {
-    return false;
+    return false
   }
   try {
-    return !!cache.getVolume(volumeId);
+    return !!cache.getVolume(volumeId)
   } catch {
-    return false;
+    return false
   }
 }
 
 function viewportSnapshot(servicesManager: any, viewportId: string): Record<string, any> {
   const { cornerstoneViewportService, segmentationService, viewportGridService } =
-    servicesManager?.services ?? {};
-  const gridViewport = viewportGridService?.getViewportState?.(viewportId);
+    servicesManager?.services ?? {}
+  const gridViewport = viewportGridService?.getViewportState?.(viewportId)
   const viewportResult = callSafely(() =>
-    cornerstoneViewportService?.getCornerstoneViewport?.(viewportId)
-  ) as any;
-  const viewportError = typeof viewportResult === 'string' ? viewportResult : undefined;
-  const viewport = viewportError ? undefined : viewportResult;
-  const volumeId = viewport ? callSafely(() => viewport.getVolumeId?.()) : undefined;
-  const imageId = viewport ? callSafely(() => viewport.getCurrentImageId?.()) : undefined;
+    cornerstoneViewportService?.getCornerstoneViewport?.(viewportId),
+  ) as any
+  const viewportError = typeof viewportResult === 'string' ? viewportResult : undefined
+  const viewport = viewportError ? undefined : viewportResult
+  const volumeId = viewport ? callSafely(() => viewport.getVolumeId?.()) : undefined
+  const imageId = viewport ? callSafely(() => viewport.getCurrentImageId?.()) : undefined
   const currentImageIndex = viewport
     ? callSafely(() => viewport.getCurrentImageIdIndex?.())
-    : undefined;
+    : undefined
   const actors = viewport
     ? callSafely(() =>
         viewport.getActors?.()?.map((actorEntry: any) => ({
@@ -53,17 +53,17 @@ function viewportSnapshot(servicesManager: any, viewportId: string): Record<stri
           referencedId: actorEntry.referencedId,
           representationUID: actorEntry.representationUID,
           className: actorEntry.actor?.getClassName?.(),
-        }))
+        })),
       )
-    : undefined;
+    : undefined
   const reps = callSafely(() =>
     segmentationService?.getSegmentationRepresentations?.(viewportId)?.map((rep: any) => ({
       segmentationId: rep.segmentationId,
       type: rep.type,
       active: rep.active,
       visible: rep.visible,
-    }))
-  );
+    })),
+  )
 
   return {
     id: viewportId,
@@ -84,23 +84,23 @@ function viewportSnapshot(servicesManager: any, viewportId: string): Record<stri
     currentImageIndex,
     actors,
     reps,
-  };
+  }
 }
 
 function segmentationSnapshot(servicesManager: any): Record<string, any>[] {
-  const service = servicesManager?.services?.segmentationService;
+  const service = servicesManager?.services?.segmentationService
   const segmentations =
     callSafely(() => service?.getSegmentations?.()) ||
     callSafely(() => csToolsSegmentation.state.getSegmentations?.()) ||
-    [];
+    []
 
   if (!Array.isArray(segmentations)) {
-    return [{ error: segmentations }];
+    return [{ error: segmentations }]
   }
 
   return segmentations.map((seg: any) => {
-    const lm = seg?.representationData?.[LABELMAP];
-    const nativeVolumeId = lm?.volumeId;
+    const lm = seg?.representationData?.[LABELMAP]
+    const nativeVolumeId = lm?.volumeId
     return {
       segmentationId: seg.segmentationId,
       label: seg.label,
@@ -115,7 +115,7 @@ function segmentationSnapshot(servicesManager: any): Record<string, any>[] {
             locked: segment?.locked,
             cachedStats: segment?.cachedStats,
           },
-        ])
+        ]),
       ),
       labelmap: {
         imageIds: lm?.imageIds?.length,
@@ -125,17 +125,17 @@ function segmentationSnapshot(servicesManager: any): Record<string, any>[] {
         volumeId: nativeVolumeId,
         volumeCached: hasCachedVolume(nativeVolumeId),
       },
-    };
-  });
+    }
+  })
 }
 
 function debugSnapshot(servicesManager: any): Record<string, any> {
-  const { viewportGridService, cornerstoneViewportService } = servicesManager.services;
-  const viewportId = viewportGridService.getActiveViewportId();
+  const { viewportGridService, cornerstoneViewportService } = servicesManager.services
+  const viewportId = viewportGridService.getActiveViewportId()
   const viewport = viewportId
     ? cornerstoneViewportService.getCornerstoneViewport(viewportId)
-    : undefined;
-  const active = objectModel.getActiveObject(servicesManager);
+    : undefined
+  const active = objectModel.getActiveObject(servicesManager)
 
   const snapshot = {
     time: new Date().toISOString(),
@@ -151,19 +151,19 @@ function debugSnapshot(servicesManager: any): Record<string, any> {
     serverHoldsActive: !!active && objectModel.holdsObject(active),
     undoable: objectModel.isUndoable(),
     prompts: active ? promptModel.countForObject(active) : { pending: 0, submitted: 0 },
-  };
+  }
 
-  console.info('[nninteractive] snapshot', snapshot);
-  return snapshot;
+  console.info('[nninteractive] snapshot', snapshot)
+  return snapshot
 }
 
 /** What the GPU reports for the texture formats Cornerstone uses for volumes (MPR). */
 function gpuInfo() {
-  const gl = document.createElement('canvas').getContext('webgl2');
+  const gl = document.createElement('canvas').getContext('webgl2')
   if (!gl) {
-    return { webgl2: false };
+    return { webgl2: false }
   }
-  const debugInfo = gl.getExtension('WEBGL_debug_renderer_info');
+  const debugInfo = gl.getExtension('WEBGL_debug_renderer_info')
   return {
     webgl2: true,
     renderer: debugInfo
@@ -175,7 +175,7 @@ function gpuInfo() {
     norm16: !!gl.getExtension('EXT_texture_norm16'),
     floatLinear: !!gl.getExtension('OES_texture_float_linear'),
     max3DTextureSize: gl.getParameter(gl.MAX_3D_TEXTURE_SIZE),
-  };
+  }
 }
 
 /**
@@ -190,5 +190,5 @@ export function installDebugHook(servicesManager: any): void {
       info: gpuInfo,
       preferSize: (on = true) => setPreferSizeOverAccuracy(on),
     },
-  });
+  })
 }

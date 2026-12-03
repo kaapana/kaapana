@@ -7,12 +7,12 @@ Cornerstone tool-group setup. Product behavior belongs in `../extension-nnintera
 
 ## Entry Points
 
-| File | Role |
-|---|---|
-| `src/index.ts` | OHIF mode factory. Defines route name, extension dependencies, mode layout, toolbar sections, hotkey migration, and mode enter/exit behavior. |
-| `src/initToolGroups.js` | Tool-group setup for prompt tools, segmentation tools, manual correction brush/eraser, and standard viewer tools. |
-| `src/toolbarButtons.ts` | Toolbar button definitions and nested button sections. |
-| `src/id.ts` | Stable mode id. |
+| File                    | Role                                                                                                                                          |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/index.ts`          | OHIF mode factory. Defines route name, extension dependencies, mode layout, toolbar sections, hotkey migration, and mode enter/exit behavior. |
+| `src/initToolGroups.js` | Tool-group setup for prompt tools, segmentation tools, manual correction brush/eraser, and standard viewer tools.                             |
+| `src/toolbarButtons.ts` | Toolbar button definitions and nested button sections.                                                                                        |
+| `src/id.ts`             | Stable mode id.                                                                                                                               |
 
 ## Responsibilities
 
@@ -40,7 +40,7 @@ The mode depends on:
 The key panel bridge is:
 
 ```ts
-'@kaapana/extension-nninteractive.panelModule.panelSegmentationWithTools'
+"@kaapana/extension-nninteractive.panelModule.panelSegmentationWithTools";
 ```
 
 That panel renders the extension-owned AI toolbox above the extension-owned segmentation panel/table.

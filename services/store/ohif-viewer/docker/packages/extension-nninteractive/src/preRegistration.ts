@@ -1,30 +1,30 @@
-import { eventTarget, VolumeViewport3D } from '@cornerstonejs/core';
-import { Enums, addTool } from '@cornerstonejs/tools';
-import { Icons } from '@ohif/ui-next';
+import { eventTarget, VolumeViewport3D } from '@cornerstonejs/core'
+import { Enums, addTool } from '@cornerstonejs/tools'
+import { Icons } from '@ohif/ui-next'
 
-import ToolNninter from './icons/ToolNninter';
+import ToolNninter from './icons/ToolNninter'
 import {
   Probe2Tool,
   RectangleROI2Tool,
   PlanarFreehandROI2Tool,
   PlanarFreehandROI3Tool,
-} from './tools/promptTools';
-import * as objectModel from './model/objectModel';
-import * as promptModel from './model/promptModel';
-import * as bridge from './model/segmentationBridge';
-import { installDebugHook } from './model/debugTools';
-import { isPromptTool } from './model/types';
-import { toolboxState } from './utils/toolboxState';
+} from './tools/promptTools'
+import * as objectModel from './model/objectModel'
+import * as promptModel from './model/promptModel'
+import * as bridge from './model/segmentationBridge'
+import { installDebugHook } from './model/debugTools'
+import { isPromptTool } from './model/types'
+import { toolboxState } from './utils/toolboxState'
 
-let annotationListenersRegistered = false;
-let focusGuardRegistered = false;
+let annotationListenersRegistered = false
+let focusGuardRegistered = false
 
 function safeAddTool(tool: any) {
   try {
-    addTool(tool);
+    addTool(tool)
   } catch (error) {
     if (!String((error as any)?.message || error).includes('already')) {
-      console.warn(`Failed to register ${tool.toolName}:`, error);
+      console.warn(`Failed to register ${tool.toolName}:`, error)
     }
   }
 }
@@ -37,30 +37,30 @@ function safeAddTool(tool: any) {
  */
 function registerAnnotationListeners(commandsManager: any, servicesManager: any) {
   if (annotationListenersRegistered) {
-    return;
+    return
   }
-  annotationListenersRegistered = true;
+  annotationListenersRegistered = true
 
   eventTarget.addEventListener(Enums.Events.ANNOTATION_ADDED, (evt: any) => {
-    const annotation = evt.detail.annotation;
+    const annotation = evt.detail.annotation
     if (!toolboxState.get().modeActive || !isPromptTool(annotation?.metadata?.toolName)) {
-      return;
+      return
     }
-    const active = objectModel.getActiveObject(servicesManager);
-    const owner = active && bridge.isManaged(active.segmentationId) ? active : null;
-    promptModel.stampNew(annotation, toolboxState.get().negative, owner);
-  });
+    const active = objectModel.getActiveObject(servicesManager)
+    const owner = active && bridge.isManaged(active.segmentationId) ? active : null
+    promptModel.stampNew(annotation, toolboxState.get().negative, owner)
+  })
 
   eventTarget.addEventListener(Enums.Events.ANNOTATION_COMPLETED, (evt: any) => {
-    const metadata = evt.detail.annotation?.metadata;
+    const metadata = evt.detail.annotation?.metadata
     if (!toolboxState.get().modeActive || !isPromptTool(metadata?.toolName)) {
-      return;
+      return
     }
-    metadata.promptCompleted = true;
+    metadata.promptCompleted = true
     if (toolboxState.get().liveMode && !metadata.submitted) {
-      commandsManager.run('nninter');
+      commandsManager.run('nninter')
     }
-  });
+  })
 }
 
 /**
@@ -78,92 +78,92 @@ function registerAnnotationListeners(commandsManager: any, servicesManager: any)
  */
 function registerFocusGuard(servicesManager: any) {
   if (focusGuardRegistered || typeof document === 'undefined') {
-    return;
+    return
   }
-  focusGuardRegistered = true;
+  focusGuardRegistered = true
 
-  const { viewportGridService, cornerstoneViewportService } = servicesManager.services;
+  const { viewportGridService, cornerstoneViewportService } = servicesManager.services
 
   // If the active viewport is 3D and `event` targets a DIFFERENT viewport, return that pane's id
   // (the transition target); otherwise undefined.
   const transitionTargetId = (event: Event): string | undefined => {
-    const activeId = viewportGridService?.getActiveViewportId?.();
+    const activeId = viewportGridService?.getActiveViewportId?.()
     if (!activeId) {
-      return undefined;
+      return undefined
     }
-    const activeVp = cornerstoneViewportService.getCornerstoneViewport(activeId);
+    const activeVp = cornerstoneViewportService.getCornerstoneViewport(activeId)
     if (!(activeVp instanceof VolumeViewport3D)) {
-      return undefined;
+      return undefined
     }
-    const target = event.target as Node | null;
+    const target = event.target as Node | null
     if (!target) {
-      return undefined;
+      return undefined
     }
     for (const id of cornerstoneViewportService.getViewportIds?.() ?? []) {
-      const el = cornerstoneViewportService.getCornerstoneViewport(id)?.element;
+      const el = cornerstoneViewportService.getCornerstoneViewport(id)?.element
       if (el && el.contains(target)) {
-        return id === activeId ? undefined : id; // inside the 3D pane itself → not a transition
+        return id === activeId ? undefined : id // inside the 3D pane itself → not a transition
       }
     }
-    return undefined;
-  };
+    return undefined
+  }
 
   // True from the transition pointerdown until the next pointerdown, so the entire click
   // interaction (mousedown/up, pointerup, click) is suppressed for exactly that one transition.
-  let swallowInteraction = false;
+  let swallowInteraction = false
 
   document.addEventListener(
     'pointerdown',
     (event: PointerEvent) => {
-      swallowInteraction = false;
+      swallowInteraction = false
       if (!toolboxState.get().modeActive) {
-        return;
+        return
       }
-      const targetId = transitionTargetId(event);
+      const targetId = transitionTargetId(event)
       if (!targetId) {
-        return;
+        return
       }
       if (toolboxState.get().tool === 'none') {
-        return; // nothing armed → the click just focuses; nothing to suppress
+        return // nothing armed → the click just focuses; nothing to suppress
       }
-      swallowInteraction = true;
-      event.stopPropagation();
-      (event as any).stopImmediatePropagation?.();
+      swallowInteraction = true
+      event.stopPropagation()
+      ;(event as any).stopImmediatePropagation?.()
       try {
-        viewportGridService.setActiveViewportId?.(targetId);
+        viewportGridService.setActiveViewportId?.(targetId)
       } catch {
         // ignore — worst case the user clicks once more to focus
       }
     },
-    true
-  );
+    true,
+  )
 
   for (const type of ['mousedown', 'mouseup', 'pointerup', 'click']) {
     document.addEventListener(
       type,
       (event: Event) => {
         if (!swallowInteraction) {
-          return;
+          return
         }
-        event.stopPropagation();
-        (event as any).stopImmediatePropagation?.();
+        event.stopPropagation()
+        ;(event as any).stopImmediatePropagation?.()
       },
-      true
-    );
+      true,
+    )
   }
 }
 
 export default function preRegistration({ servicesManager, commandsManager }: any = {}) {
-  Icons.addIcon('tool-nninter', ToolNninter);
+  Icons.addIcon('tool-nninter', ToolNninter)
 
-  safeAddTool(Probe2Tool);
-  safeAddTool(RectangleROI2Tool);
-  safeAddTool(PlanarFreehandROI2Tool);
-  safeAddTool(PlanarFreehandROI3Tool);
+  safeAddTool(Probe2Tool)
+  safeAddTool(RectangleROI2Tool)
+  safeAddTool(PlanarFreehandROI2Tool)
+  safeAddTool(PlanarFreehandROI3Tool)
 
   if (servicesManager && commandsManager) {
-    installDebugHook(servicesManager);
-    registerAnnotationListeners(commandsManager, servicesManager);
-    registerFocusGuard(servicesManager);
+    installDebugHook(servicesManager)
+    registerAnnotationListeners(commandsManager, servicesManager)
+    registerFocusGuard(servicesManager)
   }
 }

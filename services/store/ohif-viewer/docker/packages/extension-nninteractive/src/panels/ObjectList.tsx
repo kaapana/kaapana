@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react'
 import {
   Button,
   DropdownMenu,
@@ -6,19 +6,19 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
   Icons,
-} from '@ohif/ui-next';
+} from '@ohif/ui-next'
 
 export interface ObjectRow {
-  segmentationId: string;
-  segmentIndex: number;
-  label: string;
-  color: string;
-  visible: boolean;
-  active: boolean;
+  segmentationId: string
+  segmentIndex: number
+  label: string
+  color: string
+  visible: boolean
+  active: boolean
 }
 
 interface SortableRow extends ObjectRow {
-  ordinal: number;
+  ordinal: number
 }
 
 /**
@@ -28,37 +28,37 @@ interface SortableRow extends ObjectRow {
  * SEG already split into objects) are not listed.
  */
 function readObjects(servicesManager: any): ObjectRow[] {
-  const { segmentationService, viewportGridService } = servicesManager.services;
-  const viewportId = viewportGridService.getActiveViewportId();
-  const active = viewportId ? segmentationService.getActiveSegmentation(viewportId) : null;
-  const rows: SortableRow[] = [];
+  const { segmentationService, viewportGridService } = servicesManager.services
+  const viewportId = viewportGridService.getActiveViewportId()
+  const active = viewportId ? segmentationService.getActiveSegmentation(viewportId) : null
+  const rows: SortableRow[] = []
 
   for (const segmentation of segmentationService.getSegmentations() ?? []) {
-    const { segmentationId } = segmentation;
-    const managed = segmentation.cachedStats?.nninteractiveManaged === true;
+    const { segmentationId } = segmentation
+    const managed = segmentation.cachedStats?.nninteractiveManaged === true
     if (!managed && !segmentationService.getViewportIdsWithSegmentation(segmentationId)?.length) {
-      continue;
+      continue
     }
     const representation = viewportId
       ? segmentationService.getSegmentationRepresentations(viewportId, { segmentationId })?.[0]
-      : undefined;
+      : undefined
     for (const [key, segment] of Object.entries<any>(segmentation.segments ?? {})) {
       if (!segment) {
-        continue;
+        continue
       }
-      const segmentIndex = Number(key);
-      let color = 'rgb(128,128,128)';
+      const segmentIndex = Number(key)
+      let color = 'rgb(128,128,128)'
       try {
         const [r, g, b] = segmentationService.getSegmentColor(
           viewportId,
           segmentationId,
-          segmentIndex
-        );
-        color = `rgb(${r},${g},${b})`;
+          segmentIndex,
+        )
+        color = `rgb(${r},${g},${b})`
       } catch {
         // not shown in the active viewport — keep the neutral swatch
       }
-      const ordinal = Number(segment.cachedStats?.objectOrdinal);
+      const ordinal = Number(segment.cachedStats?.objectOrdinal)
       rows.push({
         segmentationId,
         segmentIndex,
@@ -67,18 +67,18 @@ function readObjects(servicesManager: any): ObjectRow[] {
         visible: representation?.segments?.[segmentIndex]?.visible !== false,
         active: active?.segmentationId === segmentationId && !!segment.active,
         ordinal: Number.isInteger(ordinal) && ordinal > 0 ? ordinal : Number.MAX_SAFE_INTEGER,
-      });
+      })
     }
   }
-  return rows.sort((a, b) => a.ordinal - b.ordinal).map(({ ordinal, ...row }) => row);
+  return rows.sort((a, b) => a.ordinal - b.ordinal).map(({ ordinal, ...row }) => row)
 }
 
 export function useObjects(servicesManager: any): ObjectRow[] {
-  const [objects, setObjects] = useState<ObjectRow[]>(() => readObjects(servicesManager));
+  const [objects, setObjects] = useState<ObjectRow[]>(() => readObjects(servicesManager))
 
   useEffect(() => {
-    const { segmentationService, viewportGridService } = servicesManager.services;
-    const update = () => setObjects(readObjects(servicesManager));
+    const { segmentationService, viewportGridService } = servicesManager.services
+    const update = () => setObjects(readObjects(servicesManager))
     const subscriptions = [
       ...[
         'SEGMENTATION_ADDED',
@@ -86,21 +86,21 @@ export function useObjects(servicesManager: any): ObjectRow[] {
         'SEGMENTATION_REMOVED',
         'SEGMENTATION_REPRESENTATION_MODIFIED',
         'SEGMENTATION_REPRESENTATION_REMOVED',
-      ].map(key => segmentationService.subscribe(segmentationService.EVENTS[key], update)),
+      ].map((key) => segmentationService.subscribe(segmentationService.EVENTS[key], update)),
       viewportGridService.subscribe(viewportGridService.EVENTS.ACTIVE_VIEWPORT_ID_CHANGED, update),
-    ];
-    update();
-    return () => subscriptions.forEach(sub => sub?.unsubscribe?.());
-  }, [servicesManager]);
+    ]
+    update()
+    return () => subscriptions.forEach((sub) => sub?.unsubscribe?.())
+  }, [servicesManager])
 
-  return objects;
+  return objects
 }
 
 /** Show or hide an object in every viewport that displays it (MPR has three). */
 export function setObjectVisible(servicesManager: any, object: ObjectRow, visible: boolean) {
-  const { segmentationService } = servicesManager.services;
+  const { segmentationService } = servicesManager.services
   for (const viewportId of segmentationService.getViewportIdsWithSegmentation(
-    object.segmentationId
+    object.segmentationId,
   )) {
     for (const representation of segmentationService.getSegmentationRepresentations(viewportId, {
       segmentationId: object.segmentationId,
@@ -110,8 +110,8 @@ export function setObjectVisible(servicesManager: any, object: ObjectRow, visibl
         object.segmentationId,
         object.segmentIndex,
         visible,
-        representation.type
-      );
+        representation.type,
+      )
     }
   }
 }
@@ -124,30 +124,24 @@ export function ObjectList({
   onColor,
   onDelete,
 }: {
-  objects: ObjectRow[];
-  onSelect: (object: ObjectRow) => void;
-  onToggleVisible: (object: ObjectRow) => void;
-  onRename: (object: ObjectRow) => void;
-  onColor: (object: ObjectRow) => void;
-  onDelete: (object: ObjectRow) => void;
+  objects: ObjectRow[]
+  onSelect: (object: ObjectRow) => void
+  onToggleVisible: (object: ObjectRow) => void
+  onRename: (object: ObjectRow) => void
+  onColor: (object: ObjectRow) => void
+  onDelete: (object: ObjectRow) => void
 }) {
   if (!objects.length) {
     return (
-      <div
-        className="text-muted-foreground text-xs"
-        style={{ padding: '6px 2px' }}
-      >
+      <div className="text-muted-foreground text-xs" style={{ padding: '6px 2px' }}>
         No objects yet. Draw a prompt on the image to create the first one.
       </div>
-    );
+    )
   }
 
   return (
-    <div
-      className="flex flex-col"
-      style={{ gap: 1 }}
-    >
-      {objects.map(object => (
+    <div className="flex flex-col" style={{ gap: 1 }}>
+      {objects.map((object) => (
         <div
           key={`${object.segmentationId}#${object.segmentIndex}`}
           role="button"
@@ -186,9 +180,9 @@ export function ObjectList({
             className="h-6 w-6"
             aria-label={object.visible ? 'Hide object' : 'Show object'}
             title={object.visible ? 'Hide' : 'Show'}
-            onClick={e => {
-              e.stopPropagation();
-              onToggleVisible(object);
+            onClick={(e) => {
+              e.stopPropagation()
+              onToggleVisible(object)
             }}
           >
             {object.visible ? (
@@ -204,15 +198,12 @@ export function ObjectList({
                 variant="ghost"
                 className="h-6 w-6"
                 aria-label="Object actions"
-                onClick={e => e.stopPropagation()}
+                onClick={(e) => e.stopPropagation()}
               >
                 <Icons.More className="h-6 w-6" />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent
-              align="end"
-              onCloseAutoFocus={e => e.preventDefault()}
-            >
+            <DropdownMenuContent align="end" onCloseAutoFocus={(e) => e.preventDefault()}>
               <DropdownMenuItem onClick={() => onRename(object)}>
                 <Icons.Rename className="text-foreground" />
                 <span className="pl-2">Rename</span>
@@ -230,5 +221,5 @@ export function ObjectList({
         </div>
       ))}
     </div>
-  );
+  )
 }

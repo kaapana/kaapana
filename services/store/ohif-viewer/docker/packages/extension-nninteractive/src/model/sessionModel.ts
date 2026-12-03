@@ -65,6 +65,8 @@ export async function initialize(servicesManager: any): Promise<boolean> {
     return false
   }
 
+  const previous = store.get().source
+
   store.update((prev) => ({
     status: 'initializing',
     source,
@@ -73,6 +75,9 @@ export async function initialize(servicesManager: any): Promise<boolean> {
   }))
 
   try {
+    if (previous && !sameSource(previous, source)) {
+      await serverApi.closeSession(previous)
+    }
     await serverApi.createSession(source)
     // A fresh backend session holds no object: the next prompt must seed it from the local mask.
     objectModel.clearServerObject()

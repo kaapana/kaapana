@@ -1,14 +1,14 @@
 FROM docker.io/node:26-alpine3.24 AS build
 
 LABEL IMAGE="ohif"
-LABEL VERSION="v3.13.4"
+LABEL VERSION="v3.14.0-beta.124"
 LABEL BUILD_IGNORE="False"
 
 RUN apk add --no-cache ca-certificates git
 
-RUN npm install -g pnpm@11.5.2
+RUN npm install -g pnpm@12.23.0
 
-RUN git clone https://github.com/OHIF/Viewers.git /src && cd /src && git checkout e1cf19a210b745c81d281b77cb94666654ee70b1
+RUN git clone https://github.com/OHIF/Viewers.git /src && cd /src && git checkout 6dee8ad8817dd09a5dab0d41af34b8a5e26460e1
 
 WORKDIR /src
 
@@ -20,13 +20,6 @@ ENV APP_CONFIG="config/kaapana.js"
 
 COPY files/customization.patch /src/
 RUN git apply --ignore-whitespace customization.patch
-
-# nnInteractive extension + mode as workspace packages, registered in pluginConfig.json.
-# The lockfile patch only adds their two importers, so the install stays frozen.
-COPY packages/extension-nninteractive /src/extensions/nninteractive
-COPY packages/mode-nninteractive /src/modes/nninteractive
-COPY register-nninteractive.js pnpm-lock.nninteractive.patch /src/
-RUN node register-nninteractive.js && git apply pnpm-lock.nninteractive.patch
 
 RUN pnpm install --frozen-lockfile
 RUN pnpm run build

@@ -164,3 +164,44 @@ window.config = {
   },
   ...selected,
 }
+
+const runtimePluginRoots = [projectPrefix + '/nninteractive/plugins']
+
+async function loadRuntimePlugins(root) {
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), 3000)
+  try {
+    const response = await fetch(root + '/manifest.json', {
+      cache: 'no-store',
+      credentials: 'include',
+      signal: controller.signal,
+    })
+    if (!response.ok) {
+      return { extensions: [], modes: [] }
+    }
+    const manifest = await response.json()
+    const resolve = (descriptor) => ({
+      ...descriptor,
+      importPath: root + '/' + descriptor.importPath,
+    })
+    return {
+      extensions: (manifest.extensions || []).map(resolve),
+      modes: (manifest.modes || []).map(resolve),
+    }
+  } catch (error) {
+    return { extensions: [], modes: [] }
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
+const staticConfig = window.config
+
+window.config = Object.assign(async function () {
+  const plugins = await Promise.all(runtimePluginRoots.map(loadRuntimePlugins))
+  return {
+    ...staticConfig,
+    extensions: [...staticConfig.extensions, ...plugins.flatMap((plugin) => plugin.extensions)],
+    modes: [...staticConfig.modes, ...plugins.flatMap((plugin) => plugin.modes)],
+  }
+}, staticConfig)

@@ -1,4 +1,4 @@
-import NnInteractivePanel from './panels/NnInteractivePanel';
+import NnInteractivePanel from './panels/NnInteractivePanel'
 
 export default function getPanelModule() {
   return [
@@ -10,5 +10,5 @@ export default function getPanelModule() {
       label: 'Segmentation',
       component: NnInteractivePanel,
     },
-  ];
+  ]
 }

@@ -1,3 +1,3 @@
-import packageJson from '../package.json';
+import packageJson from '../package.json'
 
-export const id = packageJson.name;
+export const id = packageJson.name

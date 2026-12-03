@@ -1,4 +1,4 @@
-import React from 'react';
+import React from 'react'
 
 export const ToolNninter = () => (
   <svg
@@ -123,6 +123,6 @@ c-66 -55 -84 -141 -46 -216 39 -75 147 -109 221 -71 29 15 76 64 84 86 3 10
       />
     </g>
   </svg>
-);
+)
 
-export default ToolNninter;
+export default ToolNninter

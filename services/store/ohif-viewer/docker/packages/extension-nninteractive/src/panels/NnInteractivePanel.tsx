@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react'
 import {
   Button,
   Icons,
@@ -7,34 +7,34 @@ import {
   Switch,
   ToggleGroup,
   ToggleGroupItem,
-} from '@ohif/ui-next';
-import { useSystem } from '@ohif/core';
-import { Brush } from 'lucide-react';
-import classnames from 'classnames';
+} from '@ohif/ui-next'
+import { useSystem } from '@ohif/core'
+import { Brush } from 'lucide-react'
+import classnames from 'classnames'
 
 import {
   ToolNnInteractiveBbox,
   ToolNnInteractiveLasso,
   ToolNnInteractivePoint,
   ToolNnInteractiveScribble,
-} from '../icons/PromptIcons';
-import * as objectModel from '../model/objectModel';
-import * as promptModel from '../model/promptModel';
-import { isAvailable } from '../model/serverApi';
-import { sessionState } from '../model/sessionModel';
-import { toolboxState } from '../utils/toolboxState';
-import { ObjectList, ObjectRow, setObjectVisible, useObjects } from './ObjectList';
+} from '../icons/PromptIcons'
+import * as objectModel from '../model/objectModel'
+import * as promptModel from '../model/promptModel'
+import { isAvailable } from '../model/serverApi'
+import { sessionState } from '../model/sessionModel'
+import { toolboxState } from '../utils/toolboxState'
+import { ObjectList, ObjectRow, setObjectVisible, useObjects } from './ObjectList'
 
-const BRUSH_SIZE_MIN = 1;
-const BRUSH_SIZE_MAX = 60;
-const BRUSH_TOOLS = ['CircularBrush', 'CircularEraser'];
+const BRUSH_SIZE_MIN = 1
+const BRUSH_SIZE_MAX = 60
+const BRUSH_TOOLS = ['CircularBrush', 'CircularEraser']
 
 const PROMPT_TOOLS = [
   { toolName: 'Probe2', label: 'Point', key: 'P', Icon: ToolNnInteractivePoint },
   { toolName: 'RectangleROI2', label: 'Box', key: 'B', Icon: ToolNnInteractiveBbox },
   { toolName: 'PlanarFreehandROI2', label: 'Scribble', key: 'S', Icon: ToolNnInteractiveScribble },
   { toolName: 'PlanarFreehandROI3', label: 'Lasso', key: 'L', Icon: ToolNnInteractiveLasso },
-];
+]
 
 function Key({ children }: { children: React.ReactNode }) {
   return (
@@ -44,7 +44,7 @@ function Key({ children }: { children: React.ReactNode }) {
     >
       {children}
     </kbd>
-  );
+  )
 }
 
 function SectionLabel({ children, hint }: { children: React.ReactNode; hint?: React.ReactNode }) {
@@ -53,10 +53,10 @@ function SectionLabel({ children, hint }: { children: React.ReactNode; hint?: Re
       <Label>{children}</Label>
       {hint}
     </div>
-  );
+  )
 }
 
-type Status = 'checking' | 'unavailable' | 'idle' | 'starting' | 'ready' | 'error';
+type Status = 'checking' | 'unavailable' | 'idle' | 'starting' | 'ready' | 'error'
 
 const STATUS_TEXT: Record<Status, { text: string; color: string; hint?: string }> = {
   checking: { text: 'Checking…', color: '#9ca3af' },
@@ -69,82 +69,82 @@ const STATUS_TEXT: Record<Status, { text: string; color: string; hint?: string }
   starting: { text: 'Starting…', color: '#f59e0b' },
   ready: { text: 'Ready', color: '#22c55e' },
   error: { text: 'Error', color: '#ef4444' },
-};
+}
 
 /**
  * The nnInteractive workflow in one panel, top to bottom: prompt type → tool → objects → save.
  * Every action has exactly one control here; its shortcut is printed on that control.
  */
 export default function NnInteractivePanel() {
-  const { servicesManager, commandsManager } = useSystem();
-  const { viewportGridService, toolGroupService, uiNotificationService } = servicesManager.services;
+  const { servicesManager, commandsManager } = useSystem()
+  const { viewportGridService, toolGroupService, uiNotificationService } = servicesManager.services
 
-  const [available, setAvailable] = useState<boolean | null>(null);
-  const [session, setSession] = useState(sessionState.get());
-  const [ui, setUi] = useState(toolboxState.get());
-  const [activeTool, setActiveTool] = useState<string | undefined>();
-  const [undoable, setUndoable] = useState(false);
-  const objects = useObjects(servicesManager);
-  const activeObject = objects.find(o => o.active);
+  const [available, setAvailable] = useState<boolean | null>(null)
+  const [session, setSession] = useState(sessionState.get())
+  const [ui, setUi] = useState(toolboxState.get())
+  const [activeTool, setActiveTool] = useState<string | undefined>()
+  const [undoable, setUndoable] = useState(false)
+  const objects = useObjects(servicesManager)
+  const activeObject = objects.find((o) => o.active)
 
   // ── state subscriptions ───────────────────────────────────────────────────────────────
-  useEffect(() => sessionState.subscribe(() => setSession(sessionState.get())), []);
+  useEffect(() => sessionState.subscribe(() => setSession(sessionState.get())), [])
 
-  useEffect(() => toolboxState.subscribe(() => setUi(toolboxState.get())), []);
+  useEffect(() => toolboxState.subscribe(() => setUi(toolboxState.get())), [])
 
   // The armed tool can also change from the main toolbar, so read it from the tool group.
   useEffect(() => {
     const tick = () => {
-      const viewportId = viewportGridService.getActiveViewportId();
-      setActiveTool(viewportId ? toolGroupService.getActiveToolForViewport(viewportId) : undefined);
-      setUndoable(objectModel.isUndoable());
-    };
-    tick();
-    const id = setInterval(tick, 250);
-    return () => clearInterval(id);
-  }, []);
+      const viewportId = viewportGridService.getActiveViewportId()
+      setActiveTool(viewportId ? toolGroupService.getActiveToolForViewport(viewportId) : undefined)
+      setUndoable(objectModel.isUndoable())
+    }
+    tick()
+    const id = setInterval(tick, 250)
+    return () => clearInterval(id)
+  }, [])
 
   useEffect(() => {
-    let mounted = true;
+    let mounted = true
     const check = async () => {
-      const result = await isAvailable();
+      const result = await isAvailable()
       if (mounted) {
-        setAvailable(result);
+        setAvailable(result)
       }
-    };
-    check();
-    const id = setInterval(check, 30000);
+    }
+    check()
+    const id = setInterval(check, 30000)
     return () => {
-      mounted = false;
-      clearInterval(id);
-    };
-  }, []);
+      mounted = false
+      clearInterval(id)
+    }
+  }, [])
 
   // Heartbeat while a session exists; release the backend slot when the tab goes away.
   useEffect(() => {
     if (!available) {
-      return;
+      return
     }
     const id = setInterval(() => {
       if (document.visibilityState === 'visible' && sessionState.get().status === 'ready') {
-        commandsManager.run('nninterSessionStatus');
+        commandsManager.run('nninterSessionStatus')
       }
-    }, 20000);
+    }, 20000)
     const onPageHide = () => {
       if (sessionState.get().status === 'ready') {
-        commandsManager.run('closeNninterSession');
+        commandsManager.run('closeNninterSession')
       }
-    };
-    window.addEventListener('pagehide', onPageHide);
+    }
+    window.addEventListener('pagehide', onPageHide)
     return () => {
-      clearInterval(id);
-      window.removeEventListener('pagehide', onPageHide);
-    };
-  }, [available]);
+      clearInterval(id)
+      window.removeEventListener('pagehide', onPageHide)
+    }
+  }, [available])
 
   useEffect(() => {
-    return () => toolboxState.set({ manualCorrectionMode: false, negative: false });
-  }, []);
+    return () => toolboxState.set({ manualCorrectionMode: false, negative: false })
+  }, [])
 
   const status: Status =
     available === null
@@ -157,111 +157,111 @@ export default function NnInteractivePanel() {
             ? 'ready'
             : session.status === 'error'
               ? 'error'
-              : 'idle';
-  const enabled = available === true;
-  const brushActive = ui.manualCorrectionMode && BRUSH_TOOLS.includes(activeTool ?? '');
+              : 'idle'
+  const enabled = available === true
+  const brushActive = ui.manualCorrectionMode && BRUSH_TOOLS.includes(activeTool ?? '')
 
   // ── actions ────────────────────────────────────────────────────────────────────────────
   const notify = (message: string) =>
-    uiNotificationService?.show?.({ title: 'nnInteractive', message, type: 'info' });
+    uiNotificationService?.show?.({ title: 'nnInteractive', message, type: 'info' })
 
   const setNegative = (negative: boolean) => {
-    toolboxState.set({ negative });
+    toolboxState.set({ negative })
     if (toolboxState.get().manualCorrectionMode) {
       commandsManager.run('setToolActiveToolbar', {
         toolName: negative ? 'CircularEraser' : 'CircularBrush',
-      });
+      })
     }
-  };
+  }
 
   const disarm = () => {
-    toolboxState.set({ manualCorrectionMode: false, tool: 'none' });
-    commandsManager.run('setToolActive', { toolName: 'Pan' });
-  };
+    toolboxState.set({ manualCorrectionMode: false, tool: 'none' })
+    commandsManager.run('setToolActive', { toolName: 'Pan' })
+  }
 
   const togglePromptTool = (toolName: string) => {
     if (!enabled) {
-      return;
+      return
     }
     if (activeTool === toolName && !toolboxState.get().manualCorrectionMode) {
-      disarm();
-      return;
+      disarm()
+      return
     }
-    toolboxState.set({ manualCorrectionMode: false, tool: toolName });
-    commandsManager.run('setToolActive', { toolName });
-  };
+    toolboxState.set({ manualCorrectionMode: false, tool: toolName })
+    commandsManager.run('setToolActive', { toolName })
+  }
 
   const applyBrushSize = (size: number) => {
-    const clamped = Math.min(BRUSH_SIZE_MAX, Math.max(BRUSH_SIZE_MIN, size));
-    toolboxState.set({ brushSize: clamped });
-    commandsManager.run('setBrushSize', { value: clamped, toolNames: BRUSH_TOOLS });
-  };
+    const clamped = Math.min(BRUSH_SIZE_MAX, Math.max(BRUSH_SIZE_MIN, size))
+    toolboxState.set({ brushSize: clamped })
+    commandsManager.run('setBrushSize', { value: clamped, toolNames: BRUSH_TOOLS })
+  }
 
   const toggleBrush = () => {
     if (!enabled) {
-      return;
+      return
     }
     if (brushActive) {
-      disarm();
-      return;
+      disarm()
+      return
     }
     if (!activeObject) {
-      notify('Select an object to correct first.');
-      return;
+      notify('Select an object to correct first.')
+      return
     }
-    toolboxState.set({ manualCorrectionMode: true, tool: 'brush' });
-    applyBrushSize(toolboxState.get().brushSize);
+    toolboxState.set({ manualCorrectionMode: true, tool: 'brush' })
+    applyBrushSize(toolboxState.get().brushSize)
     commandsManager.run('setToolActiveToolbar', {
       toolName: toolboxState.get().negative ? 'CircularEraser' : 'CircularBrush',
-    });
-  };
+    })
+  }
 
   const togglePrompts = () => {
-    const next = !toolboxState.get().promptsVisible;
-    toolboxState.set({ promptsVisible: next });
+    const next = !toolboxState.get().promptsVisible
+    toolboxState.set({ promptsVisible: next })
     // Prompts are Cornerstone annotations (not measurements) — toggle them directly.
-    promptModel.setPromptsVisible(next);
-  };
+    promptModel.setPromptsVisible(next)
+  }
 
   // Reset and delete drop the object's mask and cannot be undone.
   const confirmObjectAction = (action: string, object: ObjectRow) =>
-    window.confirm(`${action} "${object.label}"? This cannot be undone.`);
+    window.confirm(`${action} "${object.label}"? This cannot be undone.`)
 
   const resetObject = (object = activeObject) => {
     if (object && confirmObjectAction('Clear', object)) {
       commandsManager.run('resetSegment', {
         segmentationId: object.segmentationId,
         segmentIndex: object.segmentIndex,
-      });
+      })
     }
-  };
+  }
 
   const deleteObject = (object = activeObject) => {
     if (object && confirmObjectAction('Delete', object)) {
       commandsManager.run('deleteNninterObject', {
         segmentationId: object.segmentationId,
         segmentIndex: object.segmentIndex,
-      });
+      })
     }
-  };
+  }
 
-  const newObject = () => enabled && commandsManager.run('armNextNninterObject');
-  const undo = () => enabled && undoable && commandsManager.run('undoNninter');
-  const run = () => enabled && commandsManager.run('nninter');
+  const newObject = () => enabled && commandsManager.run('armNextNninterObject')
+  const undo = () => enabled && undoable && commandsManager.run('undoNninter')
+  const run = () => enabled && commandsManager.run('nninter')
 
   // Both export every object of the series as one overlapping SEG.
   const exportSeg = (commandName: string) => {
-    const object = activeObject ?? objects[0];
+    const object = activeObject ?? objects[0]
     if (object) {
       commandsManager.run({
         commandName,
         commandOptions: { segmentationId: object.segmentationId },
         context: 'SEGMENTATION',
-      });
+      })
     }
-  };
-  const saveSeg = () => exportSeg('storeNninterSegmentation');
-  const downloadSeg = () => exportSeg('downloadNninterSegmentation');
+  }
+  const saveSeg = () => exportSeg('storeNninterSegmentation')
+  const downloadSeg = () => exportSeg('downloadNninterSegmentation')
 
   // ── keyboard ───────────────────────────────────────────────────────────────────────────
   // Every shortcut shown in the panel is handled here; latest closures via the ref below.
@@ -283,45 +283,45 @@ export default function NnInteractivePanel() {
       '=': () => applyBrushSize(toolboxState.get().brushSize + 1),
       '-': () => applyBrushSize(toolboxState.get().brushSize - 1),
     }),
-  };
-  const keyActionsRef = React.useRef(keyActions);
-  keyActionsRef.current = keyActions;
+  }
+  const keyActionsRef = React.useRef(keyActions)
+  keyActionsRef.current = keyActions
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      const target = document.activeElement as HTMLElement | null;
+      const target = document.activeElement as HTMLElement | null
       if (
         target?.tagName === 'INPUT' ||
         target?.tagName === 'TEXTAREA' ||
         target?.isContentEditable
       ) {
-        return;
+        return
       }
-      const key = event.key.toLowerCase();
+      const key = event.key.toLowerCase()
       if (key === 'z' && (event.ctrlKey || event.metaKey) && !event.shiftKey) {
-        event.preventDefault();
-        event.stopPropagation();
-        commandsManager.run('undoNninter');
-        return;
+        event.preventDefault()
+        event.stopPropagation()
+        commandsManager.run('undoNninter')
+        return
       }
       // Single keys only: leave Ctrl/Cmd/Alt combos to the browser and OHIF.
       if (event.ctrlKey || event.metaKey || event.altKey) {
-        return;
+        return
       }
-      const action = keyActionsRef.current[key];
+      const action = keyActionsRef.current[key]
       if (!action || !enabled) {
-        return;
+        return
       }
-      event.preventDefault();
-      event.stopPropagation();
-      action();
-    };
-    document.addEventListener('keydown', onKeyDown, true);
-    return () => document.removeEventListener('keydown', onKeyDown, true);
-  }, [enabled]);
+      event.preventDefault()
+      event.stopPropagation()
+      action()
+    }
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => document.removeEventListener('keydown', onKeyDown, true)
+  }, [enabled])
 
   // ── render ─────────────────────────────────────────────────────────────────────────────
-  const statusInfo = STATUS_TEXT[status];
+  const statusInfo = STATUS_TEXT[status]
   const toolButtonStyle = (active: boolean): React.CSSProperties => ({
     height: 'auto',
     flexDirection: 'column',
@@ -330,7 +330,7 @@ export default function NnInteractivePanel() {
     fontSize: 11,
     // Inactive tools are outlined so the armed one is the only filled button.
     border: active ? '1px solid transparent' : '1px solid rgba(90, 204, 230, 0.25)',
-  });
+  })
 
   return (
     <PanelSection defaultOpen={true}>
@@ -370,18 +370,12 @@ export default function NnInteractivePanel() {
                 size="sm"
                 className="w-full"
                 value={ui.negative ? 'negative' : 'positive'}
-                onValueChange={value => value && setNegative(value === 'negative')}
+                onValueChange={(value) => value && setNegative(value === 'negative')}
               >
-                <ToggleGroupItem
-                  value="positive"
-                  className="flex-1"
-                >
+                <ToggleGroupItem value="positive" className="flex-1">
                   + Positive
                 </ToggleGroupItem>
-                <ToggleGroupItem
-                  value="negative"
-                  className="flex-1"
-                >
+                <ToggleGroupItem value="negative" className="flex-1">
                   − Negative
                 </ToggleGroupItem>
               </ToggleGroup>
@@ -392,7 +386,7 @@ export default function NnInteractivePanel() {
               <SectionLabel>Tool</SectionLabel>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 4 }}>
                 {PROMPT_TOOLS.map(({ toolName, label, key, Icon }) => {
-                  const active = activeTool === toolName && !ui.manualCorrectionMode;
+                  const active = activeTool === toolName && !ui.manualCorrectionMode
                   return (
                     <Button
                       key={toolName}
@@ -407,7 +401,7 @@ export default function NnInteractivePanel() {
                       <span>{label}</span>
                       <Key>{key}</Key>
                     </Button>
-                  );
+                  )
                 })}
                 <Button
                   size="sm"
@@ -424,10 +418,7 @@ export default function NnInteractivePanel() {
                 </Button>
               </div>
               {brushActive && (
-                <div
-                  className="flex items-center gap-2"
-                  style={{ paddingTop: 4 }}
-                >
+                <div className="flex items-center gap-2" style={{ paddingTop: 4 }}>
                   <Label htmlFor="nninter-brush-size">Size</Label>
                   <input
                     id="nninter-brush-size"
@@ -436,12 +427,9 @@ export default function NnInteractivePanel() {
                     min={BRUSH_SIZE_MIN}
                     max={BRUSH_SIZE_MAX}
                     value={ui.brushSize}
-                    onChange={e => applyBrushSize(Number(e.target.value))}
+                    onChange={(e) => applyBrushSize(Number(e.target.value))}
                   />
-                  <span
-                    className="text-muted-foreground text-xs"
-                    style={{ minWidth: 40 }}
-                  >
+                  <span className="text-muted-foreground text-xs" style={{ minWidth: 40 }}>
                     {ui.brushSize} mm
                   </span>
                   <Key>− +</Key>
@@ -452,33 +440,22 @@ export default function NnInteractivePanel() {
             {/* 3. when prompts are sent and whether they stay visible */}
             <div className="flex flex-col gap-2">
               <div className="flex items-center justify-between">
-                <Label
-                  htmlFor="nninter-auto-run"
-                  className="flex items-center gap-2"
-                >
+                <Label htmlFor="nninter-auto-run" className="flex items-center gap-2">
                   Run on each prompt <Key>Q</Key>
                 </Label>
                 <Switch
                   id="nninter-auto-run"
                   checked={ui.liveMode}
-                  onCheckedChange={liveMode => toolboxState.set({ liveMode })}
+                  onCheckedChange={(liveMode) => toolboxState.set({ liveMode })}
                 />
               </div>
               {!ui.liveMode && (
-                <Button
-                  size="sm"
-                  variant="default"
-                  className="w-full"
-                  onClick={run}
-                >
+                <Button size="sm" variant="default" className="w-full" onClick={run}>
                   Run prompts
                 </Button>
               )}
               <div className="flex items-center justify-between">
-                <Label
-                  htmlFor="nninter-show-prompts"
-                  className="flex items-center gap-2"
-                >
+                <Label htmlFor="nninter-show-prompts" className="flex items-center gap-2">
                   Show prompts <Key>O</Key>
                 </Label>
                 <Switch
@@ -495,35 +472,30 @@ export default function NnInteractivePanel() {
             <div className="flex flex-col gap-2">
               <div className="flex items-center justify-between">
                 <Label>Objects</Label>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="gap-1"
-                  onClick={newObject}
-                >
+                <Button size="sm" variant="ghost" className="gap-1" onClick={newObject}>
                   <Icons.Add />
                   New object <Key>N</Key>
                 </Button>
               </div>
               <ObjectList
                 objects={objects}
-                onSelect={async object => {
+                onSelect={async (object) => {
                   await commandsManager.run('loadSegmentForRefinement', {
                     segmentationId: object.segmentationId,
                     segmentIndex: object.segmentIndex,
-                  });
-                  commandsManager.run('jumpToSegment');
+                  })
+                  commandsManager.run('jumpToSegment')
                 }}
-                onToggleVisible={object =>
+                onToggleVisible={(object) =>
                   setObjectVisible(servicesManager, object, !object.visible)
                 }
-                onRename={object =>
+                onRename={(object) =>
                   commandsManager.run('editSegmentLabel', {
                     segmentationId: object.segmentationId,
                     segmentIndex: object.segmentIndex,
                   })
                 }
-                onColor={object =>
+                onColor={(object) =>
                   commandsManager.run('editSegmentColor', {
                     segmentationId: object.segmentationId,
                     segmentIndex: object.segmentIndex,
@@ -594,5 +566,5 @@ export default function NnInteractivePanel() {
         </div>
       </PanelSection.Content>
     </PanelSection>
-  );
+  )
 }

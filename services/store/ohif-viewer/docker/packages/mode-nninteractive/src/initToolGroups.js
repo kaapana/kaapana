@@ -2,21 +2,21 @@ const colours = {
   'viewport-0': 'rgb(200, 0, 0)',
   'viewport-1': 'rgb(200, 200, 0)',
   'viewport-2': 'rgb(0, 200, 0)',
-};
+}
 
 const colorsByOrientation = {
   axial: 'rgb(200, 0, 0)',
   sagittal: 'rgb(200, 200, 0)',
   coronal: 'rgb(0, 200, 0)',
-};
+}
 
 // Prompts are not measurements: no area/length/HU text box next to them.
-const promptToolConfiguration = { getTextLines: () => [] };
+const promptToolConfiguration = { getTextLines: () => [] }
 
 // The panel's prompt tools, and the brush/eraser its manual correction arms.
 const promptTools = ['Probe2', 'RectangleROI2', 'PlanarFreehandROI2', 'PlanarFreehandROI3'].map(
-  toolName => ({ toolName, configuration: promptToolConfiguration })
-);
+  (toolName) => ({ toolName, configuration: promptToolConfiguration }),
+)
 const brushTools = [
   {
     toolName: 'CircularBrush',
@@ -28,10 +28,10 @@ const brushTools = [
     parentTool: 'Brush',
     configuration: { activeStrategy: 'ERASE_INSIDE_CIRCLE' },
   },
-];
+]
 
 function getCornerstoneTools(extensionManager) {
-  return extensionManager.getModuleEntry('@ohif/extension-cornerstone.utilityModule.tools').exports;
+  return extensionManager.getModuleEntry('@ohif/extension-cornerstone.utilityModule.tools').exports
 }
 
 // Left: window/level, middle: pan, right: zoom, wheel: scroll.
@@ -41,12 +41,12 @@ function navigationTools(toolNames, Enums) {
     { toolName: toolNames.Pan, bindings: [{ mouseButton: Enums.MouseBindings.Auxiliary }] },
     { toolName: toolNames.Zoom, bindings: [{ mouseButton: Enums.MouseBindings.Secondary }] },
     { toolName: toolNames.StackScroll, bindings: [{ mouseButton: Enums.MouseBindings.Wheel }] },
-  ];
+  ]
 }
 
 // The measurement tools of the toolbar, shared by the stack and MPR groups.
 function measurementTools(toolNames, commandsManager) {
-  const arrowTextCallback = options => commandsManager.runCommand('arrowTextCallback', options);
+  const arrowTextCallback = (options) => commandsManager.runCommand('arrowTextCallback', options)
   return [
     { toolName: toolNames.Length },
     {
@@ -69,11 +69,11 @@ function measurementTools(toolNames, commandsManager) {
     { toolName: toolNames.SplineROI },
     { toolName: toolNames.LivewireContour },
     { toolName: toolNames.WindowLevelRegion },
-  ];
+  ]
 }
 
 function initDefaultToolGroup(extensionManager, toolGroupService, commandsManager) {
-  const { toolNames, Enums } = getCornerstoneTools(extensionManager);
+  const { toolNames, Enums } = getCornerstoneTools(extensionManager)
 
   toolGroupService.createToolGroupAndAddTools('default', {
     active: navigationTools(toolNames, Enums),
@@ -87,18 +87,18 @@ function initDefaultToolGroup(extensionManager, toolGroupService, commandsManage
     ],
     enabled: [{ toolName: toolNames.ImageOverlayViewer }, { toolName: toolNames.ReferenceLines }],
     disabled: [{ toolName: toolNames.AdvancedMagnify }],
-  });
+  })
 }
 
 function initSRToolGroup(extensionManager, toolGroupService) {
   const SRUtilityModule = extensionManager.getModuleEntry(
-    '@ohif/extension-cornerstone-dicom-sr.utilityModule.tools'
-  );
+    '@ohif/extension-cornerstone-dicom-sr.utilityModule.tools',
+  )
   if (!SRUtilityModule) {
-    return;
+    return
   }
-  const { toolNames: SRToolNames } = SRUtilityModule.exports;
-  const { toolNames, Enums } = getCornerstoneTools(extensionManager);
+  const { toolNames: SRToolNames } = SRUtilityModule.exports
+  const { toolNames, Enums } = getCornerstoneTools(extensionManager)
 
   toolGroupService.createToolGroupAndAddTools('SRToolGroup', {
     active: navigationTools(toolNames, Enums),
@@ -113,12 +113,12 @@ function initSRToolGroup(extensionManager, toolGroupService) {
       { toolName: toolNames.WindowLevelRegion },
     ],
     enabled: [{ toolName: SRToolNames.DICOMSRDisplay }],
-  });
+  })
 }
 
 function initMPRToolGroup(extensionManager, toolGroupService, commandsManager) {
-  const { toolNames, Enums } = getCornerstoneTools(extensionManager);
-  const { cornerstoneViewportService } = extensionManager._servicesManager.services;
+  const { toolNames, Enums } = getCornerstoneTools(extensionManager)
+  const { cornerstoneViewportService } = extensionManager._servicesManager.services
 
   toolGroupService.createToolGroupAndAddTools('mpr', {
     active: navigationTools(toolNames, Enums),
@@ -138,29 +138,29 @@ function initMPRToolGroup(extensionManager, toolGroupService, commandsManager) {
             enabled: false,
             panSize: 10,
           },
-          getReferenceLineColor: viewportId => {
+          getReferenceLineColor: (viewportId) => {
             const viewportOptions =
-              cornerstoneViewportService.getViewportInfo(viewportId)?.viewportOptions;
+              cornerstoneViewportService.getViewportInfo(viewportId)?.viewportOptions
             if (!viewportOptions) {
-              console.warn('missing viewport?', viewportId);
-              return '#0c0';
+              console.warn('missing viewport?', viewportId)
+              return '#0c0'
             }
             return (
               colours[viewportOptions.id] ||
               colorsByOrientation[viewportOptions.orientation] ||
               '#0c0'
-            );
+            )
           },
         },
       },
       { toolName: toolNames.AdvancedMagnify },
       { toolName: toolNames.ReferenceLines },
     ],
-  });
+  })
 }
 
 function initVolume3DToolGroup(extensionManager, toolGroupService) {
-  const { toolNames, Enums } = getCornerstoneTools(extensionManager);
+  const { toolNames, Enums } = getCornerstoneTools(extensionManager)
 
   toolGroupService.createToolGroupAndAddTools('volume3d', {
     active: [
@@ -171,14 +171,14 @@ function initVolume3DToolGroup(extensionManager, toolGroupService) {
       { toolName: toolNames.Zoom, bindings: [{ mouseButton: Enums.MouseBindings.Secondary }] },
       { toolName: toolNames.Pan, bindings: [{ mouseButton: Enums.MouseBindings.Auxiliary }] },
     ],
-  });
+  })
 }
 
 function initToolGroups(extensionManager, toolGroupService, commandsManager) {
-  initDefaultToolGroup(extensionManager, toolGroupService, commandsManager);
-  initSRToolGroup(extensionManager, toolGroupService);
-  initMPRToolGroup(extensionManager, toolGroupService, commandsManager);
-  initVolume3DToolGroup(extensionManager, toolGroupService);
+  initDefaultToolGroup(extensionManager, toolGroupService, commandsManager)
+  initSRToolGroup(extensionManager, toolGroupService)
+  initMPRToolGroup(extensionManager, toolGroupService, commandsManager)
+  initVolume3DToolGroup(extensionManager, toolGroupService)
 }
 
-export default initToolGroups;
+export default initToolGroups

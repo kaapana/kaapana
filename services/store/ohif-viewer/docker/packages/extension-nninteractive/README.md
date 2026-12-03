@@ -4,22 +4,22 @@ Kaapana OHIF extension for the nnInteractive segmentation workflow.
 
 ## Entry Points
 
-| File | Role |
-|---|---|
-| `src/index.ts` | OHIF extension descriptor. Exposes pre-registration, commands, and the panel. |
-| `src/preRegistration.ts` | Runtime setup before modes enter: prompt-tool and icon registration, prompt-annotation stamping (and live-mode submit), the 3D-focus guard, and the console debug hooks. |
-| `src/commandsModule.ts` | Thin nnInteractive command surface over the `model/` layer: session lifecycle, inference, undo/reset, manual correction, SEG store/download (all objects → one overlapping SEG, with a series-name prompt on store), jumping to an object; also the viewport guard and the SEG import-split hook. |
-| `src/model/` | Product logic split by concern: `sessionModel`, `imageModel`, `objectModel`, `promptModel`/`promptDisplay`, `coordinateMapping`, `segmentationBridge` (the only module touching labelmap voxels; objects packed into layer segmentations + import-split), `serverApi`, `store`, `types`. |
-| `src/getPanelModule.tsx` | Exposes the single nnInteractive panel (`panelSegmentationWithTools`). |
+| File                     | Role                                                                                                                                                                                                                                                                                              |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/index.ts`           | OHIF extension descriptor. Exposes pre-registration, commands, and the panel.                                                                                                                                                                                                                     |
+| `src/preRegistration.ts` | Runtime setup before modes enter: prompt-tool and icon registration, prompt-annotation stamping (and live-mode submit), the 3D-focus guard, and the console debug hooks.                                                                                                                          |
+| `src/commandsModule.ts`  | Thin nnInteractive command surface over the `model/` layer: session lifecycle, inference, undo/reset, manual correction, SEG store/download (all objects → one overlapping SEG, with a series-name prompt on store), jumping to an object; also the viewport guard and the SEG import-split hook. |
+| `src/model/`             | Product logic split by concern: `sessionModel`, `imageModel`, `objectModel`, `promptModel`/`promptDisplay`, `coordinateMapping`, `segmentationBridge` (the only module touching labelmap voxels; objects packed into layer segmentations + import-split), `serverApi`, `store`, `types`.          |
+| `src/getPanelModule.tsx` | Exposes the single nnInteractive panel (`panelSegmentationWithTools`).                                                                                                                                                                                                                            |
 
 ## Main Folders
 
-| Folder | Role |
-|---|---|
-| `src/panels/` | The nnInteractive panel (`NnInteractivePanel`) and its object list (`ObjectList`). |
-| `src/tools/` | nnInteractive prompt tool subclasses (`Probe2`, `RectangleROI2`, `PlanarFreehandROI2`, `PlanarFreehandROI3`). |
-| `src/icons/` | Icons registered with `Icons.addIcon(...)` in `preRegistration.ts`. |
-| `src/utils/` | Shared runtime helpers: toolbox (UI) state and multipart response parsing. |
+| Folder        | Role                                                                                                          |
+| ------------- | ------------------------------------------------------------------------------------------------------------- |
+| `src/panels/` | The nnInteractive panel (`NnInteractivePanel`) and its object list (`ObjectList`).                            |
+| `src/tools/`  | nnInteractive prompt tool subclasses (`Probe2`, `RectangleROI2`, `PlanarFreehandROI2`, `PlanarFreehandROI3`). |
+| `src/icons/`  | Icons registered with `Icons.addIcon(...)` in `preRegistration.ts`.                                           |
+| `src/utils/`  | Shared runtime helpers: toolbox (UI) state and multipart response parsing.                                    |
 
 ## Data Model & Workflow
 

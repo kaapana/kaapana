@@ -5,8 +5,8 @@ description: nnInteractive backend bundle for OHIF
 name: nninteractive-ohif
 version: "0.0.0"
 keywords:
-- kaapanaapplication
-- kaapanaexperimental
-- gpurequired
+  - kaapanaapplication
+  - kaapanaexperimental
+  - gpurequired
 annotations:
   ui-visible-name: "nnInteractive OHIF"

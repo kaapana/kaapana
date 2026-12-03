@@ -166,17 +166,18 @@ export async function getSessionStatus(source: SourceImage): Promise<boolean> {
 }
 
 /** Release the backend lease. Uses fetch+keepalive so it survives page unload. */
-export function closeSession(source: SourceImage): void {
+export function closeSession(source: SourceImage): Promise<void> {
   const body = new FormData()
   body.append('image', source.seriesInstanceUID)
   body.append('studyInstanceUID', source.studyInstanceUID)
   body.append('clientSessionID', getClientSessionId())
-  fetch(`${BASE_URL}/infer/close`, {
+  return fetch(`${BASE_URL}/infer/close`, {
     method: 'POST',
     body,
     keepalive: true,
     credentials: 'include',
-  }).catch(
+  }).then(
+    () => undefined,
     () => undefined, // teardown is best effort
   )
 }

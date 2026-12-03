@@ -1,4 +1,3 @@
-import i18n from 'i18next'
 import { id } from './id'
 import initToolGroups from './initToolGroups'
 import toolbarButtons from './toolbarButtons'
@@ -118,8 +117,8 @@ function modeFactory({ modeConfiguration }) {
 
   return {
     id,
-    routeName: 'viewer',
-    displayName: i18n.t('Modes:Basic Viewer'),
+    routeName: 'nninteractive',
+    displayName: 'nnInteractive',
     onModeEnter: function ({ servicesManager, extensionManager, commandsManager }: withAppTypes) {
       const { measurementService, toolbarService, toolGroupService, customizationService } =
         servicesManager.services

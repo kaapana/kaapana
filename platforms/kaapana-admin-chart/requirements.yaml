@@ -18,6 +18,8 @@ dependencies:
     version: 0.0.0
   - name: extension-registry
     version: 0.0.0
+  - name: extension-manager-ui
+    version: 0.0.0
   - name: keycloak-bootstrap-chart
     version: 0.0.0
   - name: keycloak-setup-chart

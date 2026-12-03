@@ -109,8 +109,9 @@ capabilities that decide whether MPR volumes render.
   when OHIF runs under `/project/<id>/`.
 - The proxy keys sessions by study, series, and the OHIF tab's `clientSessionID`.
 - The mode registers the prompt tools in the active tool groups.
-- Stock OHIF 3.13 / Cornerstone 5: no OHIF source or node-module patches beyond Kaapana's shared
-  `files/customization.patch`. Viewport activation is OHIF's default (click activates first).
+- Stock OHIF 3.14 / Cornerstone 5, loaded as a runtime plugin (see `../README.md`). No OHIF
+  source or node-module patches beyond Kaapana's shared `files/customization.patch`. Viewport
+  activation is OHIF's default (click activates first).
 
 ## Smoke Test After Changes
 

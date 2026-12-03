@@ -146,8 +146,8 @@ spec:
             allowPrivilegeEscalation: false
       volumes:
       - name: oscerts
-        persistentVolumeClaim:
-          claimName: os-certs-pv-claim
+        emptyDir:
+          medium: Memory
       - name: opensearch-data
         persistentVolumeClaim:
           claimName: opensearch-pv-claim

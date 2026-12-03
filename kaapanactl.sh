@@ -2731,6 +2731,12 @@ function install_certs {
                     echo -e "${YELLOW} Warning: Failed to restart pod $pod${NC}"
                 fi
             done
+            # wait only after all restarts were triggered, so they run in parallel
+            for deployment in $deployments; do
+                if ! microk8s.kubectl -n "$ns" rollout status deployment "$deployment" --timeout=300s >/dev/null; then
+                    echo -e "${YELLOW} Warning: deployment $deployment did not become ready${NC}"
+                fi
+            done
         else
             echo -e "No pods found mounting certificate secret"
         fi

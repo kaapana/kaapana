@@ -139,11 +139,7 @@ async def create_workflow(db: AsyncSession, workflow: schemas.WorkflowCreate) ->
     schema_workflow = _workflow_to_schema(db_workflow)
     schema_revision = _revision_to_schema(current)
 
-    try:
-        await engine.submit_workflow_revision(revision=schema_revision)
-    except Exception:
-        await crud.delete_workflow(db, db_workflow)
-        raise
+    await engine.submit_workflow_revision(revision=schema_revision)
 
     # parse workflow tasks in the background with retries
     asyncio.create_task(

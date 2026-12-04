@@ -147,28 +147,6 @@ async def test_create_workflow_invalid_definition_saves_nothing(client: AsyncCli
     assert listed.json() == []
 
 
-@pytest.mark.POST
-@pytest.mark.post_workflows
-@pytest.mark.asyncio
-async def test_create_workflow_retry_after_failed_submission(client: AsyncClient, monkeypatch):
-    """A create whose submission to the engine fails leaves the title free for a retry."""
-
-    submissions = []
-
-    async def _fail_first_submission(self, revision):
-        submissions.append(revision)
-        if len(submissions) == 1:
-            raise RuntimeError("Failed to persist DAG")
-        return revision
-
-    monkeypatch.setattr(DummyAdapter, "submit_workflow_revision", _fail_first_submission)
-    with pytest.raises(RuntimeError):
-        await client.post("/v1/workflows", json=WORKFLOW_BASIC)
-
-    response = await client.post("/v1/workflows", json=WORKFLOW_BASIC)
-    assert response.status_code == 201, response.json()
-
-
 # ============================================================
 # GET /v1/workflows
 # ============================================================

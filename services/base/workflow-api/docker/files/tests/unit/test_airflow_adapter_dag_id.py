@@ -110,3 +110,15 @@ async def test_run_uses_dag_id_of_its_workflow(adapter, monkeypatch):
 
     assert ("POST", f"/dags/{workflow_id}_inc1/dagRuns") in calls
     assert update.external_id == f"{workflow_id}_inc1::manual__1"
+
+
+@pytest.mark.asyncio
+async def test_only_the_dag_id_placeholder_is_replaced(adapter, tmp_path):
+    workflow_id = uuid.uuid4()
+    untouched = 'f"{{name}}"\n{% raw %}\n'
+    await adapter.submit_workflow_revision(
+        _revision(workflow_id, "seg", 'DAG("{{dag_id}}")\nDAG("{{ dag_id }}")\n' + untouched)
+    )
+
+    dag_id = f"{workflow_id}_inc1"
+    assert (tmp_path / f"{dag_id}.py").read_text() == f'DAG("{dag_id}")\nDAG("{dag_id}")\n' + untouched

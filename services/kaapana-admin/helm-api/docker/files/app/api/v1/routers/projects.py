@@ -13,17 +13,16 @@ router = APIRouter(tags=["Projects"])
 @router.put(
     "/projects/{project_id}/enabled-applications/{application_id}",
     status_code=status.HTTP_204_NO_CONTENT,
-    responses={
-        403: {"model": Error},
-        404: {"model": Error, "description": "The application does not exist."},
-    },
+    responses={403: {"model": Error}},
 )
 async def enable_application(project_id: UUID, application_id: str, db: AsyncSession = Depends(get_db)) -> None:
     """Enable an application in a project. Only a kaapana-system-admin may do this.
 
-    An enablement covers all registered versions of the application. Enabling an application
-    that is already enabled changes nothing. `GET /applications?project_id=<id>` lists the
-    applications that are enabled in a project.
+    An enablement covers all registered versions of the application. An application can be
+    enabled before it is registered, and it stays enabled when all its versions are deregistered.
+    Enabling an application that is already enabled changes nothing.
+    `GET /applications?project_id=<id>` lists the registered applications that are enabled in a
+    project.
     """
     await applications.enable(db, project_id, application_id)
 
@@ -31,10 +30,7 @@ async def enable_application(project_id: UUID, application_id: str, db: AsyncSes
 @router.delete(
     "/projects/{project_id}/enabled-applications/{application_id}",
     status_code=status.HTTP_204_NO_CONTENT,
-    responses={
-        403: {"model": Error},
-        404: {"model": Error, "description": "The application does not exist."},
-    },
+    responses={403: {"model": Error}},
 )
 async def disable_application(project_id: UUID, application_id: str, db: AsyncSession = Depends(get_db)) -> None:
     """Disable an application in a project. Only a kaapana-system-admin may do this.

@@ -153,7 +153,7 @@ async def register_version(
     registration that differs from the stored one answers 409. To deregister the version, the
     Extension Manager sends DELETE to the path in the `Location` header.
 
-    A newly registered application is disabled in all projects.
+    Registering a version does not change in which projects the application is enabled.
     """
     stored, created = await applications.register_version(db, application_id, version, chart_archive)
     if not created:

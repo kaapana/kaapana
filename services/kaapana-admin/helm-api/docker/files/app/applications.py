@@ -7,7 +7,7 @@ from typing import NamedTuple
 from uuid import UUID
 
 from semver import Version
-from sqlalchemy import delete, exists, select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -34,11 +34,6 @@ def _describe_application(versions: list[ApplicationVersion], enabled_project_id
         versions=[version.version for version in versions],
         enabled_project_ids=enabled_project_ids,
     )
-
-
-async def _require_application(db: AsyncSession, application_id: str) -> None:
-    if not await db.scalar(select(exists().where(ApplicationVersion.application_id == application_id))):
-        raise NotFoundError(f"The application '{application_id}' does not exist.")
 
 
 class Registered(NamedTuple):
@@ -87,16 +82,6 @@ async def register_version(db: AsyncSession, application_id: str, version: str, 
             ) from None
         return Registered(stored, created=False)
 
-    # The version of this request is inserted already, so the query looks for any other version.
-    is_new_application = not await db.scalar(
-        select(
-            exists().where(ApplicationVersion.application_id == application_id, ApplicationVersion.version != version)
-        )
-    )
-    if is_new_application:
-        # TODO: Is this the wanted behavior ?
-        # Removes enablements left over from a deregistered application with the same id.
-        await db.execute(delete(EnabledApplication).where(EnabledApplication.application_id == application_id))
     await db.commit()
     return Registered(new, created=True)
 
@@ -157,7 +142,6 @@ async def list_applications(db: AsyncSession, project_id: UUID | None = None) ->
 
 
 async def enable(db: AsyncSession, project_id: UUID, application_id: str) -> None:
-    await _require_application(db, application_id)
     await db.merge(EnabledApplication(project_id=project_id, application_id=application_id))
     try:
         await db.commit()
@@ -167,7 +151,6 @@ async def enable(db: AsyncSession, project_id: UUID, application_id: str) -> Non
 
 
 async def disable(db: AsyncSession, project_id: UUID, application_id: str) -> None:
-    await _require_application(db, application_id)
     await db.execute(
         delete(EnabledApplication).where(
             EnabledApplication.project_id == project_id, EnabledApplication.application_id == application_id

@@ -34,9 +34,11 @@ acts on them (abort/restart/delete/manual-start).
   External jobs allow abort only; other remote jobs show a no-actions icon.
 - **Workflow-engine (Airflow) links** — `window.open` browser navigations, not
   API calls: a toolbar button to `/flow/home`; per-job "dag_run details" to
-  `/flow/dags/<dag_id>/grid`; and for failed jobs a "failed operator logs" link
-  to `/flow/log` (it first fetches task-instance states to locate the failed
-  operator).
+  `/flow/dags/<dag_id>/grid?dag_run_id=<run_id>` (the run is preselected); and
+  for failed jobs a "failed operator logs" link to the same grid page with
+  `task_id=<failed task>&tab=logs` (it first fetches task-instance states to
+  locate the failed operator). Query values are URL-encoded, since Airflow run
+  ids can contain `+` and `:`.
 - **Manual remote sync**: a toolbar sync button triggers a remote-update check.
 - **Auto-refresh / manual refresh**: the list re-fetches every 15 s
   (hardcoded; `TODO` to move into settings) and via a toolbar refresh button.

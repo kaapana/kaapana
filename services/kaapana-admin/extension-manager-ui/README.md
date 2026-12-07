@@ -158,7 +158,7 @@ npm run build
 Then run the view from its `docker/files`:
 
 ```bash
-cd services/base/extension-manager-ui/docker/files
+cd services/kaapana-admin/extension-manager-ui/docker/files
 npm ci
 npm run dev            # Vite dev server on http://localhost:5173/extension-manager-ui/
 ```
@@ -186,7 +186,7 @@ pydantic schemas. `fixtures/helpers.ts` holds the shared vocabulary:
 `openFailureDetails()` and `recordShellMessages()`.
 
 ```bash
-cd services/base/extension-manager-ui/docker/files
+cd services/kaapana-admin/extension-manager-ui/docker/files
 npx playwright test    # fixed port 4311
 ```
 

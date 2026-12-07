@@ -1,4 +1,4 @@
-{{- if .Values.global.gpu_support }}
+{{- if and .Values.global.gpu_support (not .Values.global.nninteractive_server_url) }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -34,9 +34,9 @@ spec:
               value: "0.0.0.0"
             - name: NNINTERACTIVE_PORT
               value: "{{ .Values.nninteractiveServer.port }}"
-{{- if .Values.nninteractiveServer.apiKey }}
+{{- if .Values.global.nninteractive_api_key }}
             - name: NN_INTERACTIVE_API_KEY
-              value: "{{ .Values.nninteractiveServer.apiKey }}"
+              value: "{{ .Values.global.nninteractive_api_key }}"
 {{- end }}
           ports:
             - containerPort: {{ .Values.nninteractiveServer.port }}

@@ -1,4 +1,4 @@
-{{- if .Values.global.gpu_support }}
+{{- if or .Values.global.gpu_support .Values.global.nninteractive_server_url }}
 ---
 apiVersion: traefik.io/v1alpha1
 kind: Middleware

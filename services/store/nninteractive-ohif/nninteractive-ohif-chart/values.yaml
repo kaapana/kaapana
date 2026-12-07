@@ -2,11 +2,23 @@
 global:
   pull_policy_images: "Always"
 
+extension_params:
+  nninteractive_server_url:
+    default: ""
+    definition: "External nnInteractive server URL"
+    help: "URL of an nnInteractive server outside the platform, e.g. https://gpu-host:1527. Empty: run the server on this platform's GPU."
+    type: string
+    value: ""
+  nninteractive_api_key:
+    default: ""
+    definition: "nnInteractive API key"
+    help: "API key of the nnInteractive server. Empty: no key."
+    type: string
+    value: ""
+
 nninteractiveProxy:
   port: 8002
   dicomwebRoot: ""
-  nninteractiveServerUrl: ""
-  apiKey: ""
   # Empty: same as nninteractiveServer.maxSessions. Never set it higher than that.
   maxCachedSessions: ""
   # Sessions without a browser heartbeat for this long are closed to free a GPU slot.
@@ -33,7 +45,6 @@ nninteractiveServer:
   # served from the platform registry (registry_url/nninteractive-server:kaapana_build_version),
   # like the proxy. The image name is referenced directly in server-deployment.yaml.
   port: 1527
-  apiKey: ""
   gpuCount: 1
   # Concurrent sessions (users) on the GPU; passed as --max-sessions.
   maxSessions: 3

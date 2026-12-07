@@ -349,8 +349,9 @@ function deleteJob(item: Job) {
   deleteJobAPI(item.id)
 }
 function direct_airflow_grid_details(item: Job) {
+  const params = new URLSearchParams({ dag_run_id: item.run_id })
   const airflow_url =
-    window.location.origin + '/flow/dags/' + item.dag_id + '/grid?root=&dag_run_id=' + item.run_id
+    window.location.origin + '/flow/dags/' + encodeURIComponent(item.dag_id) + '/grid?' + params
   window.open(airflow_url, '_blank', 'noreferrer')
 }
 async function direct_airflow_operator_logs(item: Job) {
@@ -375,15 +376,13 @@ async function direct_airflow_operator_logs(item: Job) {
     })
     return
   }
-  const dag_run_datetime = dag_run_tasks_n_states.value[failed_operator].at(0)
+  const params = new URLSearchParams({
+    dag_run_id: item.run_id,
+    task_id: failed_operator,
+    tab: 'logs',
+  })
   const airflow_url =
-    window.location.origin +
-    '/flow/log?dag_id=' +
-    item.dag_id +
-    '&task_id=' +
-    failed_operator +
-    '&execution_date=' +
-    encodeURIComponent(dag_run_datetime)
+    window.location.origin + '/flow/dags/' + encodeURIComponent(item.dag_id) + '/grid?' + params
   window.open(airflow_url, '_blank', 'noreferrer')
 }
 

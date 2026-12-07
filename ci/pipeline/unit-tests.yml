@@ -45,6 +45,19 @@ dcm4chee_tests:
         - dcm4chee_report.xml
 
 ##############################################
+# Landing Page Tests
+##############################################
+landing_page_tests:
+  extends: .test_template
+  script:
+    - pip install pytest
+    - pytest $KAAPANA_DIR/services/utils/base-landing-page/tests/ --junitxml=landing_page_report.xml
+  artifacts:
+    reports:
+      junit:
+        - landing_page_report.xml
+
+##############################################
 # Task API Tests
 ##############################################
 task_api_tests:

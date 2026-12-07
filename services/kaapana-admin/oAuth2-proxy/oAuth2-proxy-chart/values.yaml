@@ -15,6 +15,9 @@ session_storage:
     # Kept below the access-token lifespan (Keycloak default 5m) so tokens are
     # refreshed before they expire; each refresh also resets the SSO idle timer.
     cookie_refresh: "4m"
+    # One CSRF cookie per login flow, so parallel flows (several tabs, parallel
+    # requests on page load) do not overwrite each other's cookie and end in 403.
+    csrf_per_request: true
     # Upper bound on per-request CSRF cookies (prevents unbounded accumulation).
     csrf_per_request_limit: 8
     # Only used when type == "cookie"; must stay false (see configmap note).

@@ -51,8 +51,13 @@ data:
     # Large": browser cookies grew past nginx header limits during normal navigation.
     cookie_expire = "{{ .Values.session_storage.cookie_expire }}"
     cookie_refresh = "{{ .Values.session_storage.cookie_refresh }}"
-    # Caps the number of per-request CSRF cookies; without a limit an SPA firing many
-    # parallel auth requests accumulates them until the header size overflows.
+    # One CSRF cookie per login flow: with a single shared cookie, parallel flows
+    # (several tabs, parallel requests on page load) overwrite it and the earlier
+    # flow's callback ends in 403.
+    cookie_csrf_per_request = {{ .Values.session_storage.csrf_per_request }}
+    # Caps the number of per-request CSRF cookies (applies only with
+    # cookie_csrf_per_request on); without a limit an SPA firing many parallel auth
+    # requests accumulates them until the header size overflows.
     cookie_csrf_per_request_limit = {{ .Values.session_storage.csrf_per_request_limit }}
     # Where the session (incl. the access token) is stored: "cookie" (in the browser)
     # or "redis" (server-side, browser keeps only a small ticket). "redis" is the fix.

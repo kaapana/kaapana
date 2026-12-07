@@ -184,6 +184,19 @@ admin_init_tests:
         - admin_init_report.xml
 
 ##############################################
+# oauth2-proxy Chart Tests
+##############################################
+oauth2_proxy_tests:
+  extends: .test_template
+  script:
+    - pip install -r $KAAPANA_DIR/services/kaapana-admin/oAuth2-proxy/tests/requirements.txt
+    - pytest $KAAPANA_DIR/services/kaapana-admin/oAuth2-proxy/tests/ --junitxml=oauth2_proxy_report.xml
+  artifacts:
+    reports:
+      junit:
+        - oauth2_proxy_report.xml
+
+##############################################
 # Documentation Build
 ##############################################
 build_documentation:

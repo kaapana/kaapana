@@ -20,6 +20,11 @@ spec:
         image: "{{ .Values.global.registry_url }}/squid:{{ .Values.global.kaapana_build_version  }}"
         ports:
         - containerPort: 3128
+        resources:
+          requests:
+            memory: 50Mi
+          limits:
+            memory: 500Mi
         volumeMounts:
         - name: squid-config
           mountPath: /etc/squid/squid.conf

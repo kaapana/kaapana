@@ -56,10 +56,9 @@ const isUpload = computed(() => Boolean(props.group?.repository.built_in))
 const removeTitle = computed(() => `Remove the upload of "${props.group?.manifestName ?? ''}"?`)
 const removeText = computed(() => {
   const version = props.entry?.manifest.version ?? ''
-  const stays =
-    props.installation && props.installation.status !== 'uninstalled'
-      ? ' The installed extension stays installed and can still be uninstalled.'
-      : ''
+  const stays = props.installation
+    ? ' The installed extension stays installed and can still be uninstalled.'
+    : ''
   return `Version ${version} is removed from the catalog. To install it again, upload the file again.${stays}`
 })
 

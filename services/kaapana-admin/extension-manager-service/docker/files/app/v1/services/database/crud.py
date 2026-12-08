@@ -253,14 +253,21 @@ async def fail_interrupted_updates(session: AsyncSession) -> list[UUID]:
 
 
 async def delete_extension(session: AsyncSession, extension_id: UUID) -> None:
-    db_extension = await get_extension(session, extension_id=extension_id)
-    if not db_extension:
-        raise Exception(f"Extension not found with id {extension_id}.")
-    if db_extension.status is not ExtensionStatus.UNINSTALLED:
-        raise Exception(f"Extension in status {db_extension.status} cannot be deleted.")
-    stmt = delete(Extension).where(Extension.id == extension_id)
-    await session.execute(stmt)
+    remaining_contents = select(Content.id).where(
+        Content.extension_id == extension_id, Content.status != ContentStatus.UNINSTALLED
+    )
+    stmt = delete(Extension).where(
+        Extension.id == extension_id,
+        Extension.status == ExtensionStatus.UNINSTALLING,
+        ~remaining_contents.exists(),
+    )
+    result = await session.execute(stmt)
     await session.commit()
+    if result.rowcount == 0:
+        raise Exception(
+            f"Extension with id {extension_id} was not deleted: it is gone, not uninstalling, "
+            "or has contents that are not uninstalled."
+        )
 
 
 # ---------- Content CRUD ----------

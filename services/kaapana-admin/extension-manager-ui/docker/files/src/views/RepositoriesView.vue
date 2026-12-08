@@ -53,7 +53,7 @@ const removeText = computed(() => {
   const downloading = fromRepository.filter((extension) =>
     ['pending', 'pulling', 'updating'].includes(extension.status),
   ).length
-  const tracked = fromRepository.filter((extension) => extension.status !== 'uninstalled').length
+  const tracked = fromRepository.length
   const parts = [
     'Its extensions no longer appear in the catalog, and its stored credentials are deleted.',
   ]

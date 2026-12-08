@@ -9,7 +9,7 @@ import { usePolling } from '@/shared/composables/usePolling'
 import { useFailureDetailsStore, type FailureDetails } from '@/shared/stores/failureDetails'
 import type { InstalledExtension } from '@/shared/types/apiSchemas'
 import { notifyFailure, notifySuccess } from '@/shared/utils/notify'
-import { isChanging, plural, presentExtensionStatus } from '@/shared/utils/status'
+import { isTransitional, plural, presentExtensionStatus } from '@/shared/utils/status'
 
 const failureDetails = useFailureDetailsStore()
 
@@ -23,11 +23,8 @@ const uninstalling = ref(false)
 const selectedExtension = computed(
   () => installedExtensions.value.find((extension) => extension.id === selectedId.value) ?? null,
 )
-const activeCount = computed(
-  () => installedExtensions.value.filter((extension) => extension.status !== 'uninstalled').length,
-)
 const anyTransitional = computed(() =>
-  installedExtensions.value.some((extension) => isChanging(extension.status)),
+  installedExtensions.value.some((extension) => isTransitional(extension.status)),
 )
 
 usePolling(() => loadInstalledExtensions(), anyTransitional)
@@ -85,7 +82,7 @@ onMounted(refreshAll)
   <div>
     <div class="d-flex flex-wrap align-center justify-space-between ga-3 mb-4">
       <div class="text-body-2 text-medium-emphasis">
-        {{ plural(activeCount, 'extension') }} on the platform
+        {{ plural(installedExtensions.length, 'extension') }} on the platform
       </div>
       <v-btn
         variant="text"

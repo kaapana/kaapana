@@ -21,6 +21,9 @@ def write_extension(kaapana_dir: Path, workflow: str, dag: str = "", **manifest_
     (content_dir / "workflow.json").write_text("{}")
     manifest = {
         "name": f"{workflow}-extension",
+        "displayName": f"{workflow} extension",
+        "description": f"The {workflow} extension.",
+        "maturity": "stable",
         "version": "0.1.0",
         "id": str(uuid4()),
         "contents": [

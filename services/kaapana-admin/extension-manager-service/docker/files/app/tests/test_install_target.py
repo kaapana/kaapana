@@ -10,6 +10,13 @@ from v1.services.oci.models import ExtensionManifest
 
 REPOSITORY_ID = uuid4()
 TAG = "my-extension-v1.1.0"
+BASE_MANIFEST = {
+    "displayName": "My extension",
+    "description": "An extension.",
+    "maturity": "stable",
+    "contents": [],
+    "dependencies": [],
+}
 
 
 def _active(
@@ -23,14 +30,23 @@ def _active(
         id=uuid4(),
         repository_id=REPOSITORY_ID if same_repository else uuid4(),
         tag=TAG if same_tag else "my-extension-v1.0.0",
-        manifest={"id": str(uuid4()), "name": "my-extension", "version": version, "contents": [], "dependencies": []},
+        manifest={**BASE_MANIFEST, "id": str(uuid4()), "name": "my-extension", "version": version},
         pending_update={"manifest": {"version": pending_version}} if pending_version else None,
         status=status,
     )
 
 
 def _resolve(active: Optional[Extension], version: str):
-    manifest = ExtensionManifest(id=uuid4(), name="my-extension", version=version, contents=[], dependencies=[])
+    manifest = ExtensionManifest(
+        id=uuid4(),
+        name="my-extension",
+        displayName="My extension",
+        description="An extension.",
+        maturity="stable",
+        version=version,
+        contents=[],
+        dependencies=[],
+    )
     return _resolve_install_target(active, REPOSITORY_ID, TAG, manifest)
 
 

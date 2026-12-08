@@ -16,6 +16,9 @@ def _manifest(version: str, names: list[str]) -> ExtensionManifest:
     return ExtensionManifest(
         id=EXTENSION_ID,
         name="extension",
+        displayName="Extension",
+        description="An extension.",
+        maturity="stable",
         version=version,
         contents=[Content(name=name, contentType="workflow", files=[]) for name in names],
         dependencies=[],

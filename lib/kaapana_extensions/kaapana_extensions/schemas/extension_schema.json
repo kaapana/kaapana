@@ -1,9 +1,46 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
-  "required": ["name", "version", "contents"],
+  "required": [
+    "name",
+    "displayName",
+    "description",
+    "maturity",
+    "version",
+    "contents"
+  ],
   "properties": {
     "name": { "type": "string", "pattern": "^[A-Za-z0-9-_]+$" },
+    "displayName": { "type": "string", "minLength": 1 },
+    "description": { "type": "string", "minLength": 1 },
+    "maturity": { "enum": ["experimental", "stable"] },
+    "documentation": { "type": "string", "pattern": "^https?://\\S+$" },
+    "runtimeRequirements": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "gpu": { "type": "boolean" },
+        "memory": {
+          "type": "string",
+          "pattern": "^\\d+(\\.\\d+)?(Ki|Mi|Gi|Ti|K|M|G|T)?$"
+        },
+        "cpu": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    },
+    "authors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name"],
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "email": { "type": "string" }
+        }
+      }
+    },
+    "license": { "type": "string", "minLength": 1 },
+    "tags": { "type": "array", "items": { "type": "string", "minLength": 1 } },
     "version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
     "contents": {
       "type": "array",

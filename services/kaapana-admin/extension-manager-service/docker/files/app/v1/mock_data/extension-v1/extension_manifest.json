@@ -1,5 +1,8 @@
 {
   "name": "mock-workflow-extension",
+  "displayName": "Mock Workflow",
+  "description": "Mock workflow extension for the extension manager service tests.",
+  "maturity": "stable",
   "version": "0.0.0",
   "contents": [
     {

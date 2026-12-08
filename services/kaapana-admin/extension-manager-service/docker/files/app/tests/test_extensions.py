@@ -238,7 +238,16 @@ async def test_a_download_whose_repository_was_removed_fails_and_can_be_uninstal
         session,
         repository=db_repository,
         tag="downloading",
-        manifest={"id": str(uuid4()), "name": "downloading", "version": "1.0.0", "contents": [], "dependencies": []},
+        manifest={
+            "id": str(uuid4()),
+            "name": "downloading",
+            "displayName": "Downloading",
+            "description": "An extension.",
+            "maturity": "stable",
+            "version": "1.0.0",
+            "contents": [],
+            "dependencies": [],
+        },
     )
 
     response = await client.delete(repository_location)

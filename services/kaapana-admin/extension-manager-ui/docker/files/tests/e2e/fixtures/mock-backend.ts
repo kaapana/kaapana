@@ -14,6 +14,14 @@ export interface RepositoryMock {
 export interface ManifestMock {
   id: string
   name: string
+  displayName: string
+  description: string
+  maturity: 'experimental' | 'stable'
+  documentation?: string
+  runtimeRequirements?: { gpu?: boolean; memory?: string; cpu?: number }
+  authors?: { name: string; email?: string }[]
+  license?: string
+  tags?: string[]
   version: string
   contents: { name: string; contentType: string; files: { path: string }[] }[]
   dependencies: unknown[]
@@ -79,10 +87,15 @@ export function manifest(
   version: string,
   id: string,
   contents = [`${name}-workflow`],
+  extra: Partial<ManifestMock> = {},
 ): ManifestMock {
   return {
     id,
     name,
+    displayName: name,
+    description: `The ${name} extension.`,
+    maturity: 'stable',
+    ...extra,
     version,
     contents: contents.map((content) => ({
       name: content,
@@ -100,8 +113,29 @@ export function manifestResponse(
   return { repository_id: repository.id, tag: `${value.id}-v${value.version}`, manifest: value }
 }
 
-export const NNUNET_V1 = manifest('nnunet', '1.0.0', 'aaaaaaaa-0000-0000-0000-000000000001')
-export const NNUNET_V11 = manifest('nnunet', '1.1.0', 'aaaaaaaa-0000-0000-0000-000000000001')
+const NNUNET_EXTRA: Partial<ManifestMock> = {
+  description: 'Self-configuring segmentation for medical images.',
+  maturity: 'experimental',
+  documentation: 'https://kaapana.readthedocs.io/en/stable/',
+  runtimeRequirements: { gpu: true, memory: '16Gi' },
+  authors: [{ name: 'Kaapana Team', email: 'kaapana@example.org' }],
+  license: 'Apache-2.0',
+  tags: ['segmentation', 'ai'],
+}
+export const NNUNET_V1 = manifest(
+  'nnunet',
+  '1.0.0',
+  'aaaaaaaa-0000-0000-0000-000000000001',
+  undefined,
+  NNUNET_EXTRA,
+)
+export const NNUNET_V11 = manifest(
+  'nnunet',
+  '1.1.0',
+  'aaaaaaaa-0000-0000-0000-000000000001',
+  undefined,
+  NNUNET_EXTRA,
+)
 export const TOTALSEG = manifest(
   'totalsegmentator',
   '2.0.0',

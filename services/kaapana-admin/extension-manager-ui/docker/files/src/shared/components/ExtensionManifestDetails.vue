@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import ExtensionBadges from '@/shared/components/ExtensionBadges.vue'
 import StatusIndicator from '@/shared/components/StatusIndicator.vue'
 import type { ExtensionManifest, InstalledContent } from '@/shared/types/apiSchemas'
 import { plural, presentContentStatus } from '@/shared/utils/status'
@@ -72,11 +73,56 @@ const dependencies = computed(() =>
   })),
 )
 
+const aboutRows = computed(() => {
+  const manifest = props.extensionManifest
+  const rows: { label: string; value: string; href?: string }[] = []
+  if (manifest.documentation) {
+    rows.push({
+      label: 'Documentation',
+      value: manifest.documentation,
+      href: manifest.documentation,
+    })
+  }
+  if (manifest.authors?.length) {
+    rows.push({
+      label: 'Authors',
+      value: manifest.authors
+        .map((author) => (author.email ? `${author.name} <${author.email}>` : author.name))
+        .join(', '),
+    })
+  }
+  if (manifest.license) rows.push({ label: 'License', value: manifest.license })
+  if (manifest.tags?.length) rows.push({ label: 'Tags', value: manifest.tags.join(', ') })
+  return rows
+})
+
 const extensionManifestJson = computed(() => JSON.stringify(props.extensionManifest, null, 2))
 </script>
 
 <template>
   <div class="d-flex flex-column ga-6">
+    <section data-testid="about">
+      <h3 class="text-subtitle-1 mb-2">About</h3>
+      <p class="text-body-2 mb-3">{{ props.extensionManifest.description }}</p>
+      <ExtensionBadges :manifest="props.extensionManifest" class="mb-3" />
+      <dl v-if="aboutRows.length" class="manifest-details text-body-2">
+        <template v-for="row in aboutRows" :key="row.label">
+          <dt class="text-medium-emphasis">{{ row.label }}</dt>
+          <dd>
+            <a
+              v-if="row.href"
+              :href="row.href"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="documentation"
+              >{{ row.value }}</a
+            >
+            <template v-else>{{ row.value }}</template>
+          </dd>
+        </template>
+      </dl>
+    </section>
+
     <section>
       <div class="d-flex align-baseline justify-space-between mb-2">
         <h3 class="text-subtitle-1">Contents</h3>

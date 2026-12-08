@@ -9,7 +9,7 @@ export interface CatalogEntry {
 export interface CatalogEntryGroup {
   key: string
   repository: Repository
-  manifestName: string
+  displayName: string
   entries: CatalogEntry[]
 }
 

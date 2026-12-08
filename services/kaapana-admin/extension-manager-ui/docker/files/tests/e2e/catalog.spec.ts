@@ -1,5 +1,12 @@
 import { test, expect } from '@playwright/test'
-import { defaultMockData, LAB_REPO, PUBLIC_REPO, type MockData } from './fixtures/mock-backend'
+import {
+  defaultMockData,
+  LAB_REPO,
+  manifest,
+  manifestResponse,
+  PUBLIC_REPO,
+  type MockData,
+} from './fixtures/mock-backend'
 import { card, cards, dialog, failRoute, openView, pressEscapeUntil } from './fixtures/helpers'
 
 test.describe('listing', () => {
@@ -41,6 +48,33 @@ test.describe('listing', () => {
     await expect(details).toContainText(PUBLIC_REPO.id)
   })
 
+  test('the card shows description, maturity and runtime requirements', async ({ page }) => {
+    const nnunet = card(page, 'nnunet')
+    await expect(nnunet.getByTestId('description')).toHaveText(
+      'Self-configuring segmentation for medical images.',
+    )
+    await expect(nnunet.getByTestId('maturity')).toHaveText('Experimental')
+    await expect(nnunet.getByTestId('requirement')).toHaveText(['GPU', '16Gi memory'])
+
+    const totalsegmentator = card(page, 'totalsegmentator')
+    await expect(totalsegmentator.getByTestId('maturity')).toHaveText('Stable')
+    await expect(totalsegmentator.getByTestId('requirement')).toHaveCount(0)
+  })
+
+  test('the detail dialog lists the metadata of the manifest', async ({ page }) => {
+    await card(page, 'nnunet').click()
+    const about = dialog(page).getByTestId('about')
+
+    await expect(about).toContainText('Self-configuring segmentation for medical images.')
+    await expect(about).toContainText('Kaapana Team <kaapana@example.org>')
+    await expect(about).toContainText('Apache-2.0')
+    await expect(about).toContainText('segmentation, ai')
+    const documentation = about.getByTestId('documentation')
+    await expect(documentation).toHaveAttribute('href', 'https://kaapana.readthedocs.io/en/stable/')
+    await expect(documentation).toHaveAttribute('target', '_blank')
+    await expect(documentation).toHaveAttribute('rel', 'noopener noreferrer')
+  })
+
   test('a card opens from the keyboard, and Escape closes the dialog', async ({ page }) => {
     const nnunet = card(page, 'nnunet')
     await nnunet.focus()
@@ -50,6 +84,22 @@ test.describe('listing', () => {
     await pressEscapeUntil(page, () => dialog(page).isHidden())
     await expect(nnunet).toBeFocused()
   })
+})
+
+test('the card is titled with the display name, not the technical name', async ({ page }) => {
+  const data = defaultMockData()
+  data.manifests[PUBLIC_REPO.id]!.push(
+    manifestResponse(
+      PUBLIC_REPO,
+      manifest('seg-toolkit', '1.0.0', 'dddddddd-0000-0000-0000-000000000005', undefined, {
+        displayName: 'Segmentation Toolkit',
+      }),
+    ),
+  )
+  await openView(page, 'catalog', data)
+
+  await expect(card(page, 'Segmentation Toolkit')).toBeVisible()
+  await expect(card(page, 'seg-toolkit')).toHaveCount(0)
 })
 
 test.describe('filtering', () => {
@@ -65,6 +115,18 @@ test.describe('filtering', () => {
     await search.fill('lab-internal')
     await expect(cards(page)).toHaveCount(1)
     await expect(card(page, 'radiomics')).toBeVisible()
+  })
+
+  test('search matches the description and the tags', async ({ page }) => {
+    const search = page.getByRole('textbox', { name: 'Search catalog' })
+
+    await search.fill('medical images')
+    await expect(cards(page)).toHaveCount(1)
+    await expect(card(page, 'nnunet')).toBeVisible()
+
+    await search.fill('segmentation')
+    await expect(cards(page)).toHaveCount(1)
+    await expect(card(page, 'nnunet')).toBeVisible()
   })
 
   test('the repository filter narrows to the chosen repositories', async ({ page }) => {

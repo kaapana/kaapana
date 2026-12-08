@@ -86,7 +86,7 @@ async function submit() {
   progress.value = 0
   try {
     const extension = await uploadExtension(selected, (fraction) => (progress.value = fraction))
-    const label = `${extension.manifest.name} ${extension.manifest.version}`
+    const label = `${extension.manifest.displayName} ${extension.manifest.version}`
     notifySuccess('Extension uploaded', `${label} is now in the catalog and can be installed.`)
     emit('uploaded', extension)
     uploading.value = false

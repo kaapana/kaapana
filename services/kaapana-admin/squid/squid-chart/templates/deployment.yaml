@@ -27,6 +27,11 @@ spec:
           value: "/dev/stdout"
         - name: SQUID_HTTP_PORT
           value: "3128"
+        resources:
+          requests:
+            memory: 50Mi
+          limits:
+            memory: 500Mi
         volumeMounts:
         - name: squid-config
           mountPath: /etc/squid/squid.conf

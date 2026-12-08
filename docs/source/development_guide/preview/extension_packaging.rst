@@ -60,7 +60,8 @@ subdirectory named after the content item:
 The Extension Manifest
 -----------------------
 
-``extension_manifest.json`` declares the extension's identity and contents.
+``extension_manifest.json`` declares the extension's identity, the metadata that the Extension Manager shows
+in its catalog, and the contents.
 Example for a single-workflow extension:
 
 .. code-block:: json
@@ -69,6 +70,14 @@ Example for a single-workflow extension:
      "name": "my-workflow-extension",
      "id": "aaaaaaaa-0000-0000-0000-000000000001",
      "version": "1.0.0",
+     "displayName": "My Workflow",
+     "description": "Segments the selected series with my model.",
+     "maturity": "experimental",
+     "documentation": "https://example.org/my-workflow/docs",
+     "runtimeRequirements": { "gpu": true, "memory": "16Gi", "cpu": 4 },
+     "authors": [{ "name": "Jane Doe", "email": "jane.doe@example.org" }],
+     "license": "Apache-2.0",
+     "tags": ["segmentation"],
      "contents": [
        {
          "name": "my-workflow",
@@ -83,7 +92,7 @@ Example for a single-workflow extension:
 
 ``name``
   Alphanumeric identifier for the extension (hyphens and underscores allowed).
-  Used as the human-readable label in the Extension Manager.
+  The Extension Manager shows ``displayName`` instead.
 
 ``id``
   A stable UUID that uniquely identifies this extension across all registries.
@@ -96,6 +105,36 @@ Example for a single-workflow extension:
   Semantic version (``MAJOR.MINOR.PATCH``). Increment this before each
   publish. The ``extensionctl`` tool can bump the version automatically
   (see :ref:`publishing_ext`).
+
+``displayName``
+  Name of the extension in the Extension Manager catalog. Required.
+
+``description``
+  One or two sentences about what the extension does. Required.
+
+``maturity``
+  ``experimental`` or ``stable``. Required.
+
+``documentation``
+  Absolute ``http://`` or ``https://`` URL of the extension's documentation.
+  Optional.
+
+``runtimeRequirements``
+  Resources the extension needs. Optional, as is each of its keys:
+
+  - ``gpu`` — ``true`` if the extension needs a GPU
+  - ``memory`` — memory as a Kubernetes quantity, for example ``8Gi``
+  - ``cpu`` — number of CPU cores
+
+``authors``
+  List of objects with a ``name`` and an optional ``email``. Optional.
+
+``license``
+  License of the extension, for example an SPDX identifier such as
+  ``Apache-2.0``. Optional.
+
+``tags``
+  List of keywords for finding the extension in the catalog. Optional.
 
 ``contents``
   List of content items bundled in this extension. Each item specifies:

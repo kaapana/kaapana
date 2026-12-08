@@ -4,10 +4,11 @@ from urllib import parse
 
 from kaapana_containers.registries.registry import OCIError
 from kaapana_extensions.extensions import ExtensionUtilityLibrary
+from pydantic import ValidationError
 from v1.services.encryption import decrypt
 from v1.services.logger import get_logger
 
-from .exceptions import ExtensionNotFoundException
+from .exceptions import ExtensionNotFoundException, InvalidManifestException
 from .models import ExtensionManifest
 
 logger = get_logger(__name__)
@@ -80,12 +81,19 @@ class ociService:
         Fetches the manifests of the extensions in the given repository.
 
         :param tags: Set of extension tags
-        :return: Dictionary with tag as key and the extension manifest as value
+        :return: Dictionary with tag as key and the extension manifest as value. Extensions with an
+            invalid manifest are left out.
         :rtype: dict[str, ExtensionManifest]
         """
         existing_tags = await self.get_extensions_for_repository()
         target_tags = existing_tags.intersection(tags) if tags else existing_tags
-        return {tag: ExtensionManifest(**await self.extension_lib.get_extension(tag)) for tag in target_tags}
+        manifests = {}
+        for tag in target_tags:
+            try:
+                manifests[tag] = await self._load_manifest(tag)
+            except InvalidManifestException as e:
+                logger.warning(f"Skipping extension {tag} in {self.repository_url}: {e}")
+        return manifests
 
     async def get_extension_manifest(self, tag: str) -> ExtensionManifest:
         """
@@ -94,12 +102,19 @@ class ociService:
         :param tag: Tag of an extensions
         :return: Return the extension manifest for the extension tag
         :rtype: ExtensionManifest
+        :raises InvalidManifestException: If the manifest of the extension is not valid.
         """
         existing_tags = await self.get_extensions_for_repository()
         if tag not in existing_tags:
             raise ExtensionNotFoundException(f"Extension with tag {tag} not found in {self.repository_url}")
 
-        return ExtensionManifest(**await self.extension_lib.get_extension(tag))
+        return await self._load_manifest(tag)
+
+    async def _load_manifest(self, tag: str) -> ExtensionManifest:
+        try:
+            return ExtensionManifest(**await self.extension_lib.get_extension(tag))
+        except ValidationError as e:
+            raise InvalidManifestException(f"The manifest of {tag} is invalid: {e}") from e
 
     async def pull_extension(self, tag: str) -> Path:
         """

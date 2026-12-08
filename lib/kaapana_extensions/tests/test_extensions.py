@@ -150,3 +150,25 @@ class TestPush:
     async def test_directory_source_raises(self, lib, tmp_path):
         with pytest.raises(ValueError, match="expects a .tar.gz archive"):
             await lib.push(tmp_path)
+
+
+class TestValidate:
+    @staticmethod
+    def _manifest(tmp_path: Path, content_name: str) -> Path:
+        manifest = {
+            "name": "my-ext",
+            "version": "1.0.0",
+            "contents": [{"name": content_name, "contentType": "workflow-v1", "files": []}],
+        }
+        path = tmp_path / "extension_manifest.json"
+        path.write_text(json.dumps(manifest))
+        return path
+
+    def test_accepts_a_folder_name(self, tmp_path):
+        assert ExtensionUtilityLibrary.validate(self._manifest(tmp_path, "mock-workflow")) == (True, [])
+
+    @pytest.mark.parametrize("content_name", ["..", "a/b", ""])
+    def test_rejects_a_content_name_that_is_no_folder_name(self, tmp_path, content_name):
+        valid, errors = ExtensionUtilityLibrary.validate(self._manifest(tmp_path, content_name))
+        assert not valid
+        assert errors[0].startswith("Schema error at contents/0/name")

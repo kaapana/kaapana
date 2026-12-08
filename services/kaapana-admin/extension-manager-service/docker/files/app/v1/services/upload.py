@@ -108,8 +108,6 @@ def _check_contents(manifest: ExtensionManifest, archive_files: set[str]) -> Non
         if content.name in content_names:
             raise InvalidArchiveException(f"The content name {content.name} is used more than once.")
         content_names.add(content.name)
-        if not _is_relative_path(content.name) or len(PurePosixPath(content.name).parts) != 1:
-            raise InvalidArchiveException(f"The content name {content.name!r} must be a single folder name.")
         for value, field in ((content.name, "content name"), (content.contentType, "content type")):
             if len(value) > MAX_NAME_LENGTH:
                 raise InvalidArchiveException(f"The {field} {value} is longer than {MAX_NAME_LENGTH} characters.")

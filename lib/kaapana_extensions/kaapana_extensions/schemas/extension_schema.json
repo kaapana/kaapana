@@ -11,7 +11,7 @@
         "type": "object",
         "required": ["name", "contentType", "files"],
         "properties": {
-          "name": { "type": "string" },
+          "name": { "type": "string", "pattern": "^[A-Za-z0-9-_]+$" },
           "contentType": { "type": "string" },
           "files": {
             "type": "array",

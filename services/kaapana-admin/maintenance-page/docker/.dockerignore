@@ -1,2 +1,4 @@
-files/kaapana_app/node_modules
-files/kaapana_app/dist
+files/node_modules
+files/dist
+files/test-results
+files/playwright-report

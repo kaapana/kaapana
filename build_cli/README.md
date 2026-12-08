@@ -179,7 +179,7 @@ Pure singleton class -> classes that are never initialized and have only class a
 #### extension.py
 
 - Extension - parsed and validated manifest, the images its DAG files use, and the containers of these images
-- The manifest must have a UUID `id`, a list of `dependencies` and only `workflow-v1` contents, because the extension manager rejects everything else
+- The manifest must have a UUID `id`, a list of `dependencies` and only `workflow` contents, because the extension manager rejects everything else
 
 #### extension_helper.py
 

@@ -143,12 +143,12 @@ stays.
 
 ### kube-helm (`/project/<short_id>/kube-helm-api/`, marked for deprecation)
 
-| Method | Endpoint              | Purpose                                                                 | Why it stays                                                                    |
-| ------ | --------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| GET    | `extensions`          | Applications that can be launched, and the Helm status of running ones. | The Extension Manager installs only `workflow-v1` extensions, not applications. |
-| POST   | `helm-install-chart`  | Launch an application.                                                  | The planned Helm API does not exist yet.                                        |
-| GET    | `active-applications` | Running applications, filtered to the project.                          | Planned for the Workflow API, not there yet.                                    |
-| POST   | `helm-delete-chart`   | Uninstall an application.                                               | Same as for launching.                                                          |
+| Method | Endpoint              | Purpose                                                                 | Why it stays                                                                 |
+| ------ | --------------------- | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| GET    | `extensions`          | Applications that can be launched, and the Helm status of running ones. | The Extension Manager installs only `workflow` extensions, not applications. |
+| POST   | `helm-install-chart`  | Launch an application.                                                  | The planned Helm API does not exist yet.                                     |
+| GET    | `active-applications` | Running applications, filtered to the project.                          | Planned for the Workflow API, not there yet.                                 |
+| POST   | `helm-delete-chart`   | Uninstall an application.                                               | Same as for launching.                                                       |
 
 ### kaapana-backend (marked for deprecation)
 

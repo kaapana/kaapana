@@ -50,11 +50,11 @@ The central descriptor of an extension, stored as JSON in the database and used 
 
 A single installable unit within an extension. Each content item has a dedicated installer registered in the dispatcher.
 
-| Field         | Type     | Description                                                |
-| ------------- | -------- | ---------------------------------------------------------- |
-| `name`        | string   | Identifier for this content item                           |
-| `contentType` | string   | Determines which installer handles it (e.g. `workflow-v1`) |
-| `files`       | string[] | File paths within the extracted extension bundle           |
+| Field         | Type     | Description                                             |
+| ------------- | -------- | ------------------------------------------------------- |
+| `name`        | string   | Identifier for this content item                        |
+| `contentType` | string   | Determines which installer handles it (e.g. `workflow`) |
+| `files`       | string[] | File paths within the extracted extension bundle        |
 
 ### `Repository` (database)
 
@@ -267,7 +267,7 @@ Routes each content item to the correct installer and abstracts the target platf
 1. Subclass `ContentInstaller` and implement its methods.
 2. Register the instance with the `Dispatcher` at application startup.
 
-**`WorkflowConsumer`** — the built-in installer for `workflow-v1` content:
+**`WorkflowConsumer`** — the built-in installer for `workflow` content:
 
 - Reads `workflow.json` and `workflow_definition.py` from the extracted content directory.
 - `POST`s the workflow payload to `http://workflow-api.services.svc:80/v1/workflows`.

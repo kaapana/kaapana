@@ -10,7 +10,7 @@ Extension Manager
 
 A new service for discovering, installing and managing **Kaapana extensions packaged as OCI artifacts** in any standard container registry. 
 An extension bundles reusable *content* (e.g. workflows) that is dispatched to platform services during installation.
-Currently, the only supported content type is **workflows** (``workflow-v1``), but the system is designed to be extensible and new content types can be added.
+Currently, the only supported content type is **workflows** (``workflow``), but the system is designed to be extensible and new content types can be added.
 This service will replace the current Helm-chart-based extension collection.
 
 Using it
@@ -57,7 +57,7 @@ Each extension directory contains an ``extension_manifest.json`` describing its 
       "id": "aaaaaaaa-0000-0000-0000-000000000001",
       "version": "1.0.0",
       "contents": [
-        { "name": "my-workflow", "contentType": "workflow-v1",
+        { "name": "my-workflow", "contentType": "workflow",
           "files": [ { "path": "workflow_definition.py" }, { "path": "workflow.json" } ] }
       ]
     }

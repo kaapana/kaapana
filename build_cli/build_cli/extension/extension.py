@@ -16,7 +16,7 @@ except ImportError as error:
 
 BUILD_VERSION_PLACEHOLDER = "{KAAPANA_BUILD_VERSION}"
 # The extension manager can only install these content types.
-SUPPORTED_CONTENT_TYPES = {"workflow-v1"}
+SUPPORTED_CONTENT_TYPES = {"workflow"}
 
 
 class ExtensionManifestError(Exception):

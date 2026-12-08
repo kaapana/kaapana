@@ -30,9 +30,9 @@ registry. It contains:
 - An **extension manifest** (``extension_manifest.json``) that declares the
   extension's identity, version, and contents.
 - One or more **content items**, each of a specific content type. For
-  workflow extensions the content type is ``workflow-v1``.
+  workflow extensions the content type is ``workflow``.
 
-A ``workflow-v1`` content item consists of an Airflow DAG definition file and
+A ``workflow`` content item consists of an Airflow DAG definition file and
 optionally a ``workflow.json`` metadata file that describes how the workflow
 appears in the Kaapana UI.
 
@@ -72,7 +72,7 @@ Example for a single-workflow extension:
      "contents": [
        {
          "name": "my-workflow",
-         "contentType": "workflow-v1",
+         "contentType": "workflow",
          "files": [
            { "path": "workflow_definition.py" },
            { "path": "workflow.json" }
@@ -101,7 +101,7 @@ Example for a single-workflow extension:
   List of content items bundled in this extension. Each item specifies:
 
   - ``name`` — identifier for this content item; must match the subdirectory name
-  - ``contentType`` — ``workflow-v1`` for Airflow DAG workflows
+  - ``contentType`` — ``workflow`` for Airflow DAG workflows
   - ``files`` — file paths relative to the content item's subdirectory
 
 

@@ -29,7 +29,7 @@ def workflow_dir(tmp_path: Path) -> Path:
 def _content(path: Path | None, location: str | None = LOCATION) -> Content:
     return Content(
         name="mock-workflow",
-        content_type="workflow-v1",
+        content_type="workflow",
         path=path,
         location=location,
         extension_id=uuid4(),

@@ -31,7 +31,7 @@ test.describe('listing', () => {
     await expect(details).toContainText('aaaaaaaa-0000-0000-0000-000000000001-v1.1.0')
 
     await details.getByRole('button', { name: 'nnunet-workflow' }).click()
-    await expect(details).toContainText('workflow-v1')
+    await expect(details).toContainText('workflow')
     await expect(details).toContainText('workflow_definition.py')
 
     await details.getByRole('button', { name: 'Raw manifest' }).click()

@@ -38,7 +38,7 @@ RUN mvn clean package
 FROM local-only/base-python-cpu:latest AS builder
 
 WORKDIR /app
-RUN git clone --single-branch --depth 1 --branch 26.6.4 https://github.com/keycloak/keycloak.git /app/keycloak-repo
+ADD https://github.com/keycloak/keycloak.git#26.6.4 /app/keycloak-repo
 RUN cp -r /app/keycloak-repo/themes/src/main/resources/theme/keycloak/ /app/kaapana
 COPY files/login.css /app/kaapana/login/resources/css/login.css
 COPY files/template.ftl /app/kaapana/login/template.ftl

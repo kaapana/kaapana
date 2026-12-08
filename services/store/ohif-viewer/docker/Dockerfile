@@ -8,7 +8,7 @@ RUN apk add --no-cache ca-certificates git
 
 RUN npm install -g pnpm@11.5.2
 
-RUN git clone https://github.com/OHIF/Viewers.git /src && cd /src && git checkout e1cf19a210b745c81d281b77cb94666654ee70b1
+ADD --keep-git-dir=true https://github.com/OHIF/Viewers.git#e1cf19a210b745c81d281b77cb94666654ee70b1 /src
 
 WORKDIR /src
 

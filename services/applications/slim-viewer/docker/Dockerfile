@@ -5,7 +5,7 @@ LABEL VERSION="0.35.0"
 LABEL BUILD_IGNORE="False"
 
 RUN apk add --no-cache ca-certificates git build-base
-RUN git clone -c advice.detachedHead=False --depth 1 --branch v0.35.0 https://github.com/MGHComputationalPathology/slim.git /src
+ADD --keep-git-dir=true https://github.com/MGHComputationalPathology/slim.git#v0.35.0 /src
 WORKDIR /src
 
 COPY local.js public/config/

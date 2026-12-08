@@ -190,7 +190,7 @@ Scope
 - CI (:code:`validate: [ui]`, :code:`lint: [ui]`): all tracked files
   of these types.
 - Excluded: minified :code:`*.min.js` files, build output, generated
-  :code:`.d.ts` files, :code:`os-dashboards` and :code:`maintenance-page`.
+  :code:`.d.ts` files and :code:`os-dashboards`.
 - JavaScript files get the browser and Node.js globals.
 
 Blocking

@@ -231,7 +231,8 @@
         "services/base/workflow-list-ui/**",
         "services/kaapana-admin/extension-manager-ui/**",
         "services/data-separation/project-management-ui/**",
-        "services/applications/collabora/docker/wopi/files/ui/**"
+        "services/applications/collabora/docker/wopi/files/ui/**",
+        "services/kaapana-admin/maintenance-page/**"
       ],
       "matchManagers": ["npm"],
       "addLabels": ["Coverage: e2e"],

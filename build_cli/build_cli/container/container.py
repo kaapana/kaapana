@@ -16,6 +16,7 @@ from build_cli.utils import GitUtils, get_logger
 logger = get_logger()
 
 BUILDX_BUILDER_NAME = "kaapana-buildx"
+GITHUB_TOKEN_SECRET_ID = "GIT_AUTH_TOKEN.github.com"
 
 
 class Status(Enum):
@@ -304,6 +305,9 @@ class Container:
                 f"lib={config.kaapana_dir / 'lib'}",
             ]
         )
+        github_token = (config.github_token or "").strip()
+        if github_token:
+            build_args.extend(["--secret", f"id={GITHUB_TOKEN_SECRET_ID}"])
         if self.image_name == "kaapana-extension-collection":
             build_args.extend(
                 [
@@ -381,6 +385,7 @@ class Container:
                 env=dict(
                     os.environ,
                     DOCKER_BUILDKIT=f"{config.enable_build_kit}",
+                    **({GITHUB_TOKEN_SECRET_ID: github_token} if github_token else {}),
                 ),
             )
         end_time = time.time()

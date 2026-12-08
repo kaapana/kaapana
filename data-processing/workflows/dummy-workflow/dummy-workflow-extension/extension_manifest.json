@@ -4,7 +4,7 @@
   "description": "Two-step example workflow that passes data between tasks. Meant for testing the workflow mechanism, it processes no data.",
   "maturity": "experimental",
   "id": "ed091c23-8582-4592-be5f-6c514ea52395",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "contents": [
     {
       "name": "dummy-workflow",

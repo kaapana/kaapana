@@ -117,6 +117,13 @@ runner, which is what keeps the layer cache warm across pipelines.
 The builder image `moby/buildkit` comes from `mirror.gcr.io`, because
 `public.ecr.aws/docker` carries only the official `library/*` images.
 
+`kaapana-build` reads the `GITHUB_TOKEN` project variable from the environment
+and passes it to BuildKit as the `GIT_AUTH_TOKEN.github.com` secret, which
+authenticates the GitHub repos that Dockerfiles fetch with `ADD <repo>.git#<ref>`.
+Without it, the fetches are anonymous, and GitHub limits anonymous traffic. Cold
+builds such as the "Build only, no cache" schedule fetch every repo and have failed with
+`fatal: could not read Username for 'https://github.com'`.
+
 ### security
 
 `security_scan` runs `kaapana-build --scan-only`, so the scan, the consolidation
@@ -590,6 +597,7 @@ All are project variables (Settings > CI/CD > Variables), masked, unless noted.
 | `RELEASE_REGISTRY_TOKEN`      | `build_packages` on release tags (as `REGISTRY_TOKEN`)                                            | Release registry token. Protected, release tag pipelines only                                                                                               |
 | `DOCKER_AUTH_CONFIG`          | runners, for pulling job images                                                                   | Docker auth JSON with a `read_registry` deploy token per registry host. See [`DOCKER_AUTH_CONFIG`](#docker_auth_config)                                     |
 | `DOCKER_IO_CONFIG`            | `build_packages`, server installation                                                             | File-type. docker.io accounts as `{"<user>": "<token>", ...}`, avoids pull rate limits. Optional, see [docker.io accounts](#dockerio-accounts)              |
+| `GITHUB_TOKEN`                | `build_packages`                                                                                  | GitHub token without scopes, for the GitHub repos that Dockerfiles `ADD`. Optional. An expired token fails every fetch, so set a reminder before it expires |
 | `GITLAB_API_TOKEN`            | `if_ci_failing` (issues, Slack links), runner management ([ci-fleet-setup.md](ci-fleet-setup.md)) | GitLab API token. **Currently not its own variable:** `.gitlab-ci.yml` aliases it to `CI_REGISTRY_TOKEN`. A same-named project variable overrides the alias |
 | `GITLAB_READ_API_TOKEN`       | `sweep_deployment_vms`                                                                            | Project access token, scope `read_api`, role Reporter                                                                                                       |
 | `AI_REVIEW_GITLAB_TOKEN`      | `mr_review`, `mr_review_rerun`                                                                    | Project access token `AI Review`, scope `api`, role Reporter, expires 2027-09-25. See [review](#review)                                                     |

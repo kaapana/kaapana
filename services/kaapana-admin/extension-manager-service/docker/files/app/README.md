@@ -38,13 +38,21 @@ The service is versioned under `/v1/` and follows a layered architecture: HTTP r
 
 The central descriptor of an extension, stored as JSON in the database and used throughout the install lifecycle.
 
-| Field          | Type        | Description                                     |
-| -------------- | ----------- | ----------------------------------------------- |
-| `id`           | UUID string | Stable identifier for the extension             |
-| `name`         | string      | Human-readable extension name                   |
-| `version`      | string      | Semantic version string                         |
-| `contents`     | `Content[]` | List of content items bundled in this extension |
-| `dependencies` | string[]    | Tags of other extensions this one depends on    |
+| Field                 | Type        | Description                                                 |
+| --------------------- | ----------- | ----------------------------------------------------------- |
+| `id`                  | UUID string | Stable identifier for the extension                         |
+| `name`                | string      | Technical identifier of the extension                       |
+| `displayName`         | string      | Name shown in the catalog                                   |
+| `description`         | string      | Short description of the extension                          |
+| `maturity`            | string      | `experimental` or `stable`                                  |
+| `documentation`       | string?     | Absolute URL of the documentation                           |
+| `runtimeRequirements` | object?     | `gpu` (bool), `memory` (Kubernetes quantity), `cpu` (cores) |
+| `authors`             | object[]?   | `name` and optional `email` per author                      |
+| `license`             | string?     | License identifier                                          |
+| `tags`                | string[]?   | Keywords for the catalog search                             |
+| `version`             | string      | Semantic version string                                     |
+| `contents`            | `Content[]` | List of content items bundled in this extension             |
+| `dependencies`        | string[]    | Tags of other extensions this one depends on                |
 
 ### `Content`
 

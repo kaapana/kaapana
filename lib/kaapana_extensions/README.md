@@ -22,6 +22,9 @@ Every extension directory must contain an `extension_manifest.json` at its root:
   "name": "my-extension",
   "id": "aaaaaaaa-0000-0000-0000-000000000001",
   "version": "1.0.0",
+  "displayName": "My Extension",
+  "description": "Segments the selected series with my model.",
+  "maturity": "experimental",
   "contents": [
     {
       "name": "my-workflow",
@@ -35,7 +38,12 @@ Every extension directory must contain an `extension_manifest.json` at its root:
 }
 ```
 
-- `name` — human-readable identifier, alphanumeric plus `-` and `_`.
+- `name` — identifier, alphanumeric plus `-` and `_`.
+- `displayName`, `description` — name and short description shown in the Extension Manager catalog.
+- `maturity` — `experimental` or `stable`.
+- `documentation` (optional) — absolute `http(s)` URL of the documentation.
+- `runtimeRequirements` (optional) — `gpu` (boolean), `memory` (Kubernetes quantity such as `8Gi`) and `cpu` (cores).
+- `authors` (optional) — list of `{ "name": ..., "email": ... }`; `license` and `tags` (optional) — license identifier and keywords.
 - `id` — stable UUID used to derive the registry tag. Generated automatically on first local `build` and written back into the file — **commit it**. Required before pushing from a URL.
 - `version` — semver string (`MAJOR.MINOR.PATCH`).
 - `contents[].name` — name of the subfolder containing the content files.

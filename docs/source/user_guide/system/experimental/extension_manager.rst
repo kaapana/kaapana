@@ -48,7 +48,7 @@ Installing does not pull container images. A workflow pulls its images from thei
 Packaging an extension
 **********************
 
-Each extension directory contains an ``extension_manifest.json`` describing its contents:
+Each extension directory contains an ``extension_manifest.json`` describing the extension, its maturity and its contents:
 
 .. code-block:: json
 
@@ -56,6 +56,9 @@ Each extension directory contains an ``extension_manifest.json`` describing its 
       "name": "my-extension",
       "id": "aaaaaaaa-0000-0000-0000-000000000001",
       "version": "1.0.0",
+      "displayName": "My Extension",
+      "description": "Segments the selected series with my model.",
+      "maturity": "experimental",
       "contents": [
         { "name": "my-workflow", "contentType": "workflow",
           "files": [ { "path": "workflow_definition.py" }, { "path": "workflow.json" } ] }

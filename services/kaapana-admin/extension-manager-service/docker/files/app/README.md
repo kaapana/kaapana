@@ -137,7 +137,6 @@ graph LR
     INSTALLATION_FAILED --> PENDING
     INSTALLATION_FAILED --> UNINSTALLING
 
-    UNINSTALLING --> UNINSTALLED
     UNINSTALLING --> UNINSTALLING_FAILED
     UNINSTALLING --> UNINSTALLING
 
@@ -350,7 +349,7 @@ sequenceDiagram
         D->>P: DELETE {location}
         BG->>DB: update_content_status(UNINSTALLED)
     end
-    BG->>DB: delete_extension (after 30s grace period)
+    BG->>DB: delete_extension
 ```
 
 ### Install path
@@ -366,13 +365,15 @@ sequenceDiagram
 
 1. **Trigger** — The router synchronously transitions the extension to `UNINSTALLING` (enforced by the state machine, returns 409 if the extension is not in an uninstallable state), then schedules a background uninstall task.
 2. **Uninstall contents** — Each `InstalledContent` that is not already `UNINSTALLED` is moved to `UNINSTALLING`, then the dispatcher calls the appropriate consumer which issues a `DELETE` to the stored `location` URL. Content still in `PENDING` state is driven through `UNINSTALLING → UNINSTALLED` as well (its `location` is `null`, the dispatcher throws a warning but succeeds).
-3. **Remove record** — After a 30-second grace period the extension row (and cascaded content rows) is deleted from the database.
+3. **Remove record** — Once every content is `UNINSTALLED`, the extension row and its cascaded content rows are deleted in the same task. A successful uninstall leaves no record, a failed one stays in `UNINSTALLING_FAILED`.
+
+Older versions kept the extension row in the status `uninstalled` for 30 seconds before deleting it. The migration `c4431f94a3e1` deletes rows that are still left in that status and removes `uninstalled` from the `extension_status` type. `content_status` keeps it.
 
 ### Update path
 
 An update replaces an installed extension in place: it keeps its row, and its workflows keep their IDs and get a new revision. Runs that are active during an update finish on their revision, because the workflow API renders each revision as its own DAG. Versions are compared with `semver` from the `version` field of the manifest; the tag is only the address to pull from.
 
-`_resolve_install_target` (`v1/routers/installation/endpoints.py`) decides what `POST /extensions/install` does when an extension with the same manifest `id` is not uninstalled:
+`_resolve_install_target` (`v1/routers/installation/endpoints.py`) decides what `POST /extensions/install` does when an extension with the same manifest `id` exists:
 
 | Requested version            | Active extension               | Result                                                               |
 | ---------------------------- | ------------------------------ | -------------------------------------------------------------------- |

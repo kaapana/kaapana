@@ -21,7 +21,6 @@ class ExtensionStatus(enum.StrEnum):
     INSTALLATION_FAILED = "installing_failed"
     INSTALLED = "installed"
     UNINSTALLING = "uninstalling"
-    UNINSTALLED = "uninstalled"
     UNINSTALLING_FAILED = "uninstalling_failed"
     UPDATING = "updating"
     UPDATE_FAILED = "update_failed"
@@ -195,11 +194,9 @@ ALLOWED_EXTENSION_STATUS_TRANSITIONS = {
         ExtensionStatus.UPDATING,
     ],
     ExtensionStatus.UNINSTALLING: [
-        ExtensionStatus.UNINSTALLED,
         ExtensionStatus.UNINSTALLING_FAILED,
         ExtensionStatus.UNINSTALLING,
     ],
-    ExtensionStatus.UNINSTALLED: [],
     # No uninstall while updating: the job does not check for cancellation, so PATCH and DELETE would race.
     ExtensionStatus.UPDATING: [
         ExtensionStatus.INSTALLED,

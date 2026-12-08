@@ -97,7 +97,7 @@ def _conflict(extension_manifest: ExtensionManifest, reason: str) -> HTTPExcepti
 def _resolve_install_target(
     active: Optional[models.Extension], repository_id: UUID, tag: str, extension_manifest: ExtensionManifest
 ) -> Optional[UUID]:
-    """`active` is the extension with the same manifest id that is not uninstalled.
+    """`active` is the extension with the same manifest id.
 
     Returns the id of the extension to update, or None for the install path.
     """
@@ -153,10 +153,8 @@ def _resolve_install_target(
 
 
 async def _active_extension(db, extension_manifest: ExtensionManifest) -> Optional[models.Extension]:
-    for db_extension in await crud.list_extensions(db, manifest_id=extension_manifest.id):
-        if db_extension.status != crud.ExtensionStatus.UNINSTALLED:
-            return db_extension
-    return None
+    db_extensions = await crud.list_extensions(db, manifest_id=extension_manifest.id)
+    return db_extensions[0] if db_extensions else None
 
 
 async def _start_update(db, extension_id: UUID, repository_id: UUID, tag: str, extension_manifest: ExtensionManifest):
@@ -166,11 +164,6 @@ async def _start_update(db, extension_id: UUID, repository_id: UUID, tag: str, e
         plan_extension_update(db_extension, extension_manifest)
     except ContentTypeChangedError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
-    # An uninstalled row keeps its (repository_id, tag) until the uninstall job deletes it, and the update takes over that pair
-    for db_uninstalled in await crud.list_extensions(
-        db, repository_id=repository_id, tag=tag, status=crud.ExtensionStatus.UNINSTALLED
-    ):
-        await crud.delete_extension(db, extension_id=db_uninstalled.id)
     try:
         return await crud.update_extension(
             db,
@@ -317,11 +310,7 @@ async def upload_extension(
         db_extensions = await _upload_installations(db, tag)
         _ensure_not_being_pulled(db_extensions, tag)
         await _ensure_no_update_pulls(db, tag)
-        if any(
-            db_extension.status != crud.ExtensionStatus.UNINSTALLED
-            and db_extension.manifest != extension_manifest.model_dump(mode="json")
-            for db_extension in db_extensions
-        ):
+        if any(db_extension.manifest != extension_manifest.model_dump(mode="json") for db_extension in db_extensions):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=(

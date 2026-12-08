@@ -122,15 +122,15 @@ test('a rejected install is reported with its details on demand', async ({ page 
   await expect(details).toContainText('POST /extensions-api/extensions/install')
 })
 
-test('a just-uninstalled version becomes installable once its record is gone', async ({ page }) => {
+test('an uninstalled version becomes installable once its record is gone', async ({ page }) => {
   const data = defaultMockData()
-  data.extensions[0]!.status = 'uninstalled'
+  data.extensions[0]!.status = 'uninstalling'
   const state = await openView(page, 'catalog', data)
   await card(page, 'totalsegmentator').click()
 
   await expect(dialog(page).getByTestId('install')).toBeDisabled()
   await expect(dialog(page).getByTestId('install-state')).toContainText(
-    'It can be installed again in a moment.',
+    'Install it again once that has finished.',
   )
 
   state.extensions = state.extensions.slice(1)

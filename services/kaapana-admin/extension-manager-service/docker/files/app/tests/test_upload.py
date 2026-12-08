@@ -184,8 +184,7 @@ async def test_an_install_fails_when_the_manifest_changes_after_the_request(
 
 
 @pytest.mark.asyncio
-async def test_uninstall_keeps_the_upload(client: AsyncClient, mocked_installer, monkeypatch):
-    monkeypatch.setattr("v1.routers.installation.background_jobs.asyncio.sleep", AsyncMock())
+async def test_uninstall_keeps_the_upload(client: AsyncClient, mocked_installer):
     manifest = _manifest()
     await _upload(client, _archive(manifest))
     extension_id = (await _install(client, _tag(manifest))).json()["id"]
@@ -198,8 +197,7 @@ async def test_uninstall_keeps_the_upload(client: AsyncClient, mocked_installer,
 
 
 @pytest.mark.asyncio
-async def test_removing_an_upload_keeps_the_installation(client: AsyncClient, mocked_installer, monkeypatch):
-    monkeypatch.setattr("v1.routers.installation.background_jobs.asyncio.sleep", AsyncMock())
+async def test_removing_an_upload_keeps_the_installation(client: AsyncClient, mocked_installer):
     manifest = _manifest()
     tag = _tag(manifest)
     await _upload(client, _archive(manifest))
@@ -457,10 +455,7 @@ async def test_upload_with_a_different_manifest_is_rejected_while_installed(clie
 
 
 @pytest.mark.asyncio
-async def test_upload_with_a_different_manifest_replaces_an_uninstalled_one(
-    client: AsyncClient, mocked_installer, monkeypatch
-):
-    monkeypatch.setattr("v1.routers.installation.background_jobs.asyncio.sleep", AsyncMock())
+async def test_upload_with_a_different_manifest_replaces_an_uninstalled_one(client: AsyncClient, mocked_installer):
     manifest = _manifest()
     await _upload(client, _archive(manifest))
     extension_id = (await _install(client, _tag(manifest))).json()["id"]

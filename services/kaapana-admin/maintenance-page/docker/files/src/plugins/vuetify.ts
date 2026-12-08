@@ -1,26 +1,15 @@
-import Vue from 'vue';
-import Vuetify from 'vuetify/lib';
-import 'vuetify/dist/vuetify.min.css'
-import '@mdi/font/css/materialdesignicons.css' // Ensure you are using css-loader
+import { createVuetify } from 'vuetify'
+import * as components from 'vuetify/components'
+import * as directives from 'vuetify/directives'
+import { aliases, mdi } from 'vuetify/iconsets/mdi'
+import { THEME_DARK, THEME_LIGHT, themeDark, themeLight } from '@/utils/theme'
 
-import colors from 'vuetify/lib/util/colors'
-
-Vue.use(Vuetify);
-
-export default new Vuetify({
+export default createVuetify({
+  components,
+  directives,
   theme: {
-    themes: {
-      light: {
-        primary: '#005BA0',
-        secondary: '#5A696E',
-        accent: colors.shades.black,
-        error: colors.red.darken2,
-        jipgreen: '#ff7a20',
-        jiplightgrey: '#eee',
-      },
-    },
+    defaultTheme: THEME_LIGHT,
+    themes: { [THEME_LIGHT]: themeLight, [THEME_DARK]: themeDark },
   },
-  icons: {
-    iconfont: 'mdi',
-  },
-});
+  icons: { defaultSet: 'mdi', aliases, sets: { mdi } },
+})

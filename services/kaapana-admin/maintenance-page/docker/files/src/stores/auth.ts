@@ -1,72 +1,47 @@
-import AuthService from '@/common/auth.service'
+import { defineStore } from 'pinia'
+import { http } from '@/api/http'
 
-import {
-  LOGOUT,
-  CHECK_AUTH,
-} from '@/store/actions.type'
-import { SET_AUTH, PURGE_AUTH, SET_ERROR } from '@/store/mutations.type'
-
-const defaults = {
-  error: null,
-  isAuthenticated: false,
-  accessToken: null,
-  refreshToken: null,
-  user: {},
+interface Userinfo {
+  preferredUsername: string
+  groups?: string[]
+  user?: string
 }
 
-const state = Object.assign({}, defaults)
-
-const getters = {
-  currentUser(state: any) {
-    return state.user
-  },
-  isAuthenticated (state: any) {
-    return state.isAuthenticated
-  },
+export interface User {
+  username: string
+  roles: string[]
+  groups: string[]
+  id: string
 }
 
-const actions = {
-  [LOGOUT](context: any) {
-    context.commit(PURGE_AUTH)
-    AuthService.logout()
-  },
-  [CHECK_AUTH](context: any) {
-    return new Promise((resolve: any, reject: any) => {
-      AuthService.getToken().then((jwt: any) => {
-        context.commit(SET_AUTH, jwt)
-        resolve('logged in')
-      }).catch((err: any) => {
-        console.log("CHECK_AUTH Error")
-        console.log(err)
-        context.commit(SET_ERROR, err)
-        context.commit(PURGE_AUTH)
-        reject('logging out')
-      })
-    })
-  },
-}
+export const LOGOUT_URL = `/oauth2/sign_out?rd=${encodeURIComponent('/auth/realms/kaapana/protocol/openid-connect/logout')}`
 
-const mutations = {
-  [SET_ERROR](state: any, error: any) {
-    state.errors = error
-  },
-  [SET_AUTH](state: any, jwt: any) {
-    state.isAuthenticated = true
-    state.user = {
-        username: jwt.preferredUsername,
-        role: jwt.groups.indexOf('role:admin') > -1 ? 'admin' : 'user',
+export const useAuthStore = defineStore('auth', {
+  state: () => ({
+    isAuthenticated: false,
+    user: null as User | null,
+  }),
+  actions: {
+    async checkAuth(): Promise<void> {
+      try {
+        const { data } = await http.get<Userinfo>('/oauth2/userinfo')
+        const groups = data.groups ?? []
+        this.user = {
+          username: data.preferredUsername,
+          roles: groups.filter((g) => g.startsWith('role:')).map((g) => g.slice('role:'.length)),
+          groups: groups.filter((g) => !g.startsWith('role:')).map((g) => g.replace(/^\//, '')),
+          id: data.user ?? '',
+        }
+        this.isAuthenticated = true
+      } catch {
+        this.user = null
+        this.isAuthenticated = false
       }
-    state.errors = {}
+    },
+    logout() {
+      this.isAuthenticated = false
+      this.user = null
+      window.location.href = LOGOUT_URL
+    },
   },
-  [PURGE_AUTH](state: any) {
-    state.isAuthenticated = false
-    state.user = {}
-    state.errors = {}
-  },
-}
-export default {
-  state,
-  actions,
-  mutations,
-  getters,
-}
+})

@@ -1,17 +1,11 @@
-import request from '@/request'
+import { http } from './http'
 
-const CommonDataService = {
-  getCommonData() {
-    return new Promise((resolve, reject) => {
-
-      request.get('/jsons/commonData.json').then((response: any) => {
-        resolve(response.data)
-      }).catch((error: any) => {
-        console.log('Something went wrong loading the common Data', error)
-        // reject(error)
-      })
-    })
-  }
+export interface CommonData {
+  name?: string
+  shortName?: string
+  version?: string
 }
 
-export default CommonDataService
+export async function loadCommonData(): Promise<CommonData> {
+  return (await http.get<CommonData>(`${import.meta.env.BASE_URL}jsons/commonData.json`)).data
+}

@@ -158,7 +158,7 @@ class TestValidate:
         manifest = {
             "name": "my-ext",
             "version": "1.0.0",
-            "contents": [{"name": content_name, "contentType": "workflow-v1", "files": []}],
+            "contents": [{"name": content_name, "contentType": "workflow", "files": []}],
         }
         path = tmp_path / "extension_manifest.json"
         path.write_text(json.dumps(manifest))

@@ -17,7 +17,7 @@ class WorkflowInstaller(ContentInstaller):
     workflow_api_url = "http://workflow-api.services.svc:80/v1"
 
     def can_install(self, content: Content) -> bool:
-        return content.content_type == "workflow-v1"
+        return content.content_type == "workflow"
 
     @staticmethod
     def _read_workflow(content: Content) -> dict:

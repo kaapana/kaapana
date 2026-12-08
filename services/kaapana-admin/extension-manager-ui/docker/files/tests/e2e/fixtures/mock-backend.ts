@@ -86,7 +86,7 @@ export function manifest(
     version,
     contents: contents.map((content) => ({
       name: content,
-      contentType: 'workflow-v1',
+      contentType: 'workflow',
       files: [{ path: 'workflow_definition.py' }, { path: 'workflow.json' }],
     })),
     dependencies: [],

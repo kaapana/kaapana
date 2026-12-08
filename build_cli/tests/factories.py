@@ -26,7 +26,7 @@ def write_extension(kaapana_dir: Path, workflow: str, dag: str = "", **manifest_
         "contents": [
             {
                 "name": workflow,
-                "contentType": "workflow-v1",
+                "contentType": "workflow",
                 "files": [{"path": "workflow_definition.py"}, {"path": "workflow.json"}],
             }
         ],

@@ -24,7 +24,7 @@ Extension Manager (0.7.0+)
 
 0.7.0 added the **Extension Manager**: an extension is packaged as an OCI artifact, described by a manifest, and pulled directly from any standard container registry, instead of being built and uploaded by hand.
 
-Extension Manager currently supports only ``workflow-v1`` content type; with helm charts, application and task extensions coming soon.
+Extension Manager currently supports only ``workflow`` content type; with helm charts, application and task extensions coming soon.
 See :ref:`concepts_architecture` for the service itself, and the Extension Manager UI for registering OCI registries and installing or uninstalling extensions independently of the existing Extensions page.
 
 

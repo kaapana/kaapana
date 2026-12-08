@@ -5,7 +5,7 @@
   "contents": [
     {
       "name": "registration-workflow",
-      "contentType": "workflow-v1",
+      "contentType": "workflow",
       "files": [
         {
           "path": "workflow_definition.py"

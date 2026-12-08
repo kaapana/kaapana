@@ -22,11 +22,11 @@ def _manifest(version: str, contents: dict[str, str]) -> ExtensionManifest:
 
 
 def _installed(name: str, version: str | None = "1.0.0", status: ContentStatus = ContentStatus.INSTALLED):
-    return InstalledContentState(name=name, content_type="workflow-v1", status=status, applied_version=version)
+    return InstalledContentState(name=name, content_type="workflow", status=status, applied_version=version)
 
 
 def test_update_installs_changes_and_removes_contents():
-    target = _manifest("2.0.0", {"kept": "workflow-v1", "added": "workflow-v1"})
+    target = _manifest("2.0.0", {"kept": "workflow", "added": "workflow"})
 
     changes = plan_content_changes([_installed("kept"), _installed("removed")], target)
 
@@ -38,7 +38,7 @@ def test_update_installs_changes_and_removes_contents():
 
 
 def test_retry_only_touches_what_is_still_old():
-    target = _manifest("2.0.0", {"updated": "workflow-v1", "failed": "workflow-v1", "added": "workflow-v1"})
+    target = _manifest("2.0.0", {"updated": "workflow", "failed": "workflow", "added": "workflow"})
     installed = [
         _installed("updated", version="2.0.0"),
         _installed("failed", version="1.0.0", status=ContentStatus.INSTALLED),
@@ -57,7 +57,7 @@ def test_retry_only_touches_what_is_still_old():
 
 
 def test_content_that_comes_back_is_installed_again():
-    target = _manifest("2.0.0", {"returning": "workflow-v1"})
+    target = _manifest("2.0.0", {"returning": "workflow"})
 
     changes = plan_content_changes([_installed("returning", status=ContentStatus.UNINSTALLED)], target)
 

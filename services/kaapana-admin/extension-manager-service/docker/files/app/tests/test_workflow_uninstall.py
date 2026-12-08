@@ -27,7 +27,7 @@ def workflow_api(monkeypatch):
 
 
 def _content() -> Content:
-    return Content(name="seg", content_type="workflow-v1", location=LOCATION)
+    return Content(name="seg", content_type="workflow", location=LOCATION)
 
 
 @pytest.mark.asyncio

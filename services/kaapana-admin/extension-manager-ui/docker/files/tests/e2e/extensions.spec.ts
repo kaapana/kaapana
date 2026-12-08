@@ -66,7 +66,7 @@ test('a failed update also shows the items of its target that did not install', 
   nnunet.contents[0]!.applied_version = '1.1.0'
   nnunet.contents.push({
     name: 'nnunet-report',
-    content_type: 'workflow-v1',
+    content_type: 'workflow',
     status: 'installation_failed',
   })
   data.extensions.push(nnunet)

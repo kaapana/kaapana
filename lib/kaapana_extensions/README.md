@@ -25,7 +25,7 @@ Every extension directory must contain an `extension_manifest.json` at its root:
   "contents": [
     {
       "name": "my-workflow",
-      "contentType": "workflow-v1",
+      "contentType": "workflow",
       "files": [
         { "path": "workflow_definition.py" },
         { "path": "workflow.json" }

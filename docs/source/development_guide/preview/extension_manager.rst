@@ -105,7 +105,7 @@ Installing an Extension
 3. Click **Install**.
 
 The Extension Manager pulls the extension archive from the registry and registers
-its contents with Kaapana. For ``workflow-v1`` content, the Airflow DAG becomes
+its contents with Kaapana. For ``workflow`` content, the Airflow DAG becomes
 available immediately after installation and can be triggered from the Kaapana
 workflow interface.
 
@@ -148,7 +148,7 @@ Uninstalling an Extension
 2. Click **Uninstall**.
 
 The Extension Manager removes the extension's contents from Kaapana. For
-``workflow-v1`` content, the DAG is removed from Airflow. Workflow runs that
+``workflow`` content, the DAG is removed from Airflow. Workflow runs that
 are already in progress are not affected.
 
 

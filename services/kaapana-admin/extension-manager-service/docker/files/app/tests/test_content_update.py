@@ -17,7 +17,7 @@ def _manifest(version: str, names: list[str]) -> ExtensionManifest:
         id=EXTENSION_ID,
         name="extension",
         version=version,
-        contents=[Content(name=name, contentType="workflow-v1", files=[]) for name in names],
+        contents=[Content(name=name, contentType="workflow", files=[]) for name in names],
         dependencies=[],
     )
 
@@ -32,7 +32,7 @@ async def _installed_extension(session: AsyncSession, names: list[str]) -> model
     )
     for name in names:
         db_content = await crud.create_content(
-            session, extension_id=db_extension.id, content_type="workflow-v1", name=name
+            session, extension_id=db_extension.id, content_type="workflow", name=name
         )
         await crud.update_content(session, content_id=db_content.id, status=models.ContentStatus.INSTALLING)
         await crud.update_content(

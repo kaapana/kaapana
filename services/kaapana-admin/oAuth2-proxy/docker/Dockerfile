@@ -1,9 +1,8 @@
 FROM golang:1.26.3-alpine3.23 AS builder
 # renovate: datasource=github-releases depName=oauth2-proxy/oauth2-proxy
 ARG OAUTH2_PROXY_VERSION=v7.15.2
-RUN apk add --no-cache git make && \
-    git clone --depth 1 --branch ${OAUTH2_PROXY_VERSION} \
-      https://github.com/oauth2-proxy/oauth2-proxy.git /src
+RUN apk add --no-cache git make
+ADD --keep-git-dir=true https://github.com/oauth2-proxy/oauth2-proxy.git#${OAUTH2_PROXY_VERSION} /src
 WORKDIR /src
 RUN make build
 

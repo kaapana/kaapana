@@ -10,7 +10,5 @@ RUN apt-get update -y && apt-get install -y --no-install-recommends \
     git \
     && rm -rf /var/lib/apt/lists/*
 
-RUN git clone https://github.com/imi-muenster/OpenEDC /usr/local/apache2/htdocs/openedc && \
-    cd /usr/local/apache2/htdocs/openedc && \
-    git checkout ca70577daa7b7bc34d3d586e564c7222636bddd7
+ADD https://github.com/imi-muenster/OpenEDC.git#ca70577daa7b7bc34d3d586e564c7222636bddd7 /usr/local/apache2/htdocs/openedc
 

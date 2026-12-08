@@ -38,8 +38,8 @@ RUN curl https://bootstrap.pypa.io/get-pip.py -o get-pip.py \
 
 #current pip pyradiomics==3.1.0 is not working with python3.10, install from git:
 COPY --from=constraints 0.7.0.txt /constraints.txt
+ADD --keep-git-dir=true https://github.com/AIM-Harvard/pyradiomics.git#v3.1.0 pyradiomics
 RUN apt-get update && apt-get install -y python-dev-is-python3 \
-    && git clone -b "v3.1.0" --single-branch https://github.com/AIM-Harvard/pyradiomics.git pyradiomics \
     && cd pyradiomics \
     # && git checkout v3.1.0 \
     && python3.10 -m pip install -c /constraints.txt -r requirements.txt \

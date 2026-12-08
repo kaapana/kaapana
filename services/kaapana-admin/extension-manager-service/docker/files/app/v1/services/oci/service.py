@@ -90,9 +90,9 @@ class ociService:
         manifests = {}
         for tag in target_tags:
             try:
-                manifests[tag] = ExtensionManifest(**await self.extension_lib.get_extension(tag))
-            except ValidationError as e:
-                logger.warning("Skipping extension %s in %s, its manifest is invalid: %s", tag, self.repository_url, e)
+                manifests[tag] = await self._load_manifest(tag)
+            except InvalidManifestException as e:
+                logger.warning(f"Skipping extension {tag} in {self.repository_url}: {e}")
         return manifests
 
     async def get_extension_manifest(self, tag: str) -> ExtensionManifest:
@@ -108,6 +108,9 @@ class ociService:
         if tag not in existing_tags:
             raise ExtensionNotFoundException(f"Extension with tag {tag} not found in {self.repository_url}")
 
+        return await self._load_manifest(tag)
+
+    async def _load_manifest(self, tag: str) -> ExtensionManifest:
         try:
             return ExtensionManifest(**await self.extension_lib.get_extension(tag))
         except ValidationError as e:

@@ -161,6 +161,22 @@ async def test_an_extension_with_an_extra_manifest_key_is_installed(client: Asyn
 
 
 @pytest.mark.asyncio
+async def test_an_extension_with_an_invalid_content_name_is_not_installed(
+    client: AsyncClient, mocked_installer, upload_registry
+):
+    manifest = _with_content(name="..")
+    tag = _tag(manifest)
+    (upload_registry.root / tag).mkdir()
+    (upload_registry.root / tag / upload.MANIFEST_FILE).write_text(json.dumps(manifest))
+
+    response = await _install(client, tag)
+    assert response.status_code == 400
+    assert "contents.0.name" in response.json()["detail"]
+    assert (await client.get("/extensions")).json() == []
+    mocked_installer.install_content.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_an_install_fails_when_the_manifest_changes_after_the_request(
     client: AsyncClient, mocked_installer, upload_registry, monkeypatch
 ):
@@ -289,7 +305,7 @@ async def test_an_upload_cannot_be_changed_while_an_update_pulls_it(client: Asyn
             "files that the manifest does not list: mock-workflow/notes.txt",
         ),
         (_archive(_manifest(contents=[])), "no-contents.tar.gz", "lists no contents"),
-        (_archive(_with_content(name="../mock-workflow")), "content-traversal.tar.gz", "must be a single folder name"),
+        (_archive(_with_content(name="../mock-workflow")), "content-traversal.tar.gz", "contents/0/name"),
         (
             _archive(_with_content(files=[{"path": "../../extension_manifest.json"}])),
             "file-traversal.tar.gz",

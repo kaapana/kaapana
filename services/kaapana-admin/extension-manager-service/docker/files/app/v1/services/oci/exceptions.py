@@ -24,3 +24,7 @@ class ExtensionPullError(Exception):
 
 class ManifestMismatchError(Exception):
     pass
+
+
+class InvalidManifestException(Exception):
+    pass

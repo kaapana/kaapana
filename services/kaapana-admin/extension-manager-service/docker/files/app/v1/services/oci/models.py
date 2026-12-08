@@ -1,6 +1,6 @@
 import uuid
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class ContentFiles(BaseModel):
@@ -8,7 +8,7 @@ class ContentFiles(BaseModel):
 
 
 class Content(BaseModel):
-    name: str
+    name: str = Field(pattern=r"^[A-Za-z0-9-_]+$")
     contentType: str
     files: list[ContentFiles]
 

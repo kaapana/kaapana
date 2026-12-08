@@ -21,6 +21,7 @@ import {
 } from '@/features/catalog/utils'
 import BaseCardIterator from '@/shared/components/BaseCardIterator.vue'
 import DetailMetaLine from '@/shared/components/DetailMetaLine.vue'
+import ExtensionBadges from '@/shared/components/ExtensionBadges.vue'
 import StatusIndicator from '@/shared/components/StatusIndicator.vue'
 import { usePolling } from '@/shared/composables/usePolling'
 import { useFailureDetailsStore, type FailureDetails } from '@/shared/stores/failureDetails'
@@ -180,7 +181,7 @@ async function installSelectedEntry() {
   const entry = selectedEntry.value
   if (!entry || installing.value) return
 
-  const label = `${entry.manifest.name} ${entry.manifest.version}`
+  const label = `${entry.manifest.displayName} ${entry.manifest.version}`
   const update = selectedIsUpdate.value
   installing.value = true
   try {
@@ -188,7 +189,7 @@ async function installSelectedEntry() {
     notifySuccess(
       update ? 'Update started' : 'Installation started',
       update
-        ? `${entry.manifest.name} is being updated to ${entry.manifest.version}. Follow its progress on the Extensions page.`
+        ? `${entry.manifest.displayName} is being updated to ${entry.manifest.version}. Follow its progress on the Extensions page.`
         : `${label} is being installed. Follow its progress on the Extensions page.`,
     )
     await refreshInstalled()
@@ -218,7 +219,7 @@ async function removeSelectedUpload() {
   const entry = selectedEntry.value
   if (!entry || removing.value) return
 
-  const label = `${entry.manifest.name} ${entry.manifest.version}`
+  const label = `${entry.manifest.displayName} ${entry.manifest.version}`
   removing.value = true
   try {
     await removeUploadedExtension(entry.tag)
@@ -292,14 +293,21 @@ onMounted(loadCatalog)
       :items="catalogEntryGroups"
       :loading="loading || !loaded"
       :item-key="(group) => group.key"
-      :card-label="(group) => `Show details of ${group.manifestName} from ${group.repository.name}`"
+      :card-label="(group) => `Show details of ${group.displayName} from ${group.repository.name}`"
       @select="selectGroup"
     >
       <template #card="{ item }">
-        <v-card-title class="text-wrap">{{ item.manifestName }}</v-card-title>
+        <v-card-title class="text-wrap">{{ item.displayName }}</v-card-title>
         <v-card-subtitle>{{ item.repository.name }}</v-card-subtitle>
-        <v-card-text class="flex-grow-1 text-body-2 text-medium-emphasis">
-          {{ item.repository.repository_url }}
+        <v-card-text class="flex-grow-1 text-body-2">
+          <p class="text-medium-emphasis catalog-description" data-testid="description">
+            {{ item.entries[0]?.manifest.description }}
+          </p>
+          <ExtensionBadges
+            v-if="item.entries[0]"
+            :manifest="item.entries[0].manifest"
+            class="mt-3"
+          />
         </v-card-text>
         <v-card-actions class="px-4 text-body-2 text-medium-emphasis">
           <span>{{ plural(item.entries.length, 'version') }}</span>
@@ -405,3 +413,13 @@ onMounted(loadCatalog)
     <UploadExtensionDialog v-model="showUpload" @uploaded="showUploadedEntry" />
   </div>
 </template>
+
+<style scoped>
+.catalog-description {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+</style>

@@ -53,7 +53,7 @@ const installationStatus = computed(() =>
 )
 
 const isUpload = computed(() => Boolean(props.group?.repository.built_in))
-const removeTitle = computed(() => `Remove the upload of "${props.group?.manifestName ?? ''}"?`)
+const removeTitle = computed(() => `Remove the upload of "${props.group?.displayName ?? ''}"?`)
 const removeText = computed(() => {
   const version = props.entry?.manifest.version ?? ''
   const stays =
@@ -84,7 +84,7 @@ const advancedSourceRows = computed<SourceDetailsRow[]>(() => {
 <template>
   <BaseDetailDialog :open="Boolean(props.group && props.entry)" @close="emit('close')">
     <template v-if="props.group" #header>
-      <div class="text-h6 text-wrap">{{ props.group.manifestName }}</div>
+      <div class="text-h6 text-wrap">{{ props.group.displayName }}</div>
       <DetailMetaLine
         class="text-body-2 text-medium-emphasis"
         :items="[props.group.repository.name, plural(props.group.entries.length, 'version')]"

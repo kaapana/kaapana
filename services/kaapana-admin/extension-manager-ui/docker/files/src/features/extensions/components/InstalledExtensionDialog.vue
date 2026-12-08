@@ -39,7 +39,7 @@ const pendingUpdateText = computed(() => {
 const repositoryName = computed(() => props.extension?.repository_name ?? '')
 const detached = computed(() => Boolean(props.extension && !props.extension.repository_id))
 
-const uninstallTitle = computed(() => `Uninstall "${props.extension?.manifest.name ?? ''}"?`)
+const uninstallTitle = computed(() => `Uninstall "${props.extension?.manifest.displayName ?? ''}"?`)
 const uninstallText = computed(() => {
   const extension = props.extension
   if (!extension) return ''
@@ -73,7 +73,7 @@ const advancedSourceRows = computed<SourceDetailsRow[]>(() => {
 <template>
   <BaseDetailDialog :open="Boolean(props.extension)" @close="emit('close')">
     <template v-if="props.extension" #header>
-      <div class="text-h6 text-wrap">{{ props.extension.manifest.name }}</div>
+      <div class="text-h6 text-wrap">{{ props.extension.manifest.displayName }}</div>
       <DetailMetaLine
         class="text-body-2 text-medium-emphasis"
         :items="[repositoryName, props.extension.manifest.version]"

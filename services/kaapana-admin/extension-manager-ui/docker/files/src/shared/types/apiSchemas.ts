@@ -56,9 +56,28 @@ export interface ExtensionContent {
   files: ContentFile[]
 }
 
+export interface ExtensionAuthor {
+  name: string
+  email?: string | null
+}
+
+export interface RuntimeRequirements {
+  gpu?: boolean | null
+  memory?: string | null
+  cpu?: number | null
+}
+
 export interface ExtensionManifest {
   id: string
   name: string
+  displayName: string
+  description: string
+  maturity: 'experimental' | 'stable'
+  documentation?: string | null
+  runtimeRequirements?: RuntimeRequirements | null
+  authors?: ExtensionAuthor[] | null
+  license?: string | null
+  tags?: string[] | null
   version: string
   contents: ExtensionContent[]
   dependencies: unknown[]

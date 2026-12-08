@@ -25,7 +25,10 @@ function filterBySearch(entries: CatalogEntry[], searchValue?: string): CatalogE
 
   return entries.filter((entry) =>
     [
+      entry.manifest.displayName,
       entry.manifest.name,
+      entry.manifest.description,
+      ...(entry.manifest.tags ?? []),
       entry.manifest.version,
       entry.repository.name,
       entry.repository.repository_url,
@@ -54,7 +57,7 @@ export function groupCatalogEntries(entries: CatalogEntry[]): CatalogEntryGroup[
       groups.set(key, {
         key,
         repository: entry.repository,
-        manifestName: entry.manifest.name,
+        displayName: entry.manifest.displayName,
         entries: [entry],
       })
     }
@@ -62,7 +65,7 @@ export function groupCatalogEntries(entries: CatalogEntry[]): CatalogEntryGroup[
 
   return Array.from(groups.values()).map((group) => {
     const entries = sortEntriesByVersion(group.entries)
-    return { ...group, manifestName: entries[0]!.manifest.name, entries }
+    return { ...group, displayName: entries[0]!.manifest.displayName, entries }
   })
 }
 
@@ -182,7 +185,7 @@ function belowFailedTargetConfirmation(
     ? `${plural(reached.length, 'item')} already on ${failedVersion} (${reached.join(', ')}) will be set back to ${entry.manifest.version}.`
     : `No item reached ${failedVersion}.`
   return {
-    title: `Update "${entry.manifest.name}" to ${entry.manifest.version}?`,
+    title: `Update "${entry.manifest.displayName}" to ${entry.manifest.version}?`,
     text: `The update to ${failedVersion} failed, and ${entry.manifest.version} is older than that. ${back}`,
   }
 }

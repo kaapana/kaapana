@@ -65,7 +65,7 @@ async function uninstallSelectedExtension() {
   const extension = selectedExtension.value
   if (!extension || uninstalling.value) return
 
-  const label = `${extension.manifest.name} ${extension.manifest.version}`
+  const label = `${extension.manifest.displayName} ${extension.manifest.version}`
   uninstalling.value = true
   try {
     await uninstallExtension(extension.id)
@@ -117,12 +117,13 @@ onMounted(refreshAll)
       :loading="loading || !loaded"
       :item-key="(extension) => extension.id"
       :card-label="
-        (extension) => `Show details of ${extension.manifest.name} ${extension.manifest.version}`
+        (extension) =>
+          `Show details of ${extension.manifest.displayName} ${extension.manifest.version}`
       "
       @select="selectedId = $event.id"
     >
       <template #card="{ item }">
-        <v-card-title class="text-wrap">{{ item.manifest.name }}</v-card-title>
+        <v-card-title class="text-wrap">{{ item.manifest.displayName }}</v-card-title>
         <v-card-subtitle class="d-flex align-center ga-2">
           {{ item.repository_name }}
           <v-chip

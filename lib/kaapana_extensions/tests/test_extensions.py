@@ -157,6 +157,9 @@ class TestValidate:
     def _manifest(tmp_path: Path, content_name: str) -> Path:
         manifest = {
             "name": "my-ext",
+            "displayName": "My extension",
+            "description": "An extension for the tests.",
+            "maturity": "experimental",
             "version": "1.0.0",
             "contents": [{"name": content_name, "contentType": "workflow", "files": []}],
         }

@@ -15,6 +15,9 @@ def _manifest(version: str, contents: dict[str, str]) -> ExtensionManifest:
     return ExtensionManifest(
         id=uuid4(),
         name="extension",
+        displayName="Extension",
+        description="An extension.",
+        maturity="stable",
         version=version,
         contents=[Content(name=name, contentType=content_type, files=[]) for name, content_type in contents.items()],
         dependencies=[],

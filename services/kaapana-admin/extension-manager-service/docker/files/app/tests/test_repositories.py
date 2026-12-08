@@ -4,6 +4,7 @@ from uuid import uuid4
 
 import pytest
 from httpx import AsyncClient
+from v1.services.oci.models import ExtensionManifest
 
 
 @pytest.mark.asyncio
@@ -201,7 +202,7 @@ async def test_post_repository_get_extensions_get_manifests(client: AsyncClient)
     response = await client.get(location + "/extensionManifests")
     assert response.status_code == 200
     with open(f"{Path(__file__).parent.parent}/v1/mock_data/extension-v1/extension_manifest.json") as f:
-        manifest = json.load(f)
+        manifest = ExtensionManifest(**json.load(f)).model_dump(mode="json")
     assert response.json() == [
         {
             "tag": "extension-v1",

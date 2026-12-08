@@ -63,6 +63,49 @@ def test_skips_manifests_that_match_the_ignore_patterns(kaapana_dir, build_confi
             id="unsupported content type",
         ),
         pytest.param({"version": "1.0"}, "Schema error at version", id="library schema: version is not semver"),
+        pytest.param({"displayName": None}, "'displayName' is a required property", id="missing display name"),
+        pytest.param({"description": None}, "'description' is a required property", id="missing description"),
+        pytest.param({"maturity": None}, "'maturity' is a required property", id="missing maturity"),
+        pytest.param({"displayName": ""}, "Schema error at displayName", id="empty display name"),
+        pytest.param({"description": ""}, "Schema error at description", id="empty description"),
+        pytest.param({"maturity": "beta"}, "Schema error at maturity", id="unknown maturity"),
+        pytest.param(
+            {"documentation": "docs/intro.html"}, "Schema error at documentation", id="relative documentation"
+        ),
+        pytest.param(
+            {"runtimeRequirements": {"tpu": True}}, "Schema error at runtimeRequirements", id="unknown requirement"
+        ),
+        pytest.param(
+            {"runtimeRequirements": {"memory": "lots"}}, "Schema error at runtimeRequirements/memory", id="bad memory"
+        ),
+        pytest.param(
+            {"documentation": "javascript:alert(1)"}, "Schema error at documentation", id="script documentation"
+        ),
+        pytest.param(
+            {"documentation": "ftp://example.org/docs"}, "Schema error at documentation", id="ftp documentation"
+        ),
+        pytest.param(
+            {"documentation": "https://example.org/a b"}, "Schema error at documentation", id="documentation with space"
+        ),
+        pytest.param({"runtimeRequirements": {"cpu": 0}}, "Schema error at runtimeRequirements/cpu", id="zero cpu"),
+        pytest.param(
+            {"runtimeRequirements": {"cpu": -1}}, "Schema error at runtimeRequirements/cpu", id="negative cpu"
+        ),
+        pytest.param(
+            {"runtimeRequirements": {"gpu": "yes"}},
+            "Schema error at runtimeRequirements/gpu",
+            id="gpu is not a boolean",
+        ),
+        pytest.param(
+            {"authors": [{"email": "jane@example.org"}]}, "'name' is a required property", id="author without name"
+        ),
+        pytest.param(
+            {"authors": [{"name": "Jane", "role": "lead"}]}, "Schema error at authors/0", id="author with unknown key"
+        ),
+        pytest.param({"authors": ["Jane"]}, "Schema error at authors/0", id="author is a string"),
+        pytest.param({"license": ""}, "Schema error at license", id="empty license"),
+        pytest.param({"tags": "ai"}, "Schema error at tags", id="tags is a string"),
+        pytest.param({"tags": [""]}, "Schema error at tags/0", id="empty tag"),
     ],
 )
 def test_rejects_invalid_manifests(kaapana_dir, build_state, manifest_changes, reason):

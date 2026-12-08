@@ -1,5 +1,8 @@
 {
   "name": "registration-workflow-extension",
+  "displayName": "Image Registration",
+  "description": "Registers a set of moving images onto a fixed reference image with a selectable registration algorithm.",
+  "maturity": "experimental",
   "id": "6666db2d-2f32-4424-af11-e2cf2695d70b",
   "version": "0.1.1",
   "contents": [

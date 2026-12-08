@@ -1,216 +1,152 @@
-<template>
-  <div id="app">
-    <v-app id="inspire">
-      <notifications position="bottom right" width="20%"/>
-      <v-navigation-drawer clipped v-model="drawer" app class="ta-center">
-        <v-list dense>
-          <v-list-item :to="'/platforms'">
-            <v-list-item-action>
-              <v-icon>mdi-monitor-dashboard</v-icon>
-            </v-list-item-action>
-            <v-list-item-content>
-              <v-list-item-title>Platforms</v-list-item-title>
-            </v-list-item-content>
-            <v-list-item-icon></v-list-item-icon>
-          </v-list-item>
-          <v-list-item :to="'/extensions'" v-if="isAuthenticated">
-            <v-list-item-action>
-              <v-icon>mdi-puzzle</v-icon>
-            </v-list-item-action>
-            <v-list-item-content>
-              <v-list-item-title>Extensions</v-list-item-title>
-            </v-list-item-content>
-            <v-list-item-icon></v-list-item-icon>
-          </v-list-item>
-        </v-list>
-      </v-navigation-drawer>
-      <v-app-bar color="primary" dark dense clipped-left app>
-        <v-app-bar-nav-icon @click.stop="drawer = !drawer"></v-app-bar-nav-icon>
-        <v-toolbar-title>{{ commonData.name }}</v-toolbar-title>
-        <v-spacer></v-spacer>
-        <v-menu v-if="isAuthenticated" :close-on-content-click="false" :nudge-width="200" offset-x="offset-x">
-          <template v-slot:activator="{ on }">
-            <v-btn v-on="on" icon="icon">
-              <v-icon>mdi-account-circle</v-icon>
-            </v-btn>
-          </template>
-          <v-card>
-            <v-list>
-              <v-list-item>
-                <v-list-item-content>
-                  <v-list-item-title>{{ currentUser.username }}
-                    <p>Welcome back!</p>
-                  </v-list-item-title>
-                </v-list-item-content>
-              </v-list-item>
-              <v-list-item>
-                <Settings></Settings>
-              </v-list-item>
-              <v-list-item>
-                <v-switch
-                    label="Dark mode"
-                    hide-details
-                    v-model="darkMode"
-                    @change="(v) => changeMode(v)"
-                ></v-switch>
-              </v-list-item>
-            </v-list>
-            <v-card-actions>
-              <v-spacer></v-spacer>
-              <v-btn icon="icon" @click="logout()">
-                <v-icon>mdi-exit-to-app</v-icon>
-              </v-btn>
-            </v-card-actions>
-          </v-card>
-        </v-menu>
-      </v-app-bar>
-      <v-main id="v-main-content">
-        <v-container class="router-container pa-0" fluid fill-height>
-          <v-layout align-start="align-start">
-            <v-flex text-xs="text-xs">
-              <router-view></router-view>
-            </v-flex>
-          </v-layout>
-        </v-container>
-      </v-main>
-      <v-footer color="primary" app inset>
-        <span class="white--text">
-          &copy; DKFZ 2018 - DKFZ 2026 | {{ commonData.version }}
-        </span>
-      </v-footer>
-    </v-app>
-  </div>
-</template>
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import { useTheme } from 'vuetify'
+import { loadCommonData, type CommonData } from '@/api/commonData'
+import { sessionExpired } from '@/api/http'
+import { useAuthStore } from '@/stores/auth'
+import { THEME_DARK, THEME_LIGHT } from '@/utils/theme'
+import { icons } from '@/utils/icons'
+import NotificationHost from '@/components/NotificationHost.vue'
 
+const auth = useAuthStore()
+const theme = useTheme()
+const route = useRoute()
+const commonData = ref<CommonData>({})
 
-<script lang="ts">
-import Vue from "vue";
-import request from "@/request";
-import kaapanaApiService from "@/common/kaapanaApi.service";
+const darkMode = computed({
+  get: () => theme.global.name.value === THEME_DARK,
+  set: (dark: boolean) => {
+    theme.global.name.value = dark ? THEME_DARK : THEME_LIGHT
+    const settings = readSettings()
+    localStorage.setItem('settings', JSON.stringify({ ...settings, darkMode: dark }))
+  },
+})
 
-import { mapGetters } from "vuex";
-import { LOGIN, LOGOUT, CHECK_AUTH } from "@/store/actions.type";
-import {CHECK_AVAILABLE_WEBSITES, LOAD_COMMON_DATA} from '@/store/actions.type';
+function readSettings(): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(localStorage.getItem('settings') || '{}')
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    return {}
+  }
+}
 
+function applySettings() {
+  theme.global.name.value = readSettings().darkMode === true ? THEME_DARK : THEME_LIGHT
+}
 
-export default Vue.extend({
-  name: 'App',
-  data: () => ({
-    drawer: true,
-    darkMode: 'darkMode' in localStorage ? JSON.parse(localStorage['darkMode']) : false,
-    federatedBackendAvailable: false,
-    staticWebsiteAvailable: false
-  }),
-  computed: {
-    ...mapGetters(['currentUser', 'isAuthenticated', 'commonData']),
+function onStorage(event: StorageEvent) {
+  if (event.key === 'settings') applySettings()
+}
+
+applySettings()
+
+watch(
+  () => route.meta.title,
+  (title) => {
+    document.title = title ? `${title} · Kaapana Maintenance` : 'Kaapana Maintenance'
   },
-  methods: {
-    changeMode(v: boolean) {
-      this.darkMode = v
-      localStorage['darkMode'] = JSON.stringify(v)
-      this.$vuetify.theme.dark = v
-    },
-    login() {
-      this.$store
-          .dispatch(LOGIN)
-          .then(() => this.$router.push({name: 'home'}));
-    },
-    logout() {
-      this.$store.dispatch(LOGOUT)
-    }
-  },
-  beforeCreate() {
-    this.$store.dispatch(CHECK_AVAILABLE_WEBSITES)
-    this.$store.dispatch(LOAD_COMMON_DATA)
-  },
-  mounted() {
-    this.$vuetify.theme.dark = this.darkMode
-    request.get('/traefik/api/http/routers').then((response: { data: {} }) => {
-      this.federatedBackendAvailable = kaapanaApiService.checkUrl(response.data, '/kaapana-backend')
-    }).catch((error: any) => {
-      console.log('Something went wrong with traefik', error)
-    })
-    request.get('/traefik/api/http/routers').then((response: { data: {} }) => {
-      this.staticWebsiteAvailable = kaapanaApiService.checkUrl(response.data, '/static-website-browser')
-    }).catch((error: any) => {
-      console.log('Something went wrong with traefik', error)
-    })
-  },
-  onIdle() {
-    console.log("checking", this.$store.getters.isAuthenticated);
-    this.$store
-        .dispatch(CHECK_AUTH)
-        .then(() => {
-      console.log("still online");
-    })
-    .catch((err: any) => {
-      console.log("reloading");
-      location.reload();
-      // this.$router.push({ name: 'home' });
-      // this.$store.dispatch(LOGOUT).then(() => {
-      //   this.$router.push({ name: 'home' });
-      // });
-    });
-  },
-});
+  { immediate: true },
+)
+
+onMounted(async () => {
+  window.addEventListener('storage', onStorage)
+  void auth.checkAuth()
+  try {
+    commonData.value = await loadCommonData()
+  } catch {
+    commonData.value = {}
+  }
+})
+onBeforeUnmount(() => window.removeEventListener('storage', onStorage))
+
+function reload() {
+  window.location.reload()
+}
 </script>
 
-<style lang='scss'>
-$kaapana-blue: rgba(0, 71, 156, 0.95);
-$kaapana-green: #ff7a20;
+<template>
+  <v-app>
+    <v-app-bar color="primary" density="compact" flat>
+      <v-app-bar-title>
+        <span data-testid="app-title">{{ commonData.name ?? 'Kaapana' }}</span>
+        <span class="text-medium-emphasis"> · Maintenance</span>
+      </v-app-bar-title>
+      <template #extension>
+        <v-tabs color="on-primary" density="compact" aria-label="Sections">
+          <v-tab :to="{ name: 'platforms' }" :prepend-icon="icons.platform">Platforms</v-tab>
+          <v-tab :to="{ name: 'extensions' }" :prepend-icon="icons.extensions">Extensions</v-tab>
+        </v-tabs>
+      </template>
+      <v-menu v-if="auth.user" :close-on-content-click="false" location="bottom end">
+        <template #activator="{ props }">
+          <v-btn
+            v-bind="props"
+            :icon="icons.account"
+            aria-label="Account"
+            data-testid="account-menu"
+          />
+        </template>
+        <v-card min-width="240">
+          <v-card-text>
+            <div class="text-subtitle-1" data-testid="username">{{ auth.user.username }}</div>
+            <v-switch
+              v-model="darkMode"
+              label="Dark mode"
+              color="primary"
+              hide-details
+              density="compact"
+              class="mt-2"
+            />
+          </v-card-text>
+          <v-card-actions>
+            <v-spacer />
+            <v-btn
+              :prepend-icon="icons.logout"
+              variant="text"
+              data-testid="logout"
+              @click="auth.logout()"
+            >
+              Log out
+            </v-btn>
+          </v-card-actions>
+        </v-card>
+      </v-menu>
+    </v-app-bar>
 
+    <v-main>
+      <v-container class="page py-6">
+        <v-alert
+          v-if="sessionExpired"
+          type="warning"
+          variant="tonal"
+          class="mb-4"
+          data-testid="session-expired"
+        >
+          Your session has expired. Reload the page to sign in again.
+          <template #append>
+            <v-btn variant="text" :prepend-icon="icons.refresh" @click="reload">Reload</v-btn>
+          </template>
+        </v-alert>
+        <router-view />
+      </v-container>
+    </v-main>
+
+    <v-footer app class="text-caption text-medium-emphasis justify-center" data-testid="footer">
+      © DKFZ 2018 – {{ new Date().getFullYear()
+      }}<template v-if="commonData.version"> | {{ commonData.version }}</template>
+    </v-footer>
+
+    <NotificationHost />
+  </v-app>
+</template>
+
+<style>
 #app {
-  font-family: "Avenir", Helvetica, Arial, sans-serif;
-  font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  text-align: center;
-  font-size: 14px;
-  line-height: 1.42857143;
-  color: #333;
+  font-family: Roboto, sans-serif;
 }
-
-.ta-center {
-  text-align: center;
-}
-// Example of colors
-.kaapana-blue {
-  color: $kaapana-blue
-}
-
-.kaapana-iframe-container {
-  height: calc(100vh - 105px);
-}
-
-.kaapana-headline {
-  font-size: 24px;
-  font-weight: 300px;
-}
-
-.kaapana-page-link {
-  color: black;
-  text-decoration: none;
-}
-
-.kaapana-card-prop {
-  padding: 10px;
-}
-
-.kaapana-intro-header {
-  position: relative;
-}
-
-.kaapana-intro-header .kaapana-intro-image {
-  padding-top: 10px;
-  padding-bottom: 10px;
-  //color: white;
-  text-align: center;
-  min-height: calc(100vh - 105px);
-  //background: DeepSkyBlue;
-  background-size: cover;
-}
-
-.pa-0 {
-  padding: 0;
+.page {
+  max-width: 1600px;
 }
 </style>

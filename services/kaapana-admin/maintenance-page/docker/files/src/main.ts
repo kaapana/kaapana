@@ -1,26 +1,13 @@
-import 'babel-polyfill'
-import Vue from 'vue'
-import App from './App.vue'
-import router from './routes'
-import store from './store'
+import { createApp } from 'vue'
+import { createPinia } from 'pinia'
+import router from './router'
 import vuetify from './plugins/vuetify'
-import IdleVue from 'idle-vue'
+import App from './App.vue'
 
-const eventsHub = new Vue()
+import '@fontsource/roboto/300.css'
+import '@fontsource/roboto/400.css'
+import '@fontsource/roboto/500.css'
+import 'vuetify/styles'
+import '@mdi/font/css/materialdesignicons.css'
 
-Vue.use(IdleVue, {
-  eventEmitter: eventsHub,
-  // idleTime: 240000, //every 6 minute
-  idleTime: 1900000, //after ~30 minute
-  //idleTime: 190000, //every ~30 minute
-  events: ['keydown', 'mousedown', 'touchstart']
-})
-
-Vue.config.productionTip = true;
-
-new Vue({
-  router,
-  store,
-  vuetify,
-  render: (h) => h(App),
-}).$mount('#app');
+createApp(App).use(createPinia()).use(router).use(vuetify).mount('#app')

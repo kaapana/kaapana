@@ -331,7 +331,7 @@ opa_policy_tests:
 # UI e2e Tests (mock-backed Playwright, no platform)
 ##############################################
 # One matrix job per frontend app; each suite starts its app on its own fixed
-# port (4300-4314, see each app's playwright.config.ts). An APP entry
+# port (4300-4315, see each app's playwright.config.ts). An APP entry
 # containing a slash is the app's directory; any other names services/*/$APP.
 ui_e2e_tests:
   extends: .test_template
@@ -360,6 +360,7 @@ ui_e2e_tests:
           - base-ui
           - project-management-ui
           - services/applications/collabora/docker/wopi/files/ui
+          - maintenance-page
   script:
     - |
       case "$APP" in

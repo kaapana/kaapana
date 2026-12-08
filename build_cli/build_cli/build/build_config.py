@@ -22,6 +22,7 @@ class BuildConfig(BaseModel):
     no_login: bool = False
     plain_http: bool = False
     docker_io_mirrors: list[str] = Field(default_factory=list)
+    github_token: str | None = None
 
     # Executables
     helm_executable: str = "helm"
@@ -191,6 +192,7 @@ class BuildConfig(BaseModel):
             exclude={
                 "registry_username",
                 "registry_password",
+                "github_token",
                 "cache_to_username",
                 "cache_to_password",
                 "cache_from_username",

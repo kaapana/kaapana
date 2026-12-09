@@ -1,5 +1,7 @@
 # !!! DEPRECATION WARNING: Local Operators are deprecated and will be replaced with operators that run in Kubernetes pods in the next release v0.7.0.
 # If you have a custom Local Operator, it should be migrated to a processing container based operator.
+import contextlib
+import html
 import json
 import logging
 import os
@@ -11,6 +13,7 @@ from typing import Any, Dict, List, Union
 import pydicom
 import pytz
 import requests
+from airflow.models import Variable
 from dateutil import parser
 from kaapana.operators.HelperCaching import cache_operator_output
 from kaapana.operators.KaapanaPythonBaseOperator import KaapanaPythonBaseOperator
@@ -105,6 +108,7 @@ class LocalDcm2JsonOperator(KaapanaPythonBaseOperator):
         )
         # Fetched once per task run; every series of the run is resolved against it.
         self._projects = self._fetch_projects()
+        self._notified_external_ids = set()
 
         run_dir: Path = Path(self.airflow_workflow_dir, kwargs["dag_run"].run_id)
         batch_folders: List[Path] = list((run_dir / self.batch_name).glob("*"))
@@ -219,21 +223,73 @@ class LocalDcm2JsonOperator(KaapanaPythonBaseOperator):
             logger.warning(f"Could not fetch projects; every series goes to the default project: {e}")
             return []
 
-    def _resolve_project_short_id(self, identifier: str) -> Union[str, None]:
+    def _matching_projects(self, identifier: str) -> List[Dict]:
         """
-        Map the value a sender wrote into ClinicalTrialProtocolID to a project short_id.
+        The projects the value a sender wrote into ClinicalTrialProtocolID addresses.
 
         In RACOON the tag carries the study shortcode, which sites store as the project's
         external_id, so name and short_id stay untouched. A short_id or name is accepted as
         well so data from other Kaapana instances still routes. Archived projects are ignored.
+        The first key any project matches decides. Names and short ids are unique, so only
+        an external_id that several projects share returns more than one project.
         """
+        active = [p for p in self._projects if not p.get("is_archived")]
         for key in ("external_id", "short_id", "name"):
-            for project in self._projects:
-                if project.get("is_archived"):
-                    continue
-                if project.get(key) and str(project[key]) == identifier:
-                    return project["short_id"]
-        return None
+            matches = [p for p in active if p.get(key) and str(p[key]) == identifier]
+            if matches:
+                return matches
+        return []
+
+    def _notify_ambiguous_external_id(self, identifier: str, matches: List[Dict]) -> None:
+        """
+        Notify the admin project's members that an external_id matches several projects.
+        At most once a day per value, remembered in an Airflow Variable, because one
+        shipment is processed in many runs; after a failed send the next run tries again.
+        Errors are only logged: ingest goes on.
+        """
+        if identifier in self._notified_external_ids:
+            return
+        self._notified_external_ids.add(identifier)
+        today = datetime.now(pytz.timezone(TIMEZONE)).date().isoformat()
+        variable = f"dcm2json_ambiguous_external_id_notified_{identifier}"
+        claimed = False
+        try:
+            if Variable.get(variable, default_var=None) == today:
+                return
+            # Set before sending, so parallel runs rarely send it twice.
+            Variable.set(variable, today)
+            claimed = True
+            admin_project = next(
+                p
+                for p in self._projects
+                if p.get("short_id") == self.admin_project_short_id
+            )
+            # The bell renders the description as HTML and the title as text.
+            names = ", ".join(f"'{html.escape(p['name'])}'" for p in matches)
+            # Posted directly rather than through kaapanapy's NotificationService,
+            # which sets no timeout: a hanging service would stall ingest.
+            response = requests.post(
+                f"http://notification-service.{SERVICES_NAMESPACE}.svc:80"
+                f"/v2/{admin_project['id']}",
+                json={
+                    "topic": "Ambiguous external ID",
+                    "title": f"External ID '{identifier}' matches {len(matches)} projects",
+                    "description": (
+                        f"Projects {names} all have the external ID "
+                        f"'{html.escape(identifier)}', so incoming series that name it "
+                        f"go to the admin project. Give each project its own external ID."
+                    ),
+                    "icon": "mdi-alert",
+                    "link": "/web/system/projects",
+                },
+                timeout=30,
+            )
+            response.raise_for_status()
+        except Exception as e:
+            if claimed:
+                with contextlib.suppress(Exception):
+                    Variable.delete(variable)
+            logger.warning(f"Could not send the notification about '{identifier}': {e}")
 
     def _sanitize_project_and_dataset(
         self, metadata, default_project_short_id: str = "", default_dataset: str = None
@@ -272,9 +328,18 @@ class LocalDcm2JsonOperator(KaapanaPythonBaseOperator):
             requested_project = requested_project[3:]  # legacy Kaapana AE-title prefix
 
         if requested_project:
-            resolved = self._resolve_project_short_id(requested_project)
-            if resolved is not None:
-                sanitized_project_id = resolved
+            matches = self._matching_projects(requested_project)
+            if len(matches) == 1:
+                sanitized_project_id = matches[0]["short_id"]
+            elif matches:
+                # Taking one of them would pick a project by list order, and its
+                # members would see data meant for another project.
+                names = ", ".join(f"'{p['name']}'" for p in matches)
+                logger.warning(
+                    f"Projects {names} all have external_id '{requested_project}'; "
+                    f"assigning to project '{sanitized_project_id}'."
+                )
+                self._notify_ambiguous_external_id(requested_project, matches)
             else:
                 logger.warning(
                     f"No project has external_id/short_id/name '{requested_project}'; "

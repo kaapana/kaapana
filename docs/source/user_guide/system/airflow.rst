@@ -173,7 +173,7 @@ The zip file must first be uploaded via the :ref:`Data Upload<data_upload>`.
 
 The DAG will extract the zip file and send all DICOM files to the internal ctp server.
 Before sending, it writes the selected project's external ID (or its short ID) into :code:`ClinicalTrialProtocolID (0012,0020)` and :code:`kp-<dataset-name>` into :code:`ClinicalTrialSponsorName (0012,0010)`.
-The series are assigned to the selected project and added to the dataset with the entered name.
+The series are assigned to the selected project and added to the dataset with the entered name, unless another project has the same external ID: then they go to the _admin_ project.
 
 The ctp server will trigger DAGs :ref:`service-process-incoming-dcm<service_process_incoming_dcm>`.
 
@@ -204,6 +204,7 @@ service-process-incoming-dcm
 This DAG is triggered automatically whenever data is sent to the DICOM receiver of the platform.
 It processes incoming DICOM data and performs the following tasks:
 
+* Assign each series to the project whose external ID, short ID or name is in :code:`ClinicalTrialProtocolID (0012,0020)`. A series that names no project, or an external ID that several projects share, goes to the _admin_ project only. For a shared external ID the members of the _admin_ project also get a notification, at most once a day.
 * Collect metadata from the DICOM files and store it the project index in OpenSearch. (This steps is also done for the _admin_ project.)
 * Store the DICOM files in the internal PACS.
 * Create series-project mappings for all incoming series to the associated project. (This steps is also done for the _admin_ project.)

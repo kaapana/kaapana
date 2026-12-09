@@ -111,6 +111,106 @@ def test_upload_dataset_name_replaces_shortcode(op, sponsor, protocol, dataset, 
     assert result["00120020 ClinicalTrialProtocolID_keyword"] == project
 
 
+SHARED_SHORTCODE_PROJECTS = [
+    {"id": "uuid-admin", "short_id": "admin", "name": "admin"},
+    {"id": "uuid-a", "short_id": "aaa111", "external_id": "S&1", "name": "study-a"},
+    {"id": "uuid-b", "short_id": "bbb222", "external_id": "S&1", "name": "study-b"},
+]
+MODULE = "kaapana.operators.LocalDcm2JsonOperator"
+
+
+class FakeVariables:
+    def __init__(self):
+        self.values = {}
+
+    def get(self, key, default_var=None):
+        return self.values.get(key, default_var)
+
+    def set(self, key, value):
+        self.values[key] = value
+
+    def delete(self, key):
+        self.values.pop(key, None)
+
+
+def new_run(op):
+    """State a fresh task run starts with."""
+    op._projects = SHARED_SHORTCODE_PROJECTS
+    op._notified_external_ids = set()
+
+
+def route(op, protocol="S&1"):
+    metadata = {"00120020 ClinicalTrialProtocolID_keyword": protocol}
+    return op._sanitize_project_and_dataset(metadata)
+
+
+def test_shared_shortcode_goes_to_admin_and_notifies_once_a_day(op):
+    variables = FakeVariables()
+    with patch(f"{MODULE}.Variable", variables), patch(f"{MODULE}.requests") as requests:
+        new_run(op)
+        result = route(op)
+        assert result["00120020 ClinicalTrialProtocolID_keyword"] == "admin"
+        assert result["RequestedClinicalTrialProtocolID_keyword"] == "S&1"
+        assert requests.post.call_count == 1
+        url = requests.post.call_args.args[0]
+        body = requests.post.call_args.kwargs["json"]
+        assert url.endswith("/v2/uuid-admin")
+        assert requests.post.call_args.kwargs["timeout"]
+        # The bell shows the title as text and the description as HTML.
+        assert body["title"] == "External ID 'S&1' matches 2 projects"
+        assert "'S&amp;1'" in body["description"]
+        assert "'study-a', 'study-b'" in body["description"]
+
+        # A second series of the same run, and a later run the same day, send nothing.
+        route(op)
+        new_run(op)
+        route(op)
+        assert requests.post.call_count == 1
+
+        # On the next day it is sent again.
+        (key,) = variables.values
+        variables.values[key] = "2000-01-01"
+        new_run(op)
+        route(op)
+        assert requests.post.call_count == 2
+
+
+def test_failed_notification_keeps_routing_and_is_retried(op):
+    variables = FakeVariables()
+    with patch(f"{MODULE}.Variable", variables), patch(f"{MODULE}.requests") as requests:
+        requests.post.side_effect = RuntimeError("notification-service down")
+        new_run(op)
+        result = route(op)
+        assert result["00120020 ClinicalTrialProtocolID_keyword"] == "admin"
+        assert variables.values == {}
+
+        requests.post.side_effect = None
+        new_run(op)
+        route(op)
+        assert requests.post.call_count == 2
+
+
+def test_shared_shortcode_in_a_project_run_goes_to_that_project(op):
+    with patch(f"{MODULE}.Variable", FakeVariables()), patch(f"{MODULE}.requests"):
+        new_run(op)
+        metadata = {"00120020 ClinicalTrialProtocolID_keyword": "S&1"}
+        result = op._sanitize_project_and_dataset(
+            metadata, default_project_short_id="ccc333"
+        )
+    assert result["00120020 ClinicalTrialProtocolID_keyword"] == "ccc333"
+
+
+def test_archived_duplicate_does_not_count(op):
+    op._projects = [
+        {**SHARED_SHORTCODE_PROJECTS[1], "is_archived": True},
+        SHARED_SHORTCODE_PROJECTS[2],
+    ]
+    op._notified_external_ids = set()
+    metadata = {"00120020 ClinicalTrialProtocolID_keyword": "S&1"}
+    result = op._sanitize_project_and_dataset(metadata)
+    assert result["00120020 ClinicalTrialProtocolID_keyword"] == "bbb222"
+
+
 def read_ct():
     ct_path = RUN_DIR / BATCH_NAME / "ct" / OPERATOR_OUT_DIR / "ct.json"
     with open(ct_path, "r") as fp:

@@ -192,7 +192,15 @@ const kaapanaBackendGetDags = async function (onlyDagNames: boolean = true, incl
     }
 };
 
+// What failed, followed by the reason the backend gave when it gave one as text
+// (FastAPI's `detail`, e.g. a 409 for an external ID another project already uses).
+const failureMessage = function (what: string, error: unknown): string {
+    const detail = axios.isAxiosError(error) ? error.response?.data?.detail : undefined;
+    return typeof detail === 'string' ? `${what}: ${detail}` : `${what}.`;
+};
+
 export {
+    failureMessage,
     aiiApiGet,
     aiiApiPost,
     aiiApiPut,

@@ -266,7 +266,7 @@ Choose the tab that matches how you build: **Remote Registry** for a normal buil
       | Installer will be available in ``kaapana/build/microk8s-offline-installer``
       | Tarball will be available in ``kaapana/build/kaapana-admin-chart/kaapana-admin-chart-<version>-images.tar``
 
-      | To bundle AI model weights into the container images themselves, so they are already present on the offline machine, add the ``--include-model-weights`` flag (or set ``INCLUDE_MODEL_WEIGHTS=true`` in your ``.env``) to the command above.
+      | To bundle AI model weights into the container images themselves, so they are already present on the offline machine, add the ``--include-model-weights`` flag (or set ``INCLUDE_MODEL_WEIGHTS=true`` in your ``.env``) to the command above. The build fails if one of these weights cannot be downloaded.
 
 
 This takes usually (depending on your hardware) around 1h.

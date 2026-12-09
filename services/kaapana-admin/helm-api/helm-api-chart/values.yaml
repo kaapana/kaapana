@@ -1,5 +1,8 @@
 ---
+# The dev-files volume is created in the admin namespace.
+admin: true
 global:
+  dev_files: false
   registry_url: ""
 
 kaapana_database:

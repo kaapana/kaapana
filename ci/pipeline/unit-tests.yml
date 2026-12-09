@@ -190,6 +190,10 @@ service_tests:
       when: on_success
       variables:
         SERVICE_ROOT: services/applications/collabora/docker/wopi/files
+    - if: '"$[[ inputs.exec_unit_tests ]]" == "true" && $SERVICE == "helm-api"'
+      when: on_success
+      variables:
+        SERVICE_ROOT: services/kaapana-admin/helm-api/docker/files
     - when: never
   parallel:
     matrix:
@@ -199,6 +203,7 @@ service_tests:
           - dicom-web-filter
           - kaapana-backend
           - collabora-wopi
+          - helm-api
   script:
     - pip install -r $KAAPANA_DIR/$SERVICE_ROOT/tests/requirements.txt
     - pytest $KAAPANA_DIR/$SERVICE_ROOT/tests --junitxml=service_report.xml

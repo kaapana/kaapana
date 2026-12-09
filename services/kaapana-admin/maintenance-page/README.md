@@ -19,20 +19,19 @@ Vue 3, Vuetify 3 and Vite, like the other Kaapana UIs. The app lives in
 
 The page must work when the platform is not running, so it never calls
 anything that assumes `kaapana-backend` or a project is reachable. That rules
-out `base-ui`'s `useAuthStore`, `useProjectStore` and `httpClient`: they
-resolve a project from the URL and call the admin API and
-`/kaapana-backend/oidc-logout`. Everything else in `base-ui` is a plain,
-stateless utility with no such assumption, so the page depends on
-`@kaapana/base-ui` (the same `file:` dependency every other Kaapana UI uses)
-for:
+out `base-ui`'s `useProjectStore` and `httpClient`: they resolve a project
+from the URL and call the admin API. `useAuthStore` itself only calls
+`/oauth2/userinfo`, which this page needs anyway, so it is used as-is — only
+its `logout` is overridden, since that one goes to `/kaapana-backend/oidc-logout`
+(see Auth below). The page depends on `@kaapana/base-ui` (the same `file:`
+dependency every other Kaapana UI uses) for:
 
 - `createKaapanaVuetify` for the theme, dark mode, fonts and notification
   styles (`src/plugins/vuetify.ts`) — no more hand-copied palette.
 - `kaapanaIcons` for every icon name this page shares with the rest of the
   platform (`src/utils/icons.ts`, re-exported alongside the page's own
   `maintenanceIcons`).
-- `AuthService.getToken()` for the actual `/oauth2/userinfo` call
-  (`src/stores/auth.ts`) — see Auth below.
+- `useAuthStore` for sign-in state — see Auth below.
 
 What the page still talks to directly:
 
@@ -63,14 +62,21 @@ An e2e test checks that the page calls nothing else.
 
 ## Auth
 
-A local Pinia store (`src/stores/auth.ts`) calls `base-ui`'s
-`AuthService.getToken()` for `/oauth2/userinfo`, but keeps its own store shape
-(`user` is `null`, not `{}`, when signed out) and its own `logout()`: through
-`oauth2-proxy` to the Keycloak logout, not `base-ui`'s
-`AuthService.logout()`, which goes to `/kaapana-backend/oidc-logout` — a
-platform service this page cannot rely on. The old 30-minute idle reload is
-gone. When a request returns 401, or HTML instead of JSON (the login page),
-the page shows a "session expired" notice with a reload button.
+The page uses `base-ui`'s `useAuthStore` directly (`checkAuth()`,
+`isAuthenticated`, `user`) — no local wrapper. The one override is `logout`:
+`App.vue` defines its own, through `oauth2-proxy` to the Keycloak logout,
+instead of calling `base-ui`'s `AuthService.logout()`, which goes to
+`/kaapana-backend/oidc-logout` — a platform service this page cannot rely on.
+The old 30-minute idle reload is gone. When a request returns 401, or HTML
+instead of JSON (the login page), the page shows a "session expired" notice
+with a reload button.
+
+`vite.config.ts` lists `vue`, `vuetify`, `pinia`, `axios` and
+`@kyvg/vue3-notification` under `resolve.dedupe`. Without it, `base-ui`'s own
+copies of those packages (pulled in through its `file:` dependency) end up as
+a second, separate instance from this page's own copies — harmless for plain
+functions and constants, but `useAuthStore()` then runs against a different
+Pinia than the one `createPinia()` set up here, which throws at startup.
 
 ## Code
 
@@ -82,7 +88,7 @@ the page shows a "session expired" notice with a reload button.
 | `src/utils/charts.ts`          | Status, labels and parameter handling of the kube-helm chart list.        |
 | `src/components/`              | Confirm, parameter, registry and failure dialogs, status, actions.        |
 | `src/api/`                     | `kube-helm` calls, `commonData.json`, the axios instance.                 |
-| `src/stores/`                  | Auth and notifications.                                                   |
+| `src/stores/`                  | Notifications (auth is `base-ui`'s `useAuthStore`).                       |
 | `tests/e2e/`                   | Playwright suite against a mocked backend.                                |
 
 ## Develop and test
@@ -96,6 +102,22 @@ npx playwright test   # e2e suite on port 4315
 ```
 
 CI runs the suite in the `ui_e2e_tests` matrix (`maintenance-page`).
+
+## Access
+
+`auth-check`'s OPA policy (`auth-backend-chart/files/data.rego`) denies by
+default and only grants the `admin` role a catch-all `^/.*`. Neither `user`
+nor `project-manager` is granted `/maintenance` or the unscoped
+`/kube-helm-api/platforms`, `/extensions`, `/helm-install-chart`,
+`/helm-delete-chart`, `/update-extensions` or `/available-platforms`, so a
+signed-in non-admin gets a 403 at the ingress before reaching this page or
+kube-helm at all — the frontend does not need its own role check.
+
+The page has no entry in the portal's menu: its Ingress carries no
+`kaapana.ai/ui.*` annotations (`maintenance-page-chart/templates/service.yaml`),
+the only thing `portal-api`'s menu discovery looks for. Adding them would
+need no backend change — the menu's own `checkAuthR` visibility check reads
+the same policy data, so an entry would already come out admin-only.
 
 ## Known backend issues
 

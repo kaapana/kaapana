@@ -2,12 +2,20 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useTheme } from 'vuetify'
-import { KAAPANA_THEME_DARK, KAAPANA_THEME_LIGHT } from '@kaapana/base-ui'
+import { KAAPANA_THEME_DARK, KAAPANA_THEME_LIGHT, useAuthStore } from '@kaapana/base-ui'
 import { loadCommonData, type CommonData } from '@/api/commonData'
 import { sessionExpired } from '@/api/http'
-import { useAuthStore } from '@/stores/auth'
 import { kaapanaIcons, maintenanceIcons } from '@/utils/icons'
 import NotificationHost from '@/components/NotificationHost.vue'
+
+// base-ui's own AuthService.logout() goes to /kaapana-backend/oidc-logout,
+// which this page cannot rely on being reachable — the whole point of this
+// page is to still work while kaapana-backend is down or not yet installed.
+// oauth2-proxy itself always answers, so sign out through it instead.
+const LOGOUT_URL = `/oauth2/sign_out?rd=${encodeURIComponent('/auth/realms/kaapana/protocol/openid-connect/logout')}`
+function logout() {
+  window.location.href = LOGOUT_URL
+}
 
 const auth = useAuthStore()
 const theme = useTheme()
@@ -54,7 +62,7 @@ watch(
 
 onMounted(async () => {
   window.addEventListener('storage', onStorage)
-  void auth.checkAuth()
+  auth.checkAuth().catch(() => {})
   try {
     commonData.value = await loadCommonData()
   } catch {
@@ -91,7 +99,7 @@ function reload() {
         <span data-testid="app-title">{{ commonData.name ?? 'Kaapana' }}</span>
         <span class="text-medium-emphasis"> · Maintenance</span>
       </v-app-bar-title>
-      <v-menu v-if="auth.user" :close-on-content-click="false" location="bottom end">
+      <v-menu v-if="auth.isAuthenticated" :close-on-content-click="false" location="bottom end">
         <template #activator="{ props }">
           <v-btn
             v-bind="props"
@@ -118,7 +126,7 @@ function reload() {
               :prepend-icon="kaapanaIcons.logout"
               variant="text"
               data-testid="logout"
-              @click="auth.logout()"
+              @click="logout()"
             >
               Log out
             </v-btn>

@@ -218,29 +218,29 @@ PARAMETERS: list[WorkflowParameter] = [
 
 DEFINITION = """
 # dag.py content of a python file
-    from airflow import DAG
-    from airflow.operators.bash import BashOperator
-    from datetime import datetime
+from airflow import DAG
+from airflow.operators.bash import BashOperator
+from datetime import datetime
 
-    default_args = {
-        'owner': 'airflow',
-        'start_date': datetime(2023, 1, 1),
-        'retries': 1,
-    }
-    with DAG('segmentation_workflow', default_args=default_args, schedule_interval=None) as dag:
-        preprocess = BashOperator(
-            task_id='preprocess',
-            bash_command='echo Preprocessing data...'
-        )
-        segment = BashOperator(
-            task_id='segment',
-            bash_command='echo Segmenting organs...'
-        )
-        postprocess = BashOperator(
-            task_id='postprocess',
-            bash_command='echo Postprocessing results...'
-        )
-        preprocess >> segment >> postprocess
+default_args = {
+    'owner': 'airflow',
+    'start_date': datetime(2023, 1, 1),
+    'retries': 1,
+}
+with DAG('{{ dag_id }}', default_args=default_args, schedule_interval=None) as dag:
+    preprocess = BashOperator(
+        task_id='preprocess',
+        bash_command='echo Preprocessing data...'
+    )
+    segment = BashOperator(
+        task_id='segment',
+        bash_command='echo Segmenting organs...'
+    )
+    postprocess = BashOperator(
+        task_id='postprocess',
+        bash_command='echo Postprocessing results...'
+    )
+    preprocess >> segment >> postprocess
 """
 
 PREDETERMINED_WORKFLOWS = [

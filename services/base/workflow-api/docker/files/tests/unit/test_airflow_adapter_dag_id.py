@@ -122,3 +122,24 @@ async def test_only_the_dag_id_placeholder_is_replaced(adapter, tmp_path):
 
     dag_id = f"{workflow_id}_inc1"
     assert (tmp_path / f"{dag_id}.py").read_text() == f'DAG("{dag_id}")\nDAG("{dag_id}")\n' + untouched
+
+
+@pytest.mark.asyncio
+async def test_valid_definition_with_placeholder_is_accepted(adapter):
+    await adapter.validate_definition('dag = DAG(dag_id="{{ dag_id }}")\n')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "definition,message",
+    [
+        ('dag = DAG(dag_id="seg")\n', "placeholder"),
+        ('dag = DAG(dag_id="{{ dag_id }}"\n', "not valid Python"),
+    ],
+    ids=["missing-placeholder", "syntax-error"],
+)
+async def test_invalid_definition_is_rejected(adapter, tmp_path, definition, message):
+    dag_folder_before = set(tmp_path.rglob("*"))
+    with pytest.raises(ValueError, match=message):
+        await adapter.validate_definition(definition)
+    assert set(tmp_path.rglob("*")) == dag_folder_before

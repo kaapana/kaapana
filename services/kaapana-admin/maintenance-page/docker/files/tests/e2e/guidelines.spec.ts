@@ -24,9 +24,21 @@ test('the platform typeface and theme roles are in effect', async ({ page }) => 
 test('the view stays within a readable width on a wide display', async ({ page }) => {
   await page.setViewportSize({ width: 2560, height: 1200 })
   await openView(page)
+  // v-main reserves the drawer's width as its own left padding rather than
+  // shrinking its box, so the content frame is the padded-in rect, not .v-main
+  // itself.
+  const content = await page.locator('.v-main').evaluate((main) => {
+    const rect = main.getBoundingClientRect()
+    const style = getComputedStyle(main)
+    const left = rect.left + parseFloat(style.paddingLeft)
+    const right = rect.right - parseFloat(style.paddingRight)
+    return { left, right }
+  })
   const box = (await page.locator('.v-main .v-container').boundingBox())!
   expect(box.width).toBeLessThanOrEqual(1600)
-  expect(Math.abs(box.x - (2560 - box.width - box.x))).toBeLessThan(2)
+  const leftGap = box.x - content.left
+  const rightGap = content.right - (box.x + box.width)
+  expect(Math.abs(leftGap - rightGap)).toBeLessThan(2)
 })
 
 for (const section of ['platforms', 'extensions'] as const) {

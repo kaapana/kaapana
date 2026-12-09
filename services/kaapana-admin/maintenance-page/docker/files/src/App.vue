@@ -2,22 +2,23 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useTheme } from 'vuetify'
+import { KAAPANA_THEME_DARK, KAAPANA_THEME_LIGHT } from '@kaapana/base-ui'
 import { loadCommonData, type CommonData } from '@/api/commonData'
 import { sessionExpired } from '@/api/http'
 import { useAuthStore } from '@/stores/auth'
-import { THEME_DARK, THEME_LIGHT } from '@/utils/theme'
-import { icons } from '@/utils/icons'
+import { kaapanaIcons, maintenanceIcons } from '@/utils/icons'
 import NotificationHost from '@/components/NotificationHost.vue'
 
 const auth = useAuthStore()
 const theme = useTheme()
 const route = useRoute()
 const commonData = ref<CommonData>({})
+const rail = ref(false)
 
 const darkMode = computed({
-  get: () => theme.global.name.value === THEME_DARK,
+  get: () => theme.global.name.value === KAAPANA_THEME_DARK,
   set: (dark: boolean) => {
-    theme.global.name.value = dark ? THEME_DARK : THEME_LIGHT
+    theme.global.name.value = dark ? KAAPANA_THEME_DARK : KAAPANA_THEME_LIGHT
     const settings = readSettings()
     localStorage.setItem('settings', JSON.stringify({ ...settings, darkMode: dark }))
   },
@@ -33,7 +34,8 @@ function readSettings(): Record<string, unknown> {
 }
 
 function applySettings() {
-  theme.global.name.value = readSettings().darkMode === true ? THEME_DARK : THEME_LIGHT
+  theme.global.name.value =
+    readSettings().darkMode === true ? KAAPANA_THEME_DARK : KAAPANA_THEME_LIGHT
 }
 
 function onStorage(event: StorageEvent) {
@@ -68,22 +70,32 @@ function reload() {
 
 <template>
   <v-app>
+    <v-navigation-drawer permanent :rail="rail" :mobile-breakpoint="0">
+      <v-list density="compact" nav aria-label="Sections">
+        <v-list-item
+          :to="{ name: 'platforms' }"
+          :prepend-icon="maintenanceIcons.platform"
+          title="Platforms"
+        />
+        <v-list-item
+          :to="{ name: 'extensions' }"
+          :prepend-icon="maintenanceIcons.extensions"
+          title="Extensions"
+        />
+      </v-list>
+    </v-navigation-drawer>
+
     <v-app-bar color="primary" density="compact" flat>
+      <v-btn :icon="kaapanaIcons.sidebar" aria-label="Toggle navigation" @click="rail = !rail" />
       <v-app-bar-title>
         <span data-testid="app-title">{{ commonData.name ?? 'Kaapana' }}</span>
         <span class="text-medium-emphasis"> · Maintenance</span>
       </v-app-bar-title>
-      <template #extension>
-        <v-tabs color="on-primary" density="compact" aria-label="Sections">
-          <v-tab :to="{ name: 'platforms' }" :prepend-icon="icons.platform">Platforms</v-tab>
-          <v-tab :to="{ name: 'extensions' }" :prepend-icon="icons.extensions">Extensions</v-tab>
-        </v-tabs>
-      </template>
       <v-menu v-if="auth.user" :close-on-content-click="false" location="bottom end">
         <template #activator="{ props }">
           <v-btn
             v-bind="props"
-            :icon="icons.account"
+            :icon="kaapanaIcons.account"
             aria-label="Account"
             data-testid="account-menu"
           />
@@ -103,7 +115,7 @@ function reload() {
           <v-card-actions>
             <v-spacer />
             <v-btn
-              :prepend-icon="icons.logout"
+              :prepend-icon="kaapanaIcons.logout"
               variant="text"
               data-testid="logout"
               @click="auth.logout()"
@@ -126,7 +138,9 @@ function reload() {
         >
           Your session has expired. Reload the page to sign in again.
           <template #append>
-            <v-btn variant="text" :prepend-icon="icons.refresh" @click="reload">Reload</v-btn>
+            <v-btn variant="text" :prepend-icon="kaapanaIcons.refresh" @click="reload"
+              >Reload</v-btn
+            >
           </template>
         </v-alert>
         <router-view />

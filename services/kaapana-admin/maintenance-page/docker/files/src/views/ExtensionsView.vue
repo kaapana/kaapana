@@ -4,7 +4,7 @@ import { listExtensions, updateExtensions } from '@/api/kubeHelm'
 import { useCharts } from '@/composables/useCharts'
 import { useNotifyStore } from '@/stores/notify'
 import { linkHref } from '@/utils/charts'
-import { icons } from '@/utils/icons'
+import { kaapanaIcons, maintenanceIcons } from '@/utils/icons'
 import ChartActions from '@/components/ChartActions.vue'
 import ChartParamsDialog from '@/components/ChartParamsDialog.vue'
 import ChartStatus from '@/components/ChartStatus.vue'
@@ -95,7 +95,7 @@ function docsHref(documentation: string) {
       </div>
       <v-btn
         variant="outlined"
-        :prepend-icon="icons.refresh"
+        :prepend-icon="kaapanaIcons.refresh"
         :loading="updating"
         data-testid="update-extensions"
         @click="update"
@@ -115,7 +115,7 @@ function docsHref(documentation: string) {
       <div class="d-flex flex-wrap ga-3 pa-3">
         <v-text-field
           v-model="search"
-          :prepend-inner-icon="icons.search"
+          :prepend-inner-icon="kaapanaIcons.search"
           label="Search"
           density="compact"
           hide-details
@@ -162,7 +162,7 @@ function docsHref(documentation: string) {
       >
         <template #[`item.kind`]="{ item }">
           <v-icon
-            :icon="item.chart.kind === 'dag' ? icons.workflow : icons.application"
+            :icon="item.chart.kind === 'dag' ? kaapanaIcons.workflow : maintenanceIcons.application"
             :aria-label="item.chart.kind === 'dag' ? 'Workflow' : 'Application'"
             :title="item.chart.kind === 'dag' ? 'Workflow' : 'Application'"
             color="secondary"
@@ -174,7 +174,7 @@ function docsHref(documentation: string) {
               <span>{{ item.label }}</span>
               <v-icon
                 v-if="item.chart.experimental === 'yes'"
-                :icon="icons.experimental"
+                :icon="maintenanceIcons.experimental"
                 size="small"
                 color="warning"
                 aria-label="Experimental"
@@ -185,7 +185,7 @@ function docsHref(documentation: string) {
                 :href="docsHref(item.chart.annotations.documentation)"
                 target="_blank"
                 rel="noopener"
-                :icon="icons.info"
+                :icon="kaapanaIcons.info"
                 variant="text"
                 size="small"
                 density="comfortable"
@@ -197,7 +197,7 @@ function docsHref(documentation: string) {
                 :href="linkHref(link)"
                 target="_blank"
                 rel="noopener"
-                :icon="icons.externalLink"
+                :icon="kaapanaIcons.externalLink"
                 variant="text"
                 size="small"
                 density="comfortable"

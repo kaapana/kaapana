@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import type { HelmDeployment } from '@/api/kubeHelm'
 import { helmStatusText, kubeStatusText, stateLabel, type ChartState } from '@/utils/charts'
-import { icons } from '@/utils/icons'
+import { kaapanaIcons } from '@/utils/icons'
 
 const props = defineProps<{ state: ChartState; deployment?: HelmDeployment }>()
 
@@ -26,8 +26,18 @@ const detail = computed(() => {
         width="2"
         color="primary"
       />
-      <v-icon v-else-if="state === 'ready'" :icon="icons.success" color="success" size="small" />
-      <v-icon v-else-if="state === 'failed'" :icon="icons.error" color="error" size="small" />
+      <v-icon
+        v-else-if="state === 'ready'"
+        :icon="kaapanaIcons.success"
+        color="success"
+        size="small"
+      />
+      <v-icon
+        v-else-if="state === 'failed'"
+        :icon="kaapanaIcons.error"
+        color="error"
+        size="small"
+      />
       <span :class="state === 'available' ? 'text-medium-emphasis' : ''">{{
         stateLabel(state)
       }}</span>

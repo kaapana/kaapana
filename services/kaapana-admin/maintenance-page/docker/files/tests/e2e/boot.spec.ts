@@ -39,14 +39,14 @@ test('still works when the common data is missing', async ({ page }) => {
   await expect(rows(page)).toHaveCount(2)
 })
 
-test('the section tabs switch between platforms and extensions', async ({ page }) => {
+test('the nav drawer switches between platforms and extensions', async ({ page }) => {
   await openView(page)
 
-  await page.getByRole('tab', { name: 'Extensions' }).click()
+  await page.getByRole('link', { name: 'Extensions' }).click()
   await expect(page).toHaveURL(/#\/extensions$/)
   await expect(page.getByRole('heading', { name: 'Extensions' })).toBeVisible()
 
-  await page.getByRole('tab', { name: 'Platforms' }).click()
+  await page.getByRole('link', { name: 'Platforms' }).click()
   await expect(page.getByRole('heading', { name: 'Platforms' })).toBeVisible()
 })
 
@@ -57,7 +57,7 @@ test('uses no platform service: only kube-helm, oauth2 and its own files', async
     if (url.host === new URL(page.url() || 'http://localhost:4315').host) paths.push(url.pathname)
   })
   await openView(page)
-  await page.getByRole('tab', { name: 'Extensions' }).click()
+  await page.getByRole('link', { name: 'Extensions' }).click()
   await expect(rows(page).first()).toBeVisible()
 
   const foreign = paths.filter(

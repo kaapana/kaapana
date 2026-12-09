@@ -181,6 +181,18 @@ class AirflowPluginAdapter(WorkflowEngineAdapter):
 
             raise RuntimeError(f"Unsupported response content type: {content_type}")
 
+    def _render_definition(self, definition: str, dag_id: str) -> str:
+        return self._DAG_ID_PLACEHOLDER_RE.sub(lambda _: dag_id, definition)
+
+    async def validate_definition(self, definition: str) -> None:
+        if not self._DAG_ID_PLACEHOLDER_RE.search(definition):
+            raise ValueError("The workflow definition must contain the {{ dag_id }} placeholder")
+        rendered_definition = self._render_definition(definition, self._get_dag_id(uuid.UUID(int=0), 1))
+        try:
+            compile(rendered_definition, "<workflow definition>", "exec")
+        except SyntaxError as e:
+            raise ValueError(f"The workflow definition is not valid Python: {e.msg} (line {e.lineno})")
+
     async def submit_workflow_revision(self, revision: schemas.WorkflowRevision) -> schemas.WorkflowRevision:
         """
         Writes a workflow revision's DAG definition directly to the shared PVC.
@@ -196,7 +208,7 @@ class AirflowPluginAdapter(WorkflowEngineAdapter):
         self.logger.info(
             f"Rendering DAG template for workflow {revision.workflow_id} inc{revision.increment} as {dag_filename}"
         )
-        rendered_definition = self._DAG_ID_PLACEHOLDER_RE.sub(lambda _: dag_id, revision.definition)
+        rendered_definition = self._render_definition(revision.definition, dag_id)
 
         if target_path.exists() and target_path.read_text() != rendered_definition:
             self.logger.error(f"DAG file {dag_filename} already exists with a different definition")

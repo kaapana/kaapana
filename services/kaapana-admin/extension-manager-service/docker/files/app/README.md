@@ -409,6 +409,7 @@ Limits:
 - After a failed update, a version below the failed target is accepted if it is newer than the installed one. Contents that already reached the failed target are patched back to it; the service only logs a warning, and the UI asks for a confirmation.
 - A version pushed again with `extensionctl push --overwrite` does not reach a platform that has this version installed.
 - A workflow keeps the engine it was created with. The workflow API does not accept a new engine on update, so a changed `workflow_engine` is dropped without notice.
-- The workflow API stores a new revision before it submits it to the workflow engine. If the submission fails, the content stays on its old `applied_version`, but the workflow's latest revision is already the new one, and each retry adds another revision.
+- The workflow API checks a definition for the `{{ dag_id }}` placeholder and for Python syntax before it stores anything. Import errors and wrong operator arguments only show up in the engine.
+- The workflow API stores a new revision before it submits it to the engine. If the submission fails, the content stays on its old `applied_version`, but the workflow's latest revision is already the new one, and each retry adds another revision.
 - A workflow that was deleted outside the Extension Manager fails every update that changes or removes it. A retry does not help, and uninstalling fails the same way as long as the uninstall does not treat a missing workflow as removed.
 - A restart while a workflow is created can leave a workflow that the Extension Manager did not record; the retry then fails on its title.

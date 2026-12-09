@@ -29,7 +29,7 @@
     </v-row>
 
     <v-alert density="compact" class="mb-4" v-model="error" icon="mdi-alert-circle"
-      text="Some error happened while creating the project. Please try again with different inputs."
+      :text="`${createError} Please try again with different inputs.`"
       title="Project could not be created" type="error" prominent closable />
 
     <v-text-field
@@ -112,7 +112,7 @@ import Confirm from "@/components/Confirm.vue";
 import EditProjectDialog from "@/components/EditProjectDialog.vue";
 import DeleteProjectDialog from "@/components/DeleteProjectDialog.vue";
 import ArchiveProjectDialog from "@/components/ArchiveProjectDialog.vue";
-import { aiiApiGet, aiiApiDelete, aiiApiPost } from "@/common/services";
+import { aiiApiGet, aiiApiDelete, aiiApiPost, failureMessage } from "@/common/services";
 import { ProjectItem, UserItem } from "@/common/types";
 import { isAdminUser, waitForStoreUser } from "@/common/userAccess";
 import { useSnackbar } from "@/composables/useSnackbar";
@@ -137,6 +137,7 @@ export default defineComponent({
       search: '',
       projectDialog: false,
       error: false,
+      createError: '',
       projectFetched: false,
       userHasAdminAccess: false,
       editDialog: false,
@@ -203,7 +204,7 @@ export default defineComponent({
         console.log(error);
       }
     },
-    handleProjectCreate: function (success: boolean = true) {
+    handleProjectCreate: function (success: boolean = true, message: string = '') {
       if (success) {
         const user = store.state.user;
         if (user) {
@@ -211,6 +212,7 @@ export default defineComponent({
         }
       } else {
         this.error = true;
+        this.createError = message;
       }
       this.projectDialog = false;
     },
@@ -274,7 +276,7 @@ export default defineComponent({
         this.notify(`Project "${project.name}" unarchived.`, 'success');
       } catch (error: unknown) {
         console.error(error);
-        this.notify('Failed to unarchive project.', 'error');
+        this.notify(failureMessage('Failed to unarchive project', error), 'error');
       }
     },
   },

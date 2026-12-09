@@ -24,6 +24,33 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 
+async def ensure_external_id_unused(
+    session: AsyncSession,
+    external_id: Optional[str],
+    exclude_id: Optional[UUID] = None,
+    exclude_name: Optional[str] = None,
+) -> None:
+    """
+    Raise 409 if a non-archived project other than the excluded one has this external_id.
+    Incoming DICOM is assigned to a project by its external_id (LocalDcm2JsonOperator),
+    and data whose value several projects share goes to the admin project instead.
+    No database constraint: platforms may already hold such duplicates.
+    """
+    if not external_id:
+        return
+    for other in await crud.get_projects(session):
+        if (
+            other.external_id == external_id
+            and not other.is_archived
+            and other.id != exclude_id
+            and other.name != exclude_name
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail=f"External ID '{external_id}' is already used by project '{other.name}'.",
+            )
+
+
 @router.post("", response_model=schemas.Project, tags=["Projects"])  # POST /projects
 async def projects(
     project: schemas.CreateProject,
@@ -41,6 +68,10 @@ async def projects(
     - Install the project-namespace Helm chart
     - Add default software mappings to the project.
     """
+    # A project of the same name is the one being created again, which is allowed.
+    await ensure_external_id_unused(
+        session, project.external_id, exclude_name=project.name
+    )
     try:
         await opensearch_helper.check_project_template_exists()
     except Exception as e:
@@ -285,6 +316,13 @@ async def update_project(
     old_project = existing[0]
     old_name = old_project.name
 
+    # Only a changed value is checked: the edit dialog always sends the external_id,
+    # and a project that already shares one must stay editable.
+    if project_update.external_id != old_project.external_id:
+        await ensure_external_id_unused(
+            session, project_update.external_id, exclude_id=project_id
+        )
+
     updated_project = await crud.update_project(session, project_id, project_update)
 
     # Propagate a name change to aliases / labels
@@ -326,6 +364,10 @@ async def unarchive_project(
     existing = await crud.get_projects(session, project_id=project_id)
     if not existing:
         raise HTTPException(status_code=404, detail="Project not found")
+
+    await ensure_external_id_unused(
+        session, existing[0].external_id, exclude_id=project_id
+    )
 
     return await crud.set_project_archived(session, project_id, archived=False)
 

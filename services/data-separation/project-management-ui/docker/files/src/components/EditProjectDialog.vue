@@ -23,7 +23,7 @@
 
 <script lang="ts">
 import { defineComponent, PropType } from 'vue'
-import { aiiApiPut } from '@/common/services'
+import { aiiApiPut, failureMessage } from '@/common/services'
 import { ProjectItem } from '@/common/types'
 import { projectNameRules } from '@/common/validation'
 
@@ -62,11 +62,12 @@ export default defineComponent({
         await aiiApiPut(`projects/${this.project.id}`, {}, {
           name: this.form.name,
           description: this.form.description,
-          external_id: this.form.external_id || null,
+          // Empty clears the external ID; null would leave it unchanged.
+          external_id: this.form.external_id.trim(),
         })
         this.$emit('success')
       } catch (error: unknown) {
-        this.$emit('error', 'Failed to update project.')
+        this.$emit('error', failureMessage('Failed to update project', error))
       }
     },
   },

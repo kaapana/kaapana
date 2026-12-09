@@ -40,7 +40,7 @@
 
 <script lang="ts" setup>
 import { ref, computed } from 'vue';
-import { aiiApiPost } from '@/common/services';
+import { aiiApiPost, failureMessage } from '@/common/services';
 import { projectNameRules } from '@/common/validation';
 
 
@@ -86,7 +86,10 @@ const submit = () => {
 
     aiiApiPost(`projects`, data)
         .then(() => props.oncomplete?.())
-        .catch(() => props.oncomplete?.(false));
+        .catch((error) => props.oncomplete?.(
+            false,
+            failureMessage('Some error happened while creating the project', error),
+        ));
 }
 
 const cancel = () => {

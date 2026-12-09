@@ -111,7 +111,7 @@
 
 <script lang="ts">
 import { defineComponent } from 'vue';
-import { aiiApiGet, aiiApiPost, aiiApiDelete, kubeHelmPost } from '@/common/services';
+import { aiiApiGet, aiiApiPost, aiiApiDelete, kubeHelmPost, failureMessage } from '@/common/services';
 import { ProjectItem } from '@/common/types';
 import ProjectUsers from '@/components/ProjectUsers.vue';
 import ProjectWorkflows from '@/components/ProjectWorkflows.vue';
@@ -265,7 +265,7 @@ export default defineComponent({
         this.notify(`Project "${this.project?.name}" unarchived.`, 'success');
       } catch (error) {
         console.error(error);
-        this.notify('Failed to unarchive project.', 'error');
+        this.notify(failureMessage('Failed to unarchive project', error), 'error');
       }
     },
 

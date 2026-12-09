@@ -93,11 +93,11 @@ function reload() {
       </v-list>
     </v-navigation-drawer>
 
-    <v-app-bar color="primary" density="compact" flat>
+    <v-app-bar density="compact" flat>
       <v-btn :icon="kaapanaIcons.sidebar" aria-label="Toggle navigation" @click="rail = !rail" />
       <v-app-bar-title>
         <span data-testid="app-title">{{ commonData.name ?? 'Kaapana' }}</span>
-        <span class="text-medium-emphasis"> · Maintenance</span>
+        <span> · Maintenance</span>
       </v-app-bar-title>
       <v-menu v-if="auth.isAuthenticated" :close-on-content-click="false" location="bottom end">
         <template #activator="{ props }">

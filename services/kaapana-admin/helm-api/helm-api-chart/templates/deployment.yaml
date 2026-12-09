@@ -45,6 +45,10 @@ spec:
               value: INFO
             - name: DATABASE_URL
               value: "postgresql+asyncpg://{{ .Values.kaapana_database.postgres_user }}:{{ .Values.kaapana_database.postgres_password }}@{{ .Values.kaapana_database.appName }}-database-service.{{ .Values.global.admin_namespace }}.svc:5432/{{ .Values.kaapana_database.postgres_db }}"
+{{- if .Values.global.dev_files }}
+            - name: DEV_FILES
+              value: "True"
+{{- end }}
           ports:
             - containerPort: 8080
           # The migration runs before the server starts, so the startup probe waits up to five minutes for it.
@@ -77,8 +81,17 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+{{- if .Values.global.dev_files }}
+            - name: helm-api-dev
+              mountPath: /app
+{{- end }}
       volumes:
         - name: tmp
           emptyDir: {}
+{{- if .Values.global.dev_files }}
+        - name: helm-api-dev
+          persistentVolumeClaim:
+            claimName: {{ .Chart.Name }}-dev-pv-claim
+{{- end }}
       imagePullSecrets:
         - name: registry-secret

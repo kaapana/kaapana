@@ -123,7 +123,7 @@
     "id": "775",
     "models": [""],
     "check_file": "totalv2",
-    "download_link": "https://github.com/wasserth/TotalSegmentator/releases/download/v2.5.0-weights/Dataset775_head_glands_cavities_492subj.zip"
+    "download_link": "https://github.com/wasserth/TotalSegmentator/releases/download/v2.3.0-weights/Dataset775_head_glands_cavities_492subj.zip"
   },
   "Dataset776_head_muscles_492subj" :{
     "id": "776",

@@ -1,0 +1,67 @@
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class Strict(BaseModel):
+    # Without strict mode pydantic converts values, so "8" would pass as the integer 8.
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class ParameterBase(Strict):
+    key: str
+    label: str
+    description: str = ""
+    required: bool = Field(False, description="A required parameter cannot be left empty.")
+    chart_value: str = Field(description="Dotted path of the chart value that receives the parameter.")
+
+
+class StringParameter(ParameterBase):
+    type: Literal["string"]
+    default: str | None = None
+    pattern: str | None = Field(None, description="Regular expression that the value must match.")
+
+
+class IntegerParameter(ParameterBase):
+    type: Literal["integer"]
+    default: int | None = None
+    minimum: int | None = None
+    maximum: int | None = None
+
+
+class BooleanParameter(ParameterBase):
+    type: Literal["boolean"]
+    default: bool | None = None
+
+
+class Choice(Strict):
+    value: str
+    label: str
+
+
+class ChoiceParameter(ParameterBase):
+    type: Literal["choice"]
+    default: str | None = None
+    choices: list[Choice] = Field(min_length=1)
+
+
+ParameterDeclaration = Annotated[
+    StringParameter | IntegerParameter | BooleanParameter | ChoiceParameter, Field(discriminator="type")
+]
+
+
+class HelmChartContent(Strict):
+    """The part of a helm-chart content that the Helm API reads.
+
+    Chart developers write it as `helm-chart-content.json`, next to the folder of the helm chart.
+    """
+
+    name: str = Field(
+        pattern=r"^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+        description="The name consists of lowercase letters, digits and single hyphens, and starts with a letter.",
+    )
+    version: str
+    display_name: str
+    description: str
+    multi_deployable: bool = False
+    parameters: list[ParameterDeclaration] = []

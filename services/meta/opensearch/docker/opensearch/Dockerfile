@@ -1,7 +1,7 @@
-FROM docker.io/opensearchproject/opensearch:3.7.0
+FROM docker.io/opensearchproject/opensearch:3.10.1
 
 LABEL IMAGE="opensearch"
-LABEL VERSION="3.7.0"
+LABEL VERSION="3.10.1"
 LABEL BUILD_IGNORE="False"
 
 USER root

@@ -135,7 +135,7 @@ def download_and_extract(
         logger.debug(f"Download model for {task_id} from {model_download_link}")
         try:
             download_file(url=model_download_link, dest_path=model_zip_file)
-        except requests.exceptions.RequestException as e:
+        except (requests.exceptions.RequestException, OSError) as e:
             logger.error(
                 f"Failed to download model for {task_id=} from {model_download_link}!"
                 f" Error: {e}"

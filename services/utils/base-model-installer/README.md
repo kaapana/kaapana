@@ -25,12 +25,12 @@ An example file can look like this
 {
   "Task1": {
     "models": ["3d_fullres"],
-    "check_file": "nnUNetTrainerV2_ep4000_nomirror__nnUNetPlansv2.1/plans.pkl",
+    "check_file": "provided",
     "download_link": "https://example.com/Task1.zip?download=1"
   },
   "Task2": {
     "models": ["3d_fullres"],
-    "check_file": "nnUNetTrainerV2_ep4000_nomirror__nnUNetPlansv2.1/plans.pkl",
+    "check_file": "provided",
     "download_link": "https://example.com/Task2.zip?download=1"
   }
 }
@@ -62,12 +62,12 @@ The file `model_lookup.json` must satisfy the following JSON schema:
             },
             "check_file": {
             "type": "string",
-            "description": "Relative path to a file in the model archive that is used to check, if the model is already present."
+            "description": "Name of a marker file that the installer writes into <extraction-dir>/<model>/<task-id>/ once the archive is fully extracted. A model with this file is not extracted again. Must not be a file from the archive: that one exists while the extraction is still incomplete."
             },
             "download_link": {
             "type": "string",
             "format": "uri",
-            "description": "HTTP or HTTPS URL to download the task dataset zip file."
+            "description": "HTTP or HTTPS URL to download the task dataset zip file. The archive is named <task-id>.zip and holds a top-level folder <task-id>."
             },
             "additionalProperties": false
         }
@@ -84,6 +84,7 @@ The helm chart can be added to `requirements.yaml` of another helm chart as
 ```
 
 When the helm chart is installed it expects `.Values.global.task_ids` to be set.
+Its Job extracts these models into the models volume. If one of them cannot be downloaded or extracted, the Job fails and the extension is not shown as ready.
 For Kaapana extensions you can add `extension_params` to the `values.yaml` of your helm chart as
 ```yaml
 extension_params:

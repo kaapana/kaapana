@@ -1,5 +1,6 @@
 """Tests for provide_models.py, the model installer of the GetZenodoModel operators."""
 
+import ast
 import importlib.util
 import json
 import os
@@ -13,18 +14,23 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+import yaml
 
+KAAPANA_DIR = Path(__file__).resolve().parents[1]
 SCRIPT = (
-    Path(__file__).resolve().parents[1]
-    / "services/utils/base-model-installer/docker/files/provide_models.py"
+    KAAPANA_DIR / "services/utils/base-model-installer/docker/files/provide_models.py"
 )
 
 
 @pytest.fixture(autouse=True)
 def isolated_imports(monkeypatch):
     monkeypatch.setitem(sys.modules, "tqdm", MagicMock())
-    # No notification service outside a workflow pod.
+    # No notification service outside a workflow pod. tests/operators register mocks
+    # for kaapanapy submodules, which an import would take without the parent.
+    for name in [name for name in sys.modules if name.split(".")[0] == "kaapanapy"]:
+        monkeypatch.setitem(sys.modules, name, None)
     monkeypatch.setitem(sys.modules, "kaapanapy", None)
+    monkeypatch.setitem(sys.modules, "kaapanapy.services.NotificationService", None)
 
 
 @pytest.fixture
@@ -137,6 +143,30 @@ for task_id in sys.argv[4:]:
 """
 
 
+def test_a_model_provided_while_waiting_for_the_lock_is_not_extracted_again(
+    tmp_path,
+):
+    spec = importlib.util.spec_from_file_location("provide_models", SCRIPT)
+    provide_models = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(provide_models)
+    make_archive(tmp_path / "Dataset0.zip", "Dataset0")
+    target = tmp_path / "models"
+    # The other run's marker, written after the main process checked for it.
+    marker = target / "Dataset0" / "provided"
+    marker.parent.mkdir(parents=True)
+    marker.touch()
+
+    assert provide_models.download_and_extract(
+        task_id="Dataset0",
+        model_download_link="unused",
+        download_dir=tmp_path,
+        extract_model=True,
+        extraction_dir=target,
+        check_path=marker,
+    ) == (True, "Dataset0")
+    assert not (target / "Dataset0" / "dataset.json").exists()
+
+
 def run_script(tmp_path, monkeypatch, *args):
     lookup = tmp_path / "model_lookup.json"
     lookup.write_text(
@@ -199,9 +229,55 @@ def test_a_failed_download_fails_the_image_build_and_says_why(
     assert "proxy refused the connection" in caplog.text
 
 
-def test_a_task_id_missing_from_the_lookup_is_skipped(tmp_path, monkeypatch):
-    # Logged, not fatal: some TotalSegmentator v2 subtasks ask for ids that its
-    # model_lookup.json does not list.
-    run_script(tmp_path, monkeypatch, "--task-ids", "Good,NotInLookup", "-e")
+def test_an_image_build_without_model_weights_passes(tmp_path, monkeypatch):
+    # The Dockerfiles pass --all=false and no TASK_IDS, which arrives as one empty
+    # task id that the lookup does not list.
+    monkeypatch.delenv("TASK_IDS", raising=False)
 
-    assert (tmp_path / "models/Good/provided").is_file()
+    run_script(tmp_path, monkeypatch, "--all", "false")
+
+
+LOOKUPS = sorted(
+    KAAPANA_DIR.glob(
+        "data-processing/processing-pipelines/*/processing-containers/models/files/"
+        "model_lookup.json"
+    )
+)
+
+
+@pytest.mark.parametrize("lookup", LOOKUPS, ids=lambda path: path.parts[-5])
+def test_each_lookup_entry_names_its_archive_and_a_marker(lookup):
+    for task_id, entry in json.loads(lookup.read_text()).items():
+        archive = entry["download_link"].split("?")[0].rsplit("/", 1)[1]
+        assert archive == f"{task_id}.zip"
+        # A file from the archive exists before its extraction has finished.
+        assert "/" not in entry["check_file"], task_id
+
+
+def test_the_total_segmentator_dag_asks_only_for_listed_models():
+    pipeline = KAAPANA_DIR / "data-processing/processing-pipelines/total-segmentator-v2"
+    dag = ast.parse(
+        (pipeline / "extension/docker/files/dag_total_segmentator_v2.py").read_text()
+    )
+    task_dict = next(
+        ast.literal_eval(node.value)
+        for node in dag.body
+        if isinstance(node, ast.Assign)
+        and getattr(node.targets[0], "id", None) == "task_dict"
+    )
+    lookup = json.loads(
+        (pipeline / "processing-containers/models/files/model_lookup.json").read_text()
+    )
+
+    requested = {task_id for ids in task_dict.values() for task_id in ids.split(",")}
+    assert sorted(requested - lookup.keys()) == []
+
+
+@pytest.mark.parametrize("lookup", LOOKUPS, ids=lambda path: path.parts[-5])
+def test_the_extension_chart_offers_only_listed_models(lookup):
+    pipeline = lookup.parents[3]
+    listed = json.loads(lookup.read_text()).keys()
+    for values in pipeline.glob("extension/*/values.yaml"):
+        task_ids = yaml.safe_load(values.read_text())["extension_params"]["task_ids"]
+        offered = set(task_ids["value"]) | set(task_ids["default"])
+        assert sorted(offered - listed) == [], values

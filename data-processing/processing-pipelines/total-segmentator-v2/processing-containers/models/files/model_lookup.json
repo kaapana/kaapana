@@ -65,7 +65,7 @@
     "check_file": "totalv2",
     "download_link": "https://github.com/wasserth/TotalSegmentator/releases/download/v2.0.0-weights/Dataset299_body_1559subj.zip"
   },
-  "Dataset300_body_1559subj" :{
+  "Dataset300_body_6mm_1559subj" :{
     "id": "300",
     "models": [""],
     "check_file": "totalv2",
@@ -125,7 +125,7 @@
     "check_file": "totalv2",
     "download_link": "https://github.com/wasserth/TotalSegmentator/releases/download/v2.3.0-weights/Dataset775_head_glands_cavities_492subj.zip"
   },
-  "Dataset776_head_muscles_492subj" :{
+  "Dataset776_headneck_bones_vessels_492subj" :{
     "id": "776",
     "models": [""],
     "check_file": "totalv2",
@@ -143,7 +143,7 @@
     "check_file": "totalv2",
     "download_link": "https://github.com/wasserth/TotalSegmentator/releases/download/v2.3.0-weights/Dataset778_headneck_muscles_part1_492subj.zip"
   },
-  "Dataset779_headneck_muscles_part1_492subj" :{
+  "Dataset779_headneck_muscles_part2_492subj" :{
     "id": "779",
     "models": [""],
     "check_file": "totalv2",

@@ -1,4 +1,6 @@
+from contextlib import contextmanager
 from pathlib import Path
+import fcntl
 import os
 import json
 import logging
@@ -7,6 +9,8 @@ from requests.adapters import HTTPAdapter, Retry
 import zipfile
 import sys
 from multiprocessing.pool import ThreadPool
+import threading
+from typing import Optional
 import tqdm
 import argparse
 
@@ -16,6 +20,21 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     stream=sys.stdout,
 )
+
+# Archives extracted into the same directory can share folders (e.g. the top-level
+# __MACOSX of macOS-made zips). zipfile checks for and creates a folder in two steps,
+# so two extractions at once can fail with "File exists" (kaapana#2387). Downloads
+# run in parallel; extractions into one directory run one at a time, across threads
+# (extraction_lock) and across pods of parallel workflow runs (extraction_dir_lock).
+extraction_lock = threading.Lock()
+
+
+@contextmanager
+def extraction_dir_lock(extraction_dir: Path):
+    # flock alone does not order threads everywhere: on NFS it is a per-process lock.
+    with open(Path(extraction_dir, ".extraction.lock"), "a") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        yield
 
 
 def download_file(
@@ -109,15 +128,17 @@ def download_and_extract(
     download_dir: Path,
     extract_model: bool = False,
     extraction_dir: Path = Path("/models"),
+    check_path: Optional[Path] = None,
 ):
     model_zip_file = Path(download_dir, f"{task_id}.zip")
     if not model_zip_file.is_file():
         logger.debug(f"Download model for {task_id} from {model_download_link}")
         try:
             download_file(url=model_download_link, dest_path=model_zip_file)
-        except requests.exceptions.RequestException:
+        except requests.exceptions.RequestException as e:
             logger.error(
-                f"Failed to download model for {task_id=} from {model_download_link}"
+                f"Failed to download model for {task_id=} from {model_download_link}!"
+                f" Error: {e}"
             )
             return False, task_id
     else:
@@ -126,8 +147,16 @@ def download_and_extract(
     if extract_model:
         logger.debug(f"Extract file {model_zip_file} into {extraction_dir}")
         try:
-            with zipfile.ZipFile(model_zip_file, "r") as zip_ref:
-                zip_ref.extractall(extraction_dir)
+            with extraction_lock, extraction_dir_lock(extraction_dir):
+                # Another workflow run may have provided the model meanwhile.
+                if check_path is not None and check_path.exists():
+                    logger.info(f"Model for {task_id=} was provided meanwhile.")
+                    return True, task_id
+                with zipfile.ZipFile(model_zip_file, "r") as zip_ref:
+                    zip_ref.extractall(extraction_dir)
+                if check_path is not None:
+                    check_path.parent.mkdir(parents=True, exist_ok=True)
+                    check_path.touch()
         except Exception as e:
             logger.error(f"Failed to extract model for {task_id=}! Error: {str(e)}")
             if model_zip_file.is_file():
@@ -233,10 +262,8 @@ if __name__ == "__main__":
 
         for model in model_info["models"]:
             model_target_dir = Path(args.extraction_dir, model)
-            model_already_provided = Path(
-                model_target_dir, task_id, model_info.get("check_file")
-            ).exists()
-            if model_already_provided:
+            check_path = Path(model_target_dir, task_id, model_info.get("check_file"))
+            if check_path.exists():
                 logger.info(f"Model for {task_id} already already exists.")
             else:
                 if args.extract_models:
@@ -246,6 +273,7 @@ if __name__ == "__main__":
                         "task_id": task_id,
                         "model_download_link": model_download_link,
                         "extraction_dir": model_target_dir,
+                        "check_path": check_path,
                     }
                 )
 
@@ -256,26 +284,21 @@ if __name__ == "__main__":
             download_dir=Path(args.download_dir),
             extract_model=args.extract_models,
             extraction_dir=worker_arg.get("extraction_dir"),
+            check_path=worker_arg.get("check_path"),
         )
 
+    failed_task_ids = []
     with ThreadPool(min(len(task_ids), 4)) as threadpool:
         results = threadpool.imap_unordered(worker, worker_args)
         for success, task_id in results:
             if success:
                 logger.info(f"Model for {task_id=} provided successfully!")
-                if args.extract_models:
-                    model_info = model_lookup.get(task_id, {})
-                    check_file = model_info.get("check_file")
-                    if check_file:
-                        for model in model_info.get("models", []):
-                            sentinel = Path(args.extraction_dir, model, task_id, check_file)
-                            sentinel.parent.mkdir(parents=True, exist_ok=True)
-                            sentinel.touch()
                 topic = "Model download"
                 title = "Model download finished"
                 description = f"Model download for {task_id} finished"
 
             else:
+                failed_task_ids.append(task_id)
                 topic = "Model download"
                 title = "Model download failed"
                 description = f"Model download for {task_id} failed"
@@ -292,3 +315,9 @@ if __name__ == "__main__":
                     )
                 except Exception as e:
                     logger.warning(f"Failed to send notification: {e}")
+
+    # A missing model only shows up later, in the task that loads it, with no hint
+    # at the cause; fail here instead so the workflow stops at this task.
+    if failed_task_ids:
+        logger.error(f"Models could not be provided: {', '.join(failed_task_ids)}")
+        sys.exit(1)

@@ -14,6 +14,8 @@ COPY files/model_lookup.json /model_lookup.json
 RUN python3 -u /kaapana/app/provide_models.py --all=$include_model_weights
 ```
 
+With `include_model_weights="true"` the build fails if a model archive cannot be downloaded.
+
 
 ## The model_lookup.json file
 
@@ -100,3 +102,4 @@ The items in `extension_params.task_ids.values` and `extension_params.task_ids.d
 
 ## Usage with an operator in a workflow
 When you wanna use such an image as processing-container for an Airflow Operator, you have to set the enviroment variable `TASK_IDS` to a comma-separated list of task-ids that match with the objects names in the `model_lookup.json` file in the corresponding container image.
+The container exits with an error if one of these models cannot be downloaded or extracted, so the task fails instead of the later task that needs the model. A task-id that is missing from `model_lookup.json` is only logged.

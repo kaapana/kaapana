@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { backendMessage, errorDetail } from '@/api/http'
-import { icons } from '@/utils/icons'
+import { kaapanaIcons } from '@/utils/icons'
 
 const props = defineProps<{ error: unknown; what: string }>()
 defineEmits<{ retry: [] }>()
@@ -30,7 +30,9 @@ const detail = computed(() => {
       <pre class="text-caption details">{{ detail }}</pre>
     </details>
     <template #append>
-      <v-btn variant="text" :prepend-icon="icons.refresh" @click="$emit('retry')">Retry</v-btn>
+      <v-btn variant="text" :prepend-icon="kaapanaIcons.refresh" @click="$emit('retry')"
+        >Retry</v-btn
+      >
     </template>
   </v-alert>
 </template>

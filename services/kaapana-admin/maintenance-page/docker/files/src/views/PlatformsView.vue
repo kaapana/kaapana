@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import { listPlatforms } from '@/api/kubeHelm'
 import { useCharts } from '@/composables/useCharts'
 import { linkHref } from '@/utils/charts'
-import { icons } from '@/utils/icons'
+import { kaapanaIcons, maintenanceIcons } from '@/utils/icons'
 import ChartActions from '@/components/ChartActions.vue'
 import ChartParamsDialog from '@/components/ChartParamsDialog.vue'
 import ChartStatus from '@/components/ChartStatus.vue'
@@ -55,7 +55,7 @@ function clearFilters() {
       </div>
       <v-btn
         variant="outlined"
-        :prepend-icon="icons.registry"
+        :prepend-icon="maintenanceIcons.registry"
         data-testid="open-registry"
         @click="registryOpen = true"
       >
@@ -74,7 +74,7 @@ function clearFilters() {
       <div class="d-flex flex-wrap ga-3 pa-3">
         <v-text-field
           v-model="search"
-          :prepend-inner-icon="icons.search"
+          :prepend-inner-icon="kaapanaIcons.search"
           label="Search"
           density="compact"
           hide-details
@@ -106,7 +106,7 @@ function clearFilters() {
             <span>{{ item.label }}</span>
             <v-icon
               v-if="item.chart.experimental === 'yes'"
-              :icon="icons.experimental"
+              :icon="maintenanceIcons.experimental"
               size="small"
               color="warning"
               aria-label="Experimental"
@@ -118,7 +118,7 @@ function clearFilters() {
               :href="linkHref(link)"
               target="_blank"
               rel="noopener"
-              :icon="icons.externalLink"
+              :icon="kaapanaIcons.externalLink"
               variant="text"
               size="small"
               density="comfortable"

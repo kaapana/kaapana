@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, watch } from 'vue'
 import { useNotifyStore, type Notification } from '@/stores/notify'
-import { icons } from '@/utils/icons'
+import { kaapanaIcons } from '@/utils/icons'
 
 const notify = useNotifyStore()
 const timers = new Map<number, number>()
@@ -47,7 +47,11 @@ const detailsText = computed(() => {
 })
 
 function iconFor(item: Notification) {
-  return item.kind === 'error' ? icons.error : item.kind === 'success' ? icons.success : icons.info
+  return item.kind === 'error'
+    ? kaapanaIcons.error
+    : item.kind === 'success'
+      ? kaapanaIcons.success
+      : kaapanaIcons.info
 }
 
 function copyDetails() {
@@ -77,7 +81,7 @@ function copyDetails() {
           <div v-if="item.detail" class="text-caption">Select to see the details.</div>
         </div>
         <v-btn
-          :icon="icons.close"
+          :icon="kaapanaIcons.close"
           variant="text"
           size="small"
           density="comfortable"
@@ -96,7 +100,9 @@ function copyDetails() {
         <pre class="details text-body-2 pa-3 bg-surface-light rounded">{{ detailsText }}</pre>
       </v-card-text>
       <v-card-actions>
-        <v-btn :prepend-icon="icons.copy" variant="text" @click="copyDetails">Copy details</v-btn>
+        <v-btn :prepend-icon="kaapanaIcons.copy" variant="text" @click="copyDetails"
+          >Copy details</v-btn
+        >
         <v-spacer />
         <v-btn variant="text" @click="detailsOpen = false">Close</v-btn>
       </v-card-actions>

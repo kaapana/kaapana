@@ -1,15 +1,8 @@
-import { createVuetify } from 'vuetify'
 import * as components from 'vuetify/components'
 import * as directives from 'vuetify/directives'
-import { aliases, mdi } from 'vuetify/iconsets/mdi'
-import { THEME_DARK, THEME_LIGHT, themeDark, themeLight } from '@/utils/theme'
+import { createKaapanaVuetify } from '@kaapana/base-ui'
 
-export default createVuetify({
+export default createKaapanaVuetify({
   components,
   directives,
-  theme: {
-    defaultTheme: THEME_LIGHT,
-    themes: { [THEME_LIGHT]: themeLight, [THEME_DARK]: themeDark },
-  },
-  icons: { defaultSet: 'mdi', aliases, sets: { mdi } },
 })

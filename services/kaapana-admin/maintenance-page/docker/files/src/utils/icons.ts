@@ -1,24 +1,18 @@
-export const icons = {
-  account: 'mdi-account-circle',
-  application: 'mdi-application-outline',
-  close: 'mdi-close',
-  copy: 'mdi-content-copy',
-  darkMode: 'mdi-theme-light-dark',
-  delete: 'mdi-delete',
-  error: 'mdi-alert-circle',
-  experimental: 'mdi-test-tube',
-  externalLink: 'mdi-open-in-new',
-  filter: 'mdi-filter-outline',
-  help: 'mdi-help-circle-outline',
-  info: 'mdi-information',
-  logout: 'mdi-exit-to-app',
+import { kaapanaIcons } from '@kaapana/base-ui'
+
+// Platform-wide actions use the shared icon map from base-ui.
+export { kaapanaIcons }
+
+// Icons for this view's own vocabulary.
+export const maintenanceIcons = {
   platform: 'mdi-monitor-dashboard',
   extensions: 'mdi-puzzle',
-  refresh: 'mdi-refresh',
   registry: 'mdi-cloud-search-outline',
-  search: 'mdi-magnify',
-  start: 'mdi-play',
-  success: 'mdi-check-circle',
-  warning: 'mdi-alert',
-  workflow: 'mdi-sitemap-outline',
+  // Same chart vocabulary as extensions-ui's and project-management-ui's own
+  // icon maps (kube-helm's "application" vs "workflow" chart kind, and its
+  // "experimental" maturity) — kept as a third local copy rather than
+  // promoted into base-ui's kaapanaIcons, since that would mean editing those
+  // two other apps too.
+  application: 'mdi-application-outline',
+  experimental: 'mdi-test-tube',
 } as const

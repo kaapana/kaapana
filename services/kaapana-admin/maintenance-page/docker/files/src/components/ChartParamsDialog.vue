@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import type { ExtensionParam, KaapanaChart } from '@/api/kubeHelm'
 import { initialParamValues } from '@/utils/charts'
-import { icons } from '@/utils/icons'
+import { kaapanaIcons } from '@/utils/icons'
 import { useReturnFocus } from '@/composables/useReturnFocus'
 import ConfirmDialog from './ConfirmDialog.vue'
 
@@ -110,7 +110,11 @@ async function submit() {
               <template v-if="param.help" #append>
                 <v-tooltip location="end" max-width="360">
                   <template #activator="{ props: tip }">
-                    <v-icon v-bind="tip" :icon="icons.help" :aria-label="`Help for ${key}`" />
+                    <v-icon
+                      v-bind="tip"
+                      :icon="kaapanaIcons.help"
+                      :aria-label="`Help for ${key}`"
+                    />
                   </template>
                   <div v-html="param.help" />
                 </v-tooltip>
@@ -126,7 +130,11 @@ async function submit() {
               <template v-if="param.help" #append>
                 <v-tooltip location="end" max-width="360">
                   <template #activator="{ props: tip }">
-                    <v-icon v-bind="tip" :icon="icons.help" :aria-label="`Help for ${key}`" />
+                    <v-icon
+                      v-bind="tip"
+                      :icon="kaapanaIcons.help"
+                      :aria-label="`Help for ${key}`"
+                    />
                   </template>
                   <div v-html="param.help" />
                 </v-tooltip>
@@ -147,7 +155,11 @@ async function submit() {
               <template v-if="param.help" #append>
                 <v-tooltip location="end" max-width="360">
                   <template #activator="{ props: tip }">
-                    <v-icon v-bind="tip" :icon="icons.help" :aria-label="`Help for ${key}`" />
+                    <v-icon
+                      v-bind="tip"
+                      :icon="kaapanaIcons.help"
+                      :aria-label="`Help for ${key}`"
+                    />
                   </template>
                   <div v-html="param.help" />
                 </v-tooltip>

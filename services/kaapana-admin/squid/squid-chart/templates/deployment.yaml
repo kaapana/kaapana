@@ -29,7 +29,7 @@ spec:
           value: "3128"
         resources:
           requests:
-            memory: 50Mi
+            memory: 100Mi
           limits:
             memory: 500Mi
         volumeMounts:

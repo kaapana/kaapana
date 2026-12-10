@@ -251,6 +251,7 @@ include:
   - local: /ci/pipeline/preflight.yml
     inputs:
       runner_tag: $[[ inputs.tests_runner_tag ]]
+      deploy_runner_tag: $[[ inputs.deploy_runner_tag ]]
       exec_build: $[[ inputs.exec_build ]]
       exec_benchmark: $[[ inputs.exec_benchmark ]]
       exec_deploy: $[[ inputs.exec_deploy ]]

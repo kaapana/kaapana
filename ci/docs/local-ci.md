@@ -106,11 +106,11 @@ glab ci run -b my-branch \
   -i tests_runner_tag:my-tag -i build_runner_tag:my-tag -i deploy_runner_tag:my-tag
 ```
 
-| Input               | Stage it moves                   |
-| ------------------- | -------------------------------- |
-| `build_runner_tag`  | build, and the CI image rebuild  |
-| `tests_runner_tag`  | preflight, unit tests and docs   |
-| `deploy_runner_tag` | deploy, integration tests, clean |
+| Input               | Stage it moves                                           |
+| ------------------- | -------------------------------------------------------- |
+| `build_runner_tag`  | build, and the CI image rebuild                          |
+| `tests_runner_tag`  | preflight, unit tests and docs                           |
+| `deploy_runner_tag` | deploy, integration tests, clean, and `preflight_target` |
 
 Set one, two, or all three; whatever you leave out stays on the shared runners.
 

@@ -75,8 +75,9 @@ Beyond emptiness it catches:
 
 `preflight_target` runs only when a target is given by FQDN It runs
 [`target_readiness.yaml`](../ci-code/deploy/target_readiness.yaml) over SSH,
-read-only and without sudo. `after_script` prints the check table, so it appears
-even when the playbook failed; there is no artifact.
+read-only and without sudo. It runs on the deploy runner, because that runner
+can reach the target. `after_script` prints the check table, so it appears even
+when the playbook failed; there is no artifact.
 
 `build_ci_image` rebuilds `ci-base` on change. Restricted to MR and `develop` push pipelines.
 

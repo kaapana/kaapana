@@ -87,6 +87,7 @@ task_api_tests:
       alias: docker
       variables:
         DOCKER_TLS_CERTDIR: ""
+  dependencies: []
   variables:
     DOCKER_HOST: "tcp://docker:2375"
     TMPDIR: "$CI_PROJECT_DIR/tmp"

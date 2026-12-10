@@ -28,14 +28,39 @@ test('shows status with text and Helm/Kubernetes detail', async ({ page }) => {
   )
 })
 
-test('installing a platform with parameters sends them with the chosen version', async ({
+test("installing a platform by default uses the server's current settings", async ({ page }) => {
+  const recorded = await openView(page)
+  const target = row(page, 'kaapana-platform-chart')
+
+  await choose(page, target.getByLabel('Version of kaapana-platform-chart'), '0.7.0')
+  await target.getByTestId('install').click()
+
+  const confirm = dialog(page)
+  await expect(confirm).toContainText('Install platform kaapana-platform-chart 0.7.0?')
+  await expect(confirm).toContainText('settings already configured on this server')
+  await confirm.getByRole('button', { name: 'Install platform' }).click()
+
+  await expect.poll(() => recorded.installs.length).toBe(1)
+  expect(recorded.installs[0]).toEqual({
+    name: 'kaapana-platform-chart',
+    version: '0.7.0',
+    keywords: ['kaapanaplatform'],
+    platforms: 'true',
+    blocking: 'true',
+  })
+  await expect(notifications(page).first()).toContainText(
+    'Install of kaapana-platform-chart 0.7.0 started',
+  )
+})
+
+test('installing a platform with custom settings sends them with the chosen version', async ({
   page,
 }) => {
   const recorded = await openView(page)
   const target = row(page, 'kaapana-platform-chart')
 
   await choose(page, target.getByLabel('Version of kaapana-platform-chart'), '0.7.0')
-  await target.getByTestId('install').click()
+  await target.getByTestId('install-custom').click()
 
   const form = dialog(page)
   await expect(form).toContainText('Install kaapana-platform-chart 0.7.0')
@@ -163,12 +188,29 @@ test('an empty platform list explains itself', async ({ page }) => {
   await expect(page.getByTestId('empty-state')).toContainText('no platform charts')
 })
 
-test('the registry check lists the versions and sends the credentials encoded', async ({
+test("checking the registry by default asks nothing and checks this platform's own registry", async ({
+  page,
+}) => {
+  const recorded = await openView(page)
+  await page.getByTestId('open-registry').click()
+  const dlg = dialog(page)
+
+  await dlg.getByTestId('registry-submit').click()
+
+  await expect(dlg.getByTestId('registry-versions')).toContainText('2 versions found')
+  const query = recorded.registryQueries[0]
+  expect(query.get('platform_name')).toBe('kaapana-admin-chart')
+  expect(query.has('container_registry_url')).toBe(false)
+  expect(query.has('encoded_auth')).toBe(false)
+})
+
+test('checking a different registry lists the versions and sends the credentials encoded', async ({
   page,
 }) => {
   const recorded = await openView(page)
   await page.getByTestId('open-registry').click()
   const form = dialog(page)
+  await form.getByTestId('registry-advanced-toggle').click()
 
   await form.getByTestId('registry-submit').click()
   await expect(form).toContainText('Enter the registry address')
@@ -189,6 +231,7 @@ test('the registry check lists the versions and sends the credentials encoded', 
 test('closing an edited registry form asks before discarding', async ({ page }) => {
   await openView(page)
   await page.getByTestId('open-registry').click()
+  await dialog(page).getByTestId('registry-advanced-toggle').click()
   await dialog(page).getByRole('textbox', { name: 'Registry address' }).fill('registry.example.com')
   await dialog(page).getByRole('button', { name: 'Cancel' }).click()
 

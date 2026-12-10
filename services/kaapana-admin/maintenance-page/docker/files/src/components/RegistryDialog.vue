@@ -31,15 +31,17 @@ const loading = ref(false)
 const versions = ref<string[] | null>(null)
 const failure = ref<{ text: string; detail: string } | null>(null)
 const discardOpen = ref(false)
+const advanced = ref(false)
 
 watch(open, (isOpen) => {
   if (!isOpen) return
   Object.assign(fields, emptyForm())
+  advanced.value = false
   versions.value = null
   failure.value = null
 })
 
-const dirty = computed(() => JSON.stringify(fields) !== initial)
+const dirty = computed(() => advanced.value && JSON.stringify(fields) !== initial)
 
 const urlRules = [
   (v: string) =>
@@ -55,20 +57,26 @@ function requestClose() {
 }
 
 async function submit() {
-  const result = await form.value?.validate()
-  if (!result?.valid) return
+  if (advanced.value) {
+    const result = await form.value?.validate()
+    if (!result?.valid) return
+  }
   loading.value = true
   failure.value = null
   versions.value = null
   try {
-    versions.value = await availablePlatformVersions({
-      container_registry_url: fields.container_registry_url.trim(),
-      platform_name: fields.platform_name.trim() || 'kaapana-admin-chart',
-      encoded_auth: btoa(
-        `${fields.container_registry_username}:${fields.container_registry_password}`,
-      ),
-      auth_url: fields.auth_url.trim() || undefined,
-    })
+    versions.value = await availablePlatformVersions(
+      advanced.value
+        ? {
+            container_registry_url: fields.container_registry_url.trim(),
+            platform_name: fields.platform_name.trim() || 'kaapana-admin-chart',
+            encoded_auth: btoa(
+              `${fields.container_registry_username}:${fields.container_registry_password}`,
+            ),
+            auth_url: fields.auth_url.trim() || undefined,
+          }
+        : { platform_name: 'kaapana-admin-chart' },
+    )
   } catch (error) {
     const detail = errorDetail(error)
     failure.value = {
@@ -94,13 +102,23 @@ async function submit() {
     @after-leave="restoreFocus"
   >
     <v-card data-testid="registry-dialog" @keydown.esc.stop="requestClose">
-      <v-card-title class="text-h6">Check a registry for platform versions</v-card-title>
+      <v-card-title class="text-h6">Check the registry for platform versions</v-card-title>
       <v-card-text>
         <p class="text-body-2 text-medium-emphasis mb-4">
-          Lists the versions of a platform chart in a container registry. Nothing is downloaded or
-          installed.
+          Lists the versions of kaapana-admin-chart in this platform's own registry. Nothing is
+          downloaded or installed.
         </p>
-        <v-form ref="form" @submit.prevent="submit">
+        <v-btn
+          v-if="!advanced"
+          variant="text"
+          size="small"
+          class="mb-2"
+          data-testid="registry-advanced-toggle"
+          @click="advanced = true"
+        >
+          Check a different registry…
+        </v-btn>
+        <v-form v-if="advanced" ref="form" @submit.prevent="submit">
           <v-text-field
             v-model="fields.container_registry_url"
             label="Registry address"
@@ -133,7 +151,7 @@ async function submit() {
           <v-text-field
             v-model="fields.auth_url"
             label="Token service URL (optional)"
-            hint="Leave empty for https://codebase.helmholtz.cloud/jwt/auth"
+            hint="Leave empty to use the one the registry names"
             persistent-hint
           />
         </v-form>
@@ -175,7 +193,7 @@ async function submit() {
           data-testid="registry-submit"
           @click="submit"
         >
-          List versions
+          {{ advanced ? 'List versions' : 'Check current registry' }}
         </v-btn>
       </v-card-actions>
     </v-card>

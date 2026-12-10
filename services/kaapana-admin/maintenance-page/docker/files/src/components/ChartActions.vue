@@ -10,8 +10,9 @@ defineProps<{
   busy: boolean
   installLabel: string
   removeLabel: string
+  canCustomize?: boolean
 }>()
-defineEmits<{ install: []; remove: []; force: [] }>()
+defineEmits<{ install: []; remove: []; force: []; customize: [] }>()
 </script>
 
 <template>
@@ -26,6 +27,17 @@ defineEmits<{ install: []; remove: []; force: [] }>()
       @click="$emit('install')"
     >
       {{ installLabel }}
+    </v-btn>
+    <v-btn
+      v-if="(state === 'available' || isLaunchTemplate(chart)) && canCustomize"
+      variant="text"
+      size="small"
+      :loading="busy"
+      :aria-label="`${installLabel} ${label} with custom settings`"
+      data-testid="install-custom"
+      @click="$emit('customize')"
+    >
+      Custom…
     </v-btn>
     <v-btn
       v-else-if="state === 'pending'"

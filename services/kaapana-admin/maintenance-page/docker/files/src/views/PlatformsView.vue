@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import { listPlatforms } from '@/api/kubeHelm'
 import { useCharts } from '@/composables/useCharts'
-import { linkHref } from '@/utils/charts'
+import { hasParams, linkHref } from '@/utils/charts'
 import { kaapanaIcons, maintenanceIcons } from '@/utils/icons'
 import ChartActions from '@/components/ChartActions.vue'
 import ChartParamsDialog from '@/components/ChartParamsDialog.vue'
@@ -153,9 +153,11 @@ function clearFilters() {
             :busy="!!c.busy[item.key]"
             :install-label="c.installLabel(item.chart)"
             :remove-label="c.removeLabel(item.chart)"
+            :can-customize="hasParams(item.chart)"
             @install="c.install(item.chart)"
             @remove="c.remove(item.chart)"
             @force="c.remove(item.chart, true)"
+            @customize="c.installCustom(item.chart)"
           />
         </template>
         <template #no-data>

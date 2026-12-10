@@ -148,16 +148,10 @@ export function useCharts(kind: ChartKind, load: () => Promise<KaapanaChart[]>) 
 
   function install(chart: KaapanaChart) {
     const version = versionOf(chart)
-    if (hasParams(chart)) {
-      paramsChart.value = chart
-      paramsVersion.value = version
-      paramsOpen.value = true
-      return
-    }
     if (kind === 'platform') {
       ask({
         title: `Install platform ${chart.name} ${version}?`,
-        text: 'This deploys all services of the platform.',
+        text: 'This deploys all services of the platform, using the settings already configured on this server.',
         consequence: 'It can take several minutes until the platform is available.',
         confirmLabel: 'Install platform',
         destructive: false,
@@ -165,7 +159,19 @@ export function useCharts(kind: ChartKind, load: () => Promise<KaapanaChart[]>) 
       })
       return
     }
+    if (hasParams(chart)) {
+      paramsChart.value = chart
+      paramsVersion.value = version
+      paramsOpen.value = true
+      return
+    }
     void runInstall(chart, version)
+  }
+
+  function installCustom(chart: KaapanaChart) {
+    paramsChart.value = chart
+    paramsVersion.value = versionOf(chart)
+    paramsOpen.value = true
   }
 
   function submitParams(values: Record<string, unknown>) {
@@ -206,6 +212,7 @@ export function useCharts(kind: ChartKind, load: () => Promise<KaapanaChart[]>) 
     refresh: polling.refresh,
     selectVersion,
     install,
+    installCustom,
     remove,
     installLabel,
     removeLabel,

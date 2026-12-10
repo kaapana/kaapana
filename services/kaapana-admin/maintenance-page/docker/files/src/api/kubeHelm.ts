@@ -59,9 +59,9 @@ export interface DeletePayload {
 }
 
 export interface RegistryQuery {
-  container_registry_url: string
+  container_registry_url?: string
   platform_name: string
-  encoded_auth: string
+  encoded_auth?: string
   auth_url?: string
 }
 

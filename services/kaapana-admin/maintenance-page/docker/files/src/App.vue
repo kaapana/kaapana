@@ -91,10 +91,24 @@ function reload() {
           title="Extensions"
         />
       </v-list>
+
+      <template #append>
+        <div class="d-flex px-1 pt-1 pb-0" :class="rail ? 'flex-column align-center' : ''">
+          <v-btn
+            icon
+            variant="text"
+            size="small"
+            :title="rail ? 'Expand Sidebar' : 'Collapse Sidebar'"
+            aria-label="Toggle navigation"
+            @click="rail = !rail"
+          >
+            <v-icon :icon="kaapanaIcons.sidebar"></v-icon>
+          </v-btn>
+        </div>
+      </template>
     </v-navigation-drawer>
 
     <v-app-bar density="compact" flat>
-      <v-btn :icon="kaapanaIcons.sidebar" aria-label="Toggle navigation" @click="rail = !rail" />
       <v-app-bar-title>
         <span data-testid="app-title">{{ commonData.name ?? 'Kaapana' }}</span>
         <span> · Maintenance</span>

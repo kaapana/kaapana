@@ -400,7 +400,7 @@ def build(
     github_token: str | None = typer.Option(
         None,
         "--github-token",
-        envvar="GITHUB_TOKEN",
+        envvar="KAAPANA_GITHUB_TOKEN",
         help="GitHub token for the git sources that Dockerfiles ADD from github.com, "
         "passed as the BuildKit secret GIT_AUTH_TOKEN.github.com. Avoids the limits "
         "for unauthenticated GitHub traffic. Without it, the fetches are anonymous.",

@@ -879,6 +879,7 @@ function server_installation() {
             install_proxy_environment
             install_packages_almalinux
             install_core core20 # for microk8s
+            install_core core22 # for microk8s
             install_core core24 # for helm
             install_snapd # for helm
             install_helm
@@ -890,6 +891,7 @@ function server_installation() {
             install_proxy_environment
             install_packages_ubuntu
             install_core core20 # for microk8s
+            install_core core22 # for microk8s
             install_core core24 # for helm
             install_snapd # for helm
             install_helm

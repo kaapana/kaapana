@@ -23,6 +23,7 @@ logger = get_logger()
 # SecurityScanner (build_cli/build/security_scanner.py) scans this same list.
 OFFLINE_SNAP_PACKAGES: list[tuple[str, str]] = [
     ("core20", "latest/stable"),
+    ("core22", "latest/stable"),
     ("core24", "latest/stable"),
     ("microk8s", "1.36/stable"),
     ("snapd", "latest/stable"),

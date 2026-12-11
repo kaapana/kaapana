@@ -179,7 +179,7 @@ Glossary
       It executed the following steps:
 
         #. Configure a proxy (if needed)
-        #. Install packages if not present: snap, nano, jq, curl, net-tools, core20, core24, helm
+        #. Install packages if not present: snap, nano, jq, curl, net-tools, core20, core22, core24, helm
         #. Install, configure and start :term:`microk8s`
         #. Add alias for :code:`kubectl` to :code:`.bashrc` file and enable auto-completion
         #. (opt) Change the SSL-certificates

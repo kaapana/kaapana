@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import os
 import sys
 from pathlib import Path
 from shutil import rmtree
@@ -20,6 +21,7 @@ from build_cli.container import EXTENSION_COLLECTION_IMAGE, ContainerHelper
 from build_cli.container.coordinator import BuildCoordinator
 from build_cli.extension import ExtensionHelper
 from build_cli.helm import HelmChartHelper
+from build_cli.migrate_env import OLD_NAMES
 from build_cli.utils.logger import get_logger, init_logger, set_console_level
 
 
@@ -398,6 +400,7 @@ def build(
     """
     Kaapana Platform Builder entry point.
     """
+    check_removed_env_vars()
     if kaapana_dir is None:
         kaapana_dir = _find_kaapana_root()
         if kaapana_dir is None:
@@ -493,6 +496,16 @@ def validate_registry_login_config(build_config: BuildConfig, logger) -> None:
         "  - Build and push: kaapana-build --latest --default-registry <registry> --username <user> --registry-password <password>"
     )
     sys.exit(2)
+
+
+def check_removed_env_vars() -> None:
+    """Reject the environment variables of the removed flags: they would be ignored and the defaults would run."""
+    found = sorted(OLD_NAMES & os.environ.keys())
+    if found:
+        raise click.UsageError(
+            f"The environment variables {', '.join(found)} were removed and are no longer read. "
+            "Replace them in the shell or in the .env file; python -m build_cli.migrate_env rewrites a .env file."
+        )
 
 
 def check_extension_collection_charts(build_config: BuildConfig, selected_containers) -> None:

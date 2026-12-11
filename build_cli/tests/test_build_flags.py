@@ -1,6 +1,6 @@
 import click
 import pytest
-from build_cli.cli import check_extension_collection_charts
+from build_cli.cli import check_extension_collection_charts, check_removed_env_vars
 from factories import container
 from helpers import make_config
 
@@ -77,6 +77,20 @@ def test_rejects_flag_combinations_without_a_meaning(flags, message):
 
 def test_accepts_the_flags_of_the_pre_commit_hook():
     assert config(**LINT_ONLY, changed_files=["a.yaml"]).flag_errors() == []
+
+
+def test_removed_env_vars_are_rejected(monkeypatch):
+    monkeypatch.setenv("BUILD_ONLY", "true")
+    monkeypatch.setenv("NO_LOGIN", "false")
+
+    with pytest.raises(click.UsageError, match="BUILD_ONLY, NO_LOGIN"):
+        check_removed_env_vars()
+
+
+def test_current_env_vars_are_accepted(monkeypatch):
+    monkeypatch.setenv("PUSH", "false")
+
+    check_removed_env_vars()
 
 
 def test_extension_collection_needs_packaged_charts():

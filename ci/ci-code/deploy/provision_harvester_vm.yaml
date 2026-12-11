@@ -22,7 +22,7 @@
     vm_disk_size: "{{ lookup('env', 'DEPLOYMENT_INSTANCE_DISK', default=undef()) }}"
     # Resolved lazily, so it follows the truncation vm_name may undergo below.
     vm_manifest_path: "/tmp/{{ vm_name }}-vm.yml"
-    vm_ready_timeout: "{{ lookup('env', 'DEPLOYMENT_INSTANCE_READY_TIMEOUT', default=600) | int }}"
+    vm_ready_timeout: "{{ lookup('env', 'DEPLOYMENT_INSTANCE_READY_TIMEOUT', default=7200) | int }}"
     vm_ready_interval: 5
     vm_quota_retry_interval: 60
     vm_dns_timeout: "{{ lookup('env', 'DEPLOYMENT_INSTANCE_DNS_TIMEOUT', default=300) | int }}"

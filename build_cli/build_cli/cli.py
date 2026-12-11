@@ -4,6 +4,7 @@ from pathlib import Path
 from shutil import rmtree
 from time import time
 
+import click
 import typer
 from dotenv import load_dotenv
 
@@ -15,7 +16,7 @@ from build_cli.build import (
     OfflineInstallerHelper,
     SecurityScanner,
 )
-from build_cli.container import ContainerHelper
+from build_cli.container import EXTENSION_COLLECTION_IMAGE, ContainerHelper
 from build_cli.container.coordinator import BuildCoordinator
 from build_cli.extension import ExtensionHelper
 from build_cli.helm import HelmChartHelper
@@ -99,38 +100,42 @@ def build(
         envvar="REGISTRY_PW",
         help="Password for registry authentication.",
     ),
-    build_only: bool = typer.Option(
-        False,
-        "-bo",
-        "--build-only",
-        envvar="BUILD_ONLY",
-        help="Only build containers and charts (do not push).",
-    ),
-    scan_only: bool = typer.Option(
-        False,
-        "-so",
-        "--scan-only",
-        envvar="SCAN_ONLY",
-        help="Skip building/pushing; run the selected Trivy scans against the registry images of this version.",
-    ),
-    enable_linting: bool = typer.Option(
+    lint_charts: bool = typer.Option(
         True,
-        "-el/--no-linting",
-        "--enable-linting/--no-linting",
-        envvar="ENABLE_LINTING",
-        help="Enable Helm chart checks (helm lint and kubeconform validation).",
+        "--lint-charts/--no-lint-charts",
+        envvar="LINT_CHARTS",
+        help="Check the Helm charts (helm lint and kubeconform validation). Only errors fail the run.",
     ),
-    lint_only: bool = typer.Option(
+    lint_charts_strict: bool = typer.Option(
         False,
-        "-lo",
-        "--lint-only",
-        envvar="LINT_ONLY",
-        help="Only check the Helm chart tree (helm lint and kubeconform validation); no container engine, registry, packages or images.",
+        "--lint-charts-strict",
+        envvar="LINT_CHARTS_STRICT",
+        help="Helm lint warnings fail the run as well.",
+        rich_help_panel="Chart linting",
     ),
     changed_files: list[str] = typer.Option(
         [],
         "--changed-file",
-        help="With --lint-only, helm lint findings only fail for the charts that contain these files.",
+        help="With --lint-charts-strict, warnings only fail for the charts that contain these files.",
+        rich_help_panel="Chart linting",
+    ),
+    package_charts: bool = typer.Option(
+        True,
+        "--package-charts/--no-package-charts",
+        envvar="PACKAGE_CHARTS",
+        help="Package the Helm charts (helm package).",
+    ),
+    build_containers: bool = typer.Option(
+        True,
+        "--build-containers/--no-build-containers",
+        envvar="BUILD_CONTAINERS",
+        help="Select and build the containers, package the extensions and create the offline installer.",
+    ),
+    push: bool = typer.Option(
+        True,
+        "--push/--no-push",
+        envvar="PUSH",
+        help="Push the charts, containers, extensions and the offline installer to the registry.",
     ),
     exit_on_error: bool = typer.Option(
         True,
@@ -157,13 +162,13 @@ def build(
         False,
         "--publish-offline-installer",
         envvar="PUBLISH_OFFLINE_INSTALLER",
-        help="Also publish the offline installer as 'offline-installer:<version>'. Requires --create-offline-installation and registry login.",
+        help="Also publish the offline installer as 'offline-installer:<version>'. Requires --create-offline-installation and --push.",
     ),
-    skip_platform_images_tarball: bool = typer.Option(
-        False,
-        "--skip-platform-images-tarball",
-        envvar="SKIP_PLATFORM_IMAGES_TARBALL",
-        help="Skip the (large) platform images tarball. Use when targets pull these images from the registry instead of a true air-gap import.",
+    export_platform_images_tarball: bool = typer.Option(
+        True,
+        "--export-platform-images-tarball/--no-export-platform-images-tarball",
+        envvar="EXPORT_PLATFORM_IMAGES_TARBALL",
+        help="Export the (large) platform images tarball. Turn off when targets pull these images from the registry instead of a true air-gap import.",
     ),
     offline_image_platform: str | None = typer.Option(
         None,
@@ -253,12 +258,11 @@ def build(
         envvar="BUILD_DIR",
         help="Directory for build artifacts. Defaults to <kaapana-dir>/build.",
     ),
-    no_login: bool = typer.Option(
-        False,
-        "-nl",
-        "--no-login",
-        envvar="NO_LOGIN",
-        help="Skip registry login.",
+    registry_login: bool = typer.Option(
+        True,
+        "--registry-login/--no-registry-login",
+        envvar="REGISTRY_LOGIN",
+        help="Log in to the docker and helm registry. Only used when pushing or scanning.",
     ),
     interactive: bool = typer.Option(
         False,
@@ -280,13 +284,6 @@ def build(
         "--containers-to-build",
         envvar="CONTAINERS_TO_BUILD",
         help="Specific container images to build.",
-    ),
-    only_charts: bool = typer.Option(
-        False,
-        "-oc",
-        "--only-charts",
-        envvar="ONLY_CHARTS",
-        help="Only package and push charts.",
     ),
     include_model_weights: bool = typer.Option(
         False,
@@ -422,17 +419,18 @@ def build(
         platform_filter=platform_filter,
         external_source_dirs=[Path(d) for d in external_source_dirs],
         build_ignore_patterns=build_ignore_patterns,
-        build_only=build_only,
-        scan_only=scan_only,
-        enable_linting=enable_linting,
-        lint_only=lint_only,
+        lint_charts=lint_charts,
+        lint_charts_strict=lint_charts_strict,
         changed_files=[Path(f) for f in changed_files],
+        package_charts=package_charts,
+        build_containers=build_containers,
+        push=push,
         exit_on_error=exit_on_error,
         log_level=log_level,
         push_to_microk8s=push_to_microk8s,
         create_offline_installation=create_offline_installation,
         publish_offline_installer=publish_offline_installer,
-        skip_platform_images_tarball=skip_platform_images_tarball,
+        export_platform_images_tarball=export_platform_images_tarball,
         offline_image_platform=offline_image_platform,
         offline_extra_files=offline_extra_files,
         parallel_processes=parallel_processes,
@@ -446,11 +444,10 @@ def build(
         version_latest=version_latest,
         kaapana_dir=kaapana_dir,
         build_dir=build_dir,
-        no_login=no_login,
+        registry_login=registry_login,
         interactive=interactive,
         containers_to_build_by_charts=containers_to_build_by_charts,
         containers_to_build=containers_to_build,
-        only_charts=only_charts,
         include_model_weights=include_model_weights,
         http_proxy=http_proxy,
         plain_http=plain_http,
@@ -468,11 +465,13 @@ def build(
         cache_tag=cache_tag,
         keep_buildx_builder=keep_buildx_builder,
     )
+    if errors := config.flag_errors():
+        raise click.UsageError("\n".join(errors))
     run_build(build_config=config)
 
 
 def validate_registry_login_config(build_config: BuildConfig, logger) -> None:
-    if build_config.build_only or build_config.lint_only or build_config.no_login:
+    if not build_config.logs_in_to_registry:
         return
 
     missing = []
@@ -489,11 +488,23 @@ def validate_registry_login_config(build_config: BuildConfig, logger) -> None:
     logger.error("Registry login is enabled, but required registry settings are missing.")
     logger.error(f"Missing: {', '.join(missing)}")
     logger.error("How to use this command:")
-    logger.error("  - Local build only: kaapana-build --latest --build-only --no-login")
+    logger.error("  - Local build only: kaapana-build --latest --no-push --no-registry-login")
     logger.error(
         "  - Build and push: kaapana-build --latest --default-registry <registry> --username <user> --registry-password <password>"
     )
     sys.exit(2)
+
+
+def check_extension_collection_charts(build_config: BuildConfig, selected_containers) -> None:
+    """Reject building the extension collection image without packaged charts: its Dockerfile copies them."""
+    if (
+        build_config.build_containers
+        and not build_config.package_charts
+        and any(c.image_name == EXTENSION_COLLECTION_IMAGE for c in selected_containers)
+    ):
+        raise click.UsageError(
+            f"--no-package-charts cannot be combined with building the {EXTENSION_COLLECTION_IMAGE} image."
+        )
 
 
 def run_build(build_config: BuildConfig):
@@ -530,12 +541,12 @@ def run_build(build_config: BuildConfig):
     HelmChartHelper.init(build_config=build_config, build_state=build_state)
     BuildHelper.init(build_config=build_config, build_state=build_state)
     ExtensionHelper.init(build_config=build_config, build_state=build_state)
-    if not build_config.lint_only:
+    if build_config.needs_container_engine:
         ContainerHelper.verify_container_engine_installed()
         ContainerHelper.ensure_buildx_builder()
     HelmChartHelper.verify_helm_installed()
 
-    if not (build_config.build_only or build_config.lint_only) and not build_config.no_login:
+    if build_config.logs_in_to_registry:
         ContainerHelper.container_registry_login(
             registry=build_config.default_registry,
             username=build_config.registry_username,
@@ -549,7 +560,7 @@ def run_build(build_config: BuildConfig):
             ContainerHelper.login_cache_registries()
 
     logger.info("-----------------------------------------------------------")
-    if not build_config.lint_only:
+    if build_config.collects_containers:
         ContainerHelper.collect_containers()
         ContainerHelper.resolve_base_images_into_container()
     HelmChartHelper.collect_charts()
@@ -563,19 +574,17 @@ def run_build(build_config: BuildConfig):
     BuildHelper.generate_build_graph(platform_chart)
     BuildHelper.generate_build_tree(platform_chart)
 
-    if not build_config.scan_only:
-        logger.info("")
-        logger.info("-----------------------------------------------------------")
-        logger.info("------------------ BUILD CHARTS ------------------")
-        logger.info("-----------------------------------------------------------")
-        logger.info("")
-        HelmChartHelper.build_and_push_charts(platform_chart=platform_chart)
+    logger.info("")
+    logger.info("-----------------------------------------------------------")
+    logger.info("------------------ BUILD CHARTS ------------------")
+    logger.info("-----------------------------------------------------------")
+    logger.info("")
+    HelmChartHelper.build_and_push_charts(platform_chart=platform_chart)
 
-    if not build_config.only_charts and not build_config.lint_only:
+    if build_config.selects_containers:
         BuildHelper.select_containers_to_build()
-        if build_config.scan_only:
-            logger.info("Scan-only: skipping chart and container builds")
-        else:
+        check_extension_collection_charts(build_config, ContainerHelper._build_state.selected_containers)
+        if build_config.build_containers:
             logger.info("")
             logger.info("-----------------------------------------------------------")
             logger.info("------------------ BUILD CONTAINERS ------------------")
@@ -614,7 +623,7 @@ def run_build(build_config: BuildConfig):
             f"------------------ TIME NEEDED: {int(hours):0>2}:{int(minutes):0>2}:{int(seconds):0>2} -----------------"
         )
 
-    if not build_config.scan_only:
+    if build_config.package_charts or build_config.build_containers:
         logger.info("")
         logger.info("-----------------------------------------------------------")
         logger.info("--------------------GENERATE REPORT -----------------------")
@@ -623,12 +632,7 @@ def run_build(build_config: BuildConfig):
 
         BuildHelper.generate_report()
 
-    security_scan_requested = (
-        build_config.configuration_check
-        or build_config.create_sboms
-        or build_config.vulnerability_scan
-        or build_config.offline_packages_scan
-    )
+    security_scan_requested = build_config.scan_requested
     if security_scan_requested:
         SecurityScanner.init(build_config=build_config, build_state=build_state)
 

@@ -41,7 +41,7 @@ class BuildWorker:
             event_queue,
         )
 
-        if ContainerHelper._build_config.build_only:
+        if not ContainerHelper._build_config.push:
             return
 
         # Push phase

@@ -15,9 +15,9 @@ spec:
 #      consolidated_vulnerability_scan.json, interactive_report.html,
 #      gl-container-scanning-report.json, and opt-in
 #      consolidated_misconfiguration_check.json / consolidated_sbom.json — in
-#      reports/. Both are written directly by `kaapana-build --scan-only`
-#      (build_cli's SecurityScanner); this job just calls it, and you can run
-#      the same command by hand for a pure-local scan.
+#      reports/. Both are written directly by `kaapana-build` with the build steps
+#      switched off (build_cli's SecurityScanner); this job just calls it, and
+#      you can run the same command by hand for a pure-local scan.
 ##############################################
 # SECURITY
 ##############################################
@@ -55,7 +55,7 @@ security_scan:
       - "$CI_PROJECT_DIR/security-reports/.trivy_cache/"
   script:
     - export REGISTRY_PW="$REGISTRY_TOKEN"
-    - kaapana-build --scan-only $CI_EXEC_BUILD_ARGUMENTS $CI_EXEC_SECURITY_SCAN_ARGUMENTS --default-registry "$REGISTRY_URL" --kaapana-dir "$CI_PROJECT_DIR"
+    - kaapana-build --no-lint-charts --no-package-charts --no-build-containers --no-push $CI_EXEC_BUILD_ARGUMENTS $CI_EXEC_SECURITY_SCAN_ARGUMENTS --default-registry "$REGISTRY_URL" --kaapana-dir "$CI_PROJECT_DIR"
   artifacts:
     name: "security_$CI_COMMIT_SHORT_SHA"
     when: always

@@ -243,10 +243,6 @@ class OfflineInstallerHelper:
             cls.export_platform_images_tarball(platform_chart)
 
         if cls._build_config.publish_offline_installer:
-            if cls._build_config.build_only:
-                logger.info("Skipping offline installer publish (--build-only).")
-                return
-
             installer_ref = cls.publish_offline_installer(
                 offline_dir=offline_dir,
                 version=platform_chart.version,
@@ -256,8 +252,8 @@ class OfflineInstallerHelper:
 
     @classmethod
     def export_platform_images_tarball(cls, platform_chart) -> None:
-        if cls._build_config.skip_platform_images_tarball:
-            logger.info("Skipping platform images tarball (--skip-platform-images-tarball).")
+        if not cls._build_config.export_platform_images_tarball:
+            logger.info("Skipping platform images tarball (--no-export-platform-images-tarball).")
             return
 
         images_tarball_path = (

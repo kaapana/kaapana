@@ -86,8 +86,7 @@ class ExtensionHelper:
     @classmethod
     def resolve_extension_containers(cls) -> None:
         """Link each extension to the containers of its images."""
-        # With --lint-only, no containers are collected, so there is nothing to look up.
-        if cls._build_config.lint_only:
+        if not cls._build_config.collects_containers:
             return
 
         for extension in cls._build_state.extensions_available:
@@ -155,8 +154,8 @@ class ExtensionHelper:
             logger.info(f"{extension.name}:{extension.version}: packaged to {archive}")
             archives.append((extension, archive))
 
-        if cls._build_config.build_only:
-            logger.info("Build-only: the extensions are packaged, but not pushed.")
+        if not cls._build_config.push:
+            logger.info("The extensions are packaged, but not pushed (--no-push).")
             return
         if cls._build_config.push_to_microk8s:
             logger.info("The images were imported into microk8s and not pushed, so the extensions are not pushed.")
@@ -182,7 +181,7 @@ class ExtensionHelper:
         # A worker that crashes between build and push can leave NOTHING_CHANGED behind without a push.
         # The container states cannot tell this case apart.
         states = {Status.PUSHED, Status.NOTHING_CHANGED}
-        if cls._build_config.build_only:
+        if not cls._build_config.push:
             states |= {Status.BUILT, Status.BUILT_ONLY}
         return states
 

@@ -39,7 +39,7 @@ if [[ "$mode" == "lint" ]]; then
             | tar -xz -C "$TOOLS_DIR/bin" kube-linter
     fi
 
-    kaapana-build --lint-only --no-linting --kaapana-dir "$PWD" --build-dir build/helm-lint --log-level "$log_level"
+    kaapana-build --no-lint-charts --no-package-charts --no-build-containers --no-push --kaapana-dir "$PWD" --build-dir build/helm-lint --log-level "$log_level"
 
     rm -rf build/helm-lint/rendered
     while IFS= read -r -d '' chart; do
@@ -61,7 +61,7 @@ for file in "$@"; do
 done
 
 set +e
-kaapana-build --lint-only --enable-linting ${changed[@]+"${changed[@]}"} --kaapana-dir "$PWD" --build-dir build/helm-lint \
+kaapana-build --lint-charts-strict --no-package-charts --no-build-containers --no-push ${changed[@]+"${changed[@]}"} --kaapana-dir "$PWD" --build-dir build/helm-lint \
     --log-level "$log_level"
 status=$?
 mkdir -p helm-reports

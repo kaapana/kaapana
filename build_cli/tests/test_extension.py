@@ -142,8 +142,9 @@ def test_links_containers_and_reports_unknown_images(kaapana_dir, build_state):
     assert issue_messages() == ["Expected one container for the image missing, found 0."]
 
 
-def test_lint_only_does_not_look_up_images(kaapana_dir, build_config, build_state):
-    build_config.lint_only = True
+def test_does_not_look_up_images_without_collected_containers(kaapana_dir, build_config, build_state):
+    build_config.build_containers = False
+    build_config.package_charts = False
     write_extension(kaapana_dir, "dummy", dag=image_line("dummy"))
     collect(build_state)
 

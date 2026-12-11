@@ -119,7 +119,7 @@ The builder image `moby/buildkit` comes from `mirror.gcr.io`, because
 
 ### security
 
-`security_scan` runs `kaapana-build --scan-only`, so the scan, the consolidation
+`security_scan` runs `kaapana-build --no-lint-charts --no-package-charts --no-build-containers --no-push`, so the scan, the consolidation
 and the report writing all happen inside `build_cli`'s `SecurityScanner` — the
 job only calls it, and the same command reproduces everything locally. It needs
 no build in the same pipeline: with `exec_build:false` it scans whatever tag this

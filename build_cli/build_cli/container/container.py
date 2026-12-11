@@ -16,12 +16,13 @@ from build_cli.utils import GitUtils, get_logger
 logger = get_logger()
 
 BUILDX_BUILDER_NAME = "kaapana-buildx"
+EXTENSION_COLLECTION_IMAGE = "kaapana-extension-collection"
 
 
 class Status(Enum):
     NOT_BUILT = auto()  # initial state|waiting for dependencies
     SKIPPED = auto()  # Container was intentionally skipped (e.g., build_ignore)
-    BUILT_ONLY = auto()  # Containers that are BUILT and should not be pushed (local containers, build-only flag)
+    BUILT_ONLY = auto()  # Containers that are BUILT and should not be pushed (local containers, --no-push)
     BUILT = auto()  # build succeeded
     PUSHED = auto()  # push succeeded
     NOTHING_CHANGED = auto()  # build succeeded but no changes
@@ -304,16 +305,16 @@ class Container:
                 f"lib={config.kaapana_dir / 'lib'}",
             ]
         )
-        if self.image_name == "kaapana-extension-collection":
+        if self.image_name == EXTENSION_COLLECTION_IMAGE:
             build_args.extend(
                 [
                     "--build-context",
-                    f"charts={config.build_dir / 'kaapana-admin-chart' / 'kaapana-extension-collection'}",
+                    f"charts={config.build_dir / 'kaapana-admin-chart' / EXTENSION_COLLECTION_IMAGE}",
                 ]
             )
 
         if config.cache_enabled:
-            if not config.build_only:
+            if config.push:
                 ### Use buildkit to push image directly
                 build_args.extend(["--push"])
                 if self.local_image:
@@ -400,7 +401,7 @@ class Container:
 
         if output.returncode == 0:
             if config.cache_enabled:
-                if config.build_only:
+                if not config.push:
                     self.status = Status.BUILT_ONLY
                     self.build_time = end_time - start_time
                 else:

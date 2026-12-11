@@ -167,7 +167,7 @@ class BuildCoordinator:
                 self.progress_bar.advance(last_processed_container=event.container, advance=1)
 
             case BuildEventType.BUILT:
-                if ContainerHelper._build_config.build_only:
+                if not ContainerHelper._build_config.push:
                     self.mark_completed(event.container)
                     self.progress_bar.advance(last_processed_container=event.container, advance=1)
                     self.progress_bar.finished_print(event.container)

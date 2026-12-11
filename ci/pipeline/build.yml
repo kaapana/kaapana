@@ -86,7 +86,7 @@ build_packages:
 
     # Helm charts are linted in the unittest stage
     - >-
-      kaapana-build --no-linting --default-registry "$REGISTRY_URL"
+      kaapana-build --no-lint-charts --default-registry "$REGISTRY_URL"
       --docker-io-mirror mirror.gcr.io --docker-io-mirror public.ecr.aws/docker
       $CI_EXEC_BUILD_ARGUMENTS
 

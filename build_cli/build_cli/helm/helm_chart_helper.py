@@ -264,21 +264,21 @@ class HelmChartHelper:
         """
         Run helm lint, then helm template + kubeconform, on every root chart without stopping at the first problem.
 
-        Problems are collected in the IssueTracker and written as JUnit reports. Lint-only runs treat helm lint
-        warnings as failures, for the charts containing --changed-file paths if given; regular builds only fail
-        on errors and invalid manifests.
+        Problems are collected in the IssueTracker and written as JUnit reports. With --lint-charts-strict, helm
+        lint warnings fail the run, for the charts containing --changed-file paths if given; otherwise only errors
+        and invalid manifests fail.
         """
         if not kubeconform_installed():
             IssueTracker.generate_issue(
                 component=cls.__name__,
                 name="kubeconform",
-                msg="kubeconform is not installed: get it from https://github.com/yannh/kubeconform/releases or use --no-linting",
+                msg="kubeconform is not installed: get it from https://github.com/yannh/kubeconform/releases or use --no-lint-charts",
                 level="ERROR",
             )
             return
 
         IssueTracker.configure(exit_on_error=False)
-        strict = cls._build_config.lint_only
+        strict = cls._build_config.lint_charts_strict
         only_charts = cls._changed_chart_names()
         root_charts = (platform_chart, *platform_chart.kaapana_collections)
         fake_values = files("build_cli") / "configs" / "fake-values.yaml"
@@ -316,11 +316,11 @@ class HelmChartHelper:
         Process:
             1. Build the main platform chart into its build directory.
             2. Build all charts in the platform's kaapana_collections, respecting dependency order.
-            3. Lint the assembled tree through its roots with fake-values.yaml, unless linting is disabled;
-               stop here with lint_only.
-            4. Handle chart_dependencies for each collection, optionally making packages if not build_only.
+            3. Lint the assembled tree through its roots with fake-values.yaml, if lint_charts is set;
+               stop here unless package_charts is set.
+            4. Package the chart_dependencies of each collection.
             5. Generate final Helm packages for the platform chart.
-            6. Push charts to the configured registry if build_only is False.
+            6. Push charts to the configured registry if push is set.
 
         Side Effects:
             Creates build artifacts on disk, updates container build directories where necessary,
@@ -361,16 +361,20 @@ class HelmChartHelper:
                     collection_container = next(iter(collection_chart.chart_containers))
                     collection_container.container_build_dir = collection_target_dir
 
-        if cls._build_config.enable_linting:
+        if cls._build_config.lint_charts:
             cls._check_charts(platform_chart)
 
-        if cls._build_config.lint_only:
-            logger.info("Lint-only: chart tree checked, skipping packaging and push")
-            return
-
-        if IssueTracker.issues and cls._build_config.exit_on_error:
+        if (
+            IssueTracker.issues
+            and cls._build_config.exit_on_error
+            and (cls._build_config.package_charts or cls._build_config.build_containers)
+        ):
             logger.error("Chart checks failed, stopping before packaging and container builds")
             exit(1)
+
+        if not cls._build_config.package_charts:
+            logger.info("Chart tree checked, skipping packaging and push")
+            return
 
         # -------------------
         # 3. Package collection dependencies
@@ -394,7 +398,7 @@ class HelmChartHelper:
 
         platform_chart.make_package(cls._build_config.helm_executable, cls._build_config.plain_http)
 
-        if not cls._build_config.build_only:
+        if cls._build_config.push:
             platform_chart.push(
                 cls._build_config.helm_executable,
                 cls._build_config.default_registry,

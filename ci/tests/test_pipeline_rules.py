@@ -228,7 +228,14 @@ def test_the_admin_chart_and_namespace_come_from_the_variables():
 def test_build_does_not_lint_charts(default_config):
     """Charts are checked by validate: [helm] in the unittest stage; the build must not repeat it."""
     script = "\n".join(jobs(default_config)["build_packages"]["script"])
-    assert "--no-linting" in script
+    assert "--no-lint-charts" in script
+
+
+def test_security_scan_only_scans(default_config):
+    """Every default-on step of kaapana-build must be switched off here, or the scan job would run it too."""
+    script = "\n".join(jobs(default_config)["security_scan"]["script"])
+    for flag in ("--no-lint-charts", "--no-package-charts", "--no-build-containers", "--no-push"):
+        assert flag in script
 
 
 @pytest.mark.parametrize("mode", ["format", "validate", "lint"])

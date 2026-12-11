@@ -256,8 +256,7 @@ class HelmChart:
         version: str,
         build_config: BuildConfig,
     ) -> set[Container]:
-        # Lint only: no containers were collected, so nothing to look up
-        if build_config.lint_only:
+        if not build_config.collects_containers:
             return set()
 
         chart_containers = set()

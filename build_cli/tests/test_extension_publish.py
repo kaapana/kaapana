@@ -158,38 +158,38 @@ def test_published_metadata_in_another_format_is_other_content(registry, dummy):
 
 
 @pytest.mark.parametrize(
-    ("build_only", "status", "published"),
+    ("push", "status", "published"),
     [
-        (False, Status.PUSHED, True),
-        (False, Status.NOTHING_CHANGED, True),
-        (False, Status.BUILT, False),
-        (False, Status.BUILT_ONLY, False),
-        (False, Status.NOT_BUILT, False),
-        (False, Status.SKIPPED, False),
-        (False, Status.FAILED, False),
-        (True, Status.BUILT, True),
-        (True, Status.BUILT_ONLY, True),
-        (True, Status.NOTHING_CHANGED, True),
         (True, Status.PUSHED, True),
+        (True, Status.NOTHING_CHANGED, True),
+        (True, Status.BUILT, False),
+        (True, Status.BUILT_ONLY, False),
         (True, Status.NOT_BUILT, False),
         (True, Status.SKIPPED, False),
         (True, Status.FAILED, False),
+        (False, Status.BUILT, True),
+        (False, Status.BUILT_ONLY, True),
+        (False, Status.NOTHING_CHANGED, True),
+        (False, Status.PUSHED, True),
+        (False, Status.NOT_BUILT, False),
+        (False, Status.SKIPPED, False),
+        (False, Status.FAILED, False),
     ],
 )
-def test_publishes_only_when_all_images_are_ready(build_config, registry, dummy, build_only, status, published):
+def test_publishes_only_when_all_images_are_ready(build_config, registry, dummy, push, status, published):
     _, image, _ = dummy
-    build_config.build_only = build_only
+    build_config.push = push
     image.status = status
 
     ExtensionHelper.build_and_push_extensions()
 
     assert bool(archives(build_config)) == published
-    assert bool(registry.pushed) == (published and not build_only)
+    assert bool(registry.pushed) == (published and push)
     assert len(IssueTracker.issues) == (0 if published else 1)
 
 
-def test_build_only_packages_but_does_not_push(build_config, registry, dummy):
-    build_config.build_only = True
+def test_no_push_packages_but_does_not_push(build_config, registry, dummy):
+    build_config.push = False
 
     ExtensionHelper.build_and_push_extensions()
 

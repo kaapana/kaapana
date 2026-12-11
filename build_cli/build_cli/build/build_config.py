@@ -19,7 +19,7 @@ class BuildConfig(BaseModel):
     default_registry: str
     registry_username: str
     registry_password: str
-    no_login: bool = False
+    registry_login: bool = True
     plain_http: bool = False
     docker_io_mirrors: list[str] = Field(default_factory=list)
 
@@ -33,7 +33,6 @@ class BuildConfig(BaseModel):
     container_engine: str
     exit_on_error: bool
     log_level: str
-    enable_linting: bool
     enable_build_kit: bool = True  # Docker BuildKit: https://docs.docker.com/develop/develop-images/build_enhancements/
     cache_from: bool | None = False
     cache_to: bool | None = False
@@ -51,13 +50,16 @@ class BuildConfig(BaseModel):
 
     # Build Target
     interactive: bool = False
-    build_only: bool
-    scan_only: bool = False
     containers_to_build_by_charts: list[str] = Field(default_factory=list)
     containers_to_build: list[str] = Field(default_factory=list)
-    only_charts: bool = False
+
+    # Build steps
+    lint_charts: bool = True
+    lint_charts_strict: bool = False
     changed_files: list[Path] = Field(default_factory=list)
-    lint_only: bool = False  # helm lint + kubeconform validation of the chart tree, nothing else
+    package_charts: bool = True
+    build_containers: bool = True
+    push: bool = True
 
     # Others
     http_proxy: str | None
@@ -65,7 +67,7 @@ class BuildConfig(BaseModel):
     push_to_microk8s: bool
     create_offline_installation: bool
     publish_offline_installer: bool = False
-    skip_platform_images_tarball: bool = False
+    export_platform_images_tarball: bool = True
     offline_image_platform: str | None = None
     offline_extra_files: list[str] = Field(default_factory=list)
     platform_filter: str
@@ -114,7 +116,7 @@ class BuildConfig(BaseModel):
     @model_validator(mode="after")
     def validate_all(self) -> "BuildConfig":
         # Validate default_registry format unless the run never pushes
-        if self.default_registry and not (self.build_only or self.lint_only):
+        if self.default_registry and self.push:
             validate_registry_name(self.default_registry)
 
         # Validate log_level
@@ -185,6 +187,50 @@ class BuildConfig(BaseModel):
     @property
     def cache_enabled(self) -> bool:
         return bool(self.cache_from or self.cache_to)
+
+    @property
+    def scan_requested(self) -> bool:
+        return bool(
+            self.configuration_check or self.create_sboms or self.vulnerability_scan or self.offline_packages_scan
+        )
+
+    @property
+    def logs_in_to_registry(self) -> bool:
+        return self.registry_login and (self.push or self.scan_requested)
+
+    @property
+    def collects_containers(self) -> bool:
+        # Charts resolve their containers, so packaging needs them without a container build.
+        return self.build_containers or self.package_charts or self.scan_requested
+
+    @property
+    def selects_containers(self) -> bool:
+        # The scanner works on the selection.
+        return self.build_containers or self.scan_requested
+
+    @property
+    def needs_container_engine(self) -> bool:
+        return self.build_containers or self.logs_in_to_registry
+
+    def flag_errors(self) -> list[str]:
+        """Flag combinations without a defined meaning."""
+        errors = []
+        if self.lint_charts_strict and not self.lint_charts:
+            errors.append("--lint-charts-strict cannot be combined with --no-lint-charts.")
+        if self.changed_files and not self.lint_charts_strict:
+            errors.append("--changed-file requires --lint-charts-strict.")
+        if self.publish_offline_installer and not self.create_offline_installation:
+            errors.append("--publish-offline-installer requires --create-offline-installation.")
+        if self.publish_offline_installer and not self.push:
+            errors.append("--publish-offline-installer cannot be combined with --no-push.")
+        if (self.create_offline_installation or self.publish_offline_installer) and not self.build_containers:
+            errors.append(
+                "--create-offline-installation and --publish-offline-installer cannot be combined with "
+                "--no-build-containers."
+            )
+        if not self.export_platform_images_tarball and not self.create_offline_installation:
+            errors.append("--no-export-platform-images-tarball requires --create-offline-installation.")
+        return errors
 
     def log_self(self, logger):
         fields = self.model_dump(

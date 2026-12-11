@@ -146,11 +146,11 @@ below is ignored.
 
 Free-form flag strings handed straight to `kaapana-build`. Build arguments like --latest are cross-used in scanning job, therefore left as a VARIABLE
 
-| Variable                          | Default                                                                             | Meaning                                                                                |
-| --------------------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| `CI_EXEC_BUILD_ARGUMENTS`         | `"--cache-from -pp 8 --keep-buildx-builder"`                                        | extra `kaapana-build` flags for `build_packages`, e.g. `--build-only`, `--cache-from`. |
-| `CI_EXEC_SECURITY_SCAN_ARGUMENTS` | `--vulnerability-scan --offline-packages-scan --configuration-check --create-sboms` | flags for `security_scan`                                                              |
-| `CI_EXEC_DOCKER_PRUNE`            | `false`                                                                             | `true` wipes the build runner's docker cache before the build (cold build)             |
+| Variable                          | Default                                                                             | Meaning                                                                             |
+| --------------------------------- | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `CI_EXEC_BUILD_ARGUMENTS`         | `"--cache-from -pp 8 --keep-buildx-builder"`                                        | extra `kaapana-build` flags for `build_packages`, e.g. `--no-push`, `--cache-from`. |
+| `CI_EXEC_SECURITY_SCAN_ARGUMENTS` | `--vulnerability-scan --offline-packages-scan --configuration-check --create-sboms` | flags for `security_scan`                                                           |
+| `CI_EXEC_DOCKER_PRUNE`            | `false`                                                                             | `true` wipes the build runner's docker cache before the build (cold build)          |
 
 ### 5. `VM_SWEEP_*` variables: the sweep
 

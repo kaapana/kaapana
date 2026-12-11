@@ -97,15 +97,15 @@ class SecurityScanner:
 
     @classmethod
     def _scan_targets(cls) -> list[Container]:
-        """Containers to scan, sorted. In scan-only mode local-only images are
+        """Containers to scan, sorted. Without a container build local-only images are
         skipped: they never reach the registry, and their layers are scanned as
         part of every derived image."""
         targets = sorted(cls._build_state.selected_containers, key=lambda c: c.image_name)
-        if cls._build_config.scan_only:
+        if not cls._build_config.build_containers:
             skipped = [c for c in targets if c.tag.startswith("local-only")]
             if skipped:
                 logger.info(
-                    f"Scan-only: skipping {len(skipped)} local-only base images "
+                    f"No container build: skipping {len(skipped)} local-only base images "
                     "(layers are scanned within derived images)"
                 )
             targets = [c for c in targets if not c.tag.startswith("local-only")]

@@ -99,8 +99,8 @@ spec:
             value: {{ .Values.kaapana_database.postgres_user | quote }}
           - name: KC_DB_PASSWORD
             value: {{ .Values.kaapana_database.postgres_password | quote }}
-          # INFO, except Keycloak's events: its jboss-logging listener logs successful logins at debug,
-          # and they are the only record of who logged in when.
+          # org.keycloak.events stays at debug: the jboss-logging event listener logs successful
+          # events (logins, token refreshes, logouts) at debug, and the realm stores no events.
           - name: KC_LOG_LEVEL
             value: "INFO,org.keycloak.events:debug"
           - name: KC_HTTPS_CERTIFICATE_KEY_FILE

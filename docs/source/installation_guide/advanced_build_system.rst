@@ -126,7 +126,7 @@ For each platform-chart that should be build the following steps are proccessed:
 
     Several Dockerfiles fetch their sources from GitHub with :code:`ADD https://github.com/<org>/<repo>.git#<ref>`.
     GitHub limits unauthenticated requests, so builds that fetch many repositories can fail with :code:`fatal: could not read Username for 'https://github.com'`.
-    Pass a GitHub token with :code:`--github-token` or the environment variable :code:`GITHUB_TOKEN` to authenticate these fetches.
+    Pass a GitHub token with :code:`--github-token` or the environment variable :code:`KAAPANA_GITHUB_TOKEN` to authenticate these fetches.
     A token without any scopes is enough, because the repositories are public.
     The token reaches BuildKit as the secret :code:`GIT_AUTH_TOKEN.github.com`, so it is not stored in any image layer.
     An invalid or expired token makes every fetch fail.

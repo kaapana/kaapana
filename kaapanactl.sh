@@ -1298,7 +1298,9 @@ DOCKEREOF
         mkdir -p $USER_HOME/.kube
 
         echo "${YELLOW}Export Kube-Config to $USER_HOME/.kube/config ...${NC}"
-        microk8s.kubectl config view --raw | tee $USER_HOME/.kube/config
+        # To the file only: the kubeconfig holds the cluster admin's client key, and tee would also
+        # print it into every install log.
+        microk8s.kubectl config view --raw > $USER_HOME/.kube/config
         chmod 600 $USER_HOME/.kube/config
 
         echo "${YELLOW}Enable microk8s hostpath-storage ...${NC}"

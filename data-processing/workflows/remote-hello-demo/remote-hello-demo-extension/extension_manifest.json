@@ -1,0 +1,20 @@
+{
+  "name": "remote-hello-demo-extension",
+  "id": "f4fe398c-4dc1-4f24-96d3-12760dff4493",
+  "version": "0.1.0",
+  "contents": [
+    {
+      "name": "remote-hello-demo",
+      "contentType": "workflow-v1",
+      "files": [
+        {
+          "path": "workflow_definition.py"
+        },
+        {
+          "path": "workflow.json"
+        }
+      ]
+    }
+  ],
+  "dependencies": []
+}

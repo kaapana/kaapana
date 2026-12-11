@@ -1,0 +1,28 @@
+{
+  "name": "remote-hello-processing-container",
+  "description": "Remote execution without data: print a few lines, wait, exit with a chosen code",
+  "api_version": 1,
+  "templates": [
+    {
+      "identifier": "hello",
+      "description": "Print host information and the time into the log (runs on the remote backend)",
+      "env": [
+        {
+          "name": "SLEEP_SECONDS",
+          "value": "5",
+          "choices": [],
+          "description": "How long the task runs"
+        },
+        {
+          "name": "EXIT_CODE",
+          "value": "0",
+          "choices": [],
+          "description": "Exit code, anything but 0 fails the task"
+        }
+      ],
+      "inputs": [],
+      "outputs": [],
+      "command": ["python3", "-u", "hello.py"]
+    }
+  ]
+}

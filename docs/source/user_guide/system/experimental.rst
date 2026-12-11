@@ -41,6 +41,10 @@ Old vs. new services
      - :ref:`extension-manager <experimental_extension_manager>`: OCI-based
        extensions (service, UI and ``extensionctl`` toolchain)
      - ``kube-helm`` backend + Extensions page
+   * - Compute
+     - :ref:`remote-compute <experimental_remote_compute>`: single workflow
+       steps on an external cluster, through a gateway
+     - every step runs as a pod in Kaapana
 
 
 .. toctree::
@@ -50,3 +54,4 @@ Old vs. new services
     experimental/task_api
     experimental/data_api
     experimental/extension_manager
+    experimental/remote_compute

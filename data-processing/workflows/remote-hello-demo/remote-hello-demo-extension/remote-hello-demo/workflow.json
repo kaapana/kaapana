@@ -1,0 +1,48 @@
+{
+  "title": "remote-hello-demo",
+  "workflow_engine": "airflow",
+  "labels": [
+    { "key": "category", "value": "testing" },
+    { "key": "environment", "value": "development" },
+    { "key": "provider", "value": "dkfz-mic" }
+  ],
+  "workflow_parameters": [
+    {
+      "task_title": "hello",
+      "env_variable_name": "SLEEP_SECONDS",
+      "ui_form": {
+        "type": "str",
+        "title": "Seconds to run",
+        "description": "Use a large value to test cancelling",
+        "regex_pattern": "^[0-9]{1,4}$",
+        "default": "5",
+        "required": false
+      }
+    },
+    {
+      "task_title": "hello",
+      "env_variable_name": "EXIT_CODE",
+      "ui_form": {
+        "type": "str",
+        "title": "Exit code",
+        "description": "Anything but 0 makes the task fail",
+        "regex_pattern": "^([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])$",
+        "default": "0",
+        "required": false
+      }
+    },
+    {
+      "task_title": "hello",
+      "env_variable_name": "KAAPANA_RUN_REMOTE",
+      "ui_form": {
+        "type": "bool",
+        "title": "Run on a remote compute backend",
+        "description": "Needs the remote compute backend 'hpc', configured by the administrator; otherwise the task fails",
+        "default": true,
+        "required": false,
+        "true_label": "Remote backend",
+        "false_label": "Kaapana"
+      }
+    }
+  ]
+}

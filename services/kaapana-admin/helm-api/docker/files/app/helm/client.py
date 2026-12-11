@@ -4,7 +4,12 @@ from app.helm.models import HelmReleaseState, HelmResult
 
 
 class Helm:
-    """The options of each method are keyword-only, so that a new option does not change the existing calls."""
+    """The chart argument is the path of a chart folder or of a chart archive on disk.
+
+    The module does not download charts, so the caller provides each chart as a file.
+
+    The options of each method are keyword-only, so that a new option does not change the existing calls.
+    """
 
     async def install(
         self, release: str, chart: Path, namespace: str, *, values_file: Path | None = None, timeout_s: int = 300

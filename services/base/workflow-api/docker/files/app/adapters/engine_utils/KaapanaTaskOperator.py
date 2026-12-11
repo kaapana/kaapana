@@ -1,10 +1,11 @@
+import hashlib
 import os
 import pickle
 import shutil
 import signal
 from datetime import timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Type
 
 from airflow.exceptions import AirflowException, AirflowSkipException
 from airflow.models import BaseOperator
@@ -13,12 +14,17 @@ from airflow.utils.context import Context
 from kubernetes import client
 from kubernetes.client.exceptions import ApiException
 from pydantic import BaseModel, ConfigDict
+from remote_compute_contract import KaapanaContext
 from task_api.processing_container import pc_models, task_models
 from task_api.processing_container.common import (
     get_task_template,
     merge_env,
 )
+from task_api.runners.base import BaseRunner
+from task_api.runners.ChannelStore import ProjectRuntimeChannelStore
+from task_api.runners.errors import RemoteComputeError, RemoteJobFailed
 from task_api.runners.KubernetesRunner import KubernetesRunner, PodPhase
+from task_api.runners.RemoteRunner import RemoteRunner
 
 AIRFLOW_HOME = Path(os.getenv("AIRFLOW_HOME"), "/kaapana/mounted/workflows")
 AIRFLOW_WORKFLOW_DIR = Path(AIRFLOW_HOME, "data")
@@ -27,6 +33,8 @@ DEFAULT_NAMESPACE = f"{os.environ['PLATFORM_PREFIX']}-project-admin"  # environ 
 SERVICES_NAMESPACE = os.getenv("SERVICES_NAMESPACE", "services")
 USER_INPUT_KEY = "task_form"
 KAAPANA_SKIP_TASK_RUN_RETURN_CODE = 126
+DEFAULT_EXECUTION_TIMEOUT = timedelta(minutes=90)
+RUN_REMOTE_ENV = "KAAPANA_RUN_REMOTE"
 
 
 class IOMapping(BaseModel):
@@ -129,9 +137,10 @@ class KaapanaTaskOperator(BaseOperator):
         registryPassword: Optional[str] = None,
         iochannel_maps: List[IOMapping] = [],
         startup_timeout_seconds: int = 3600,
-        execution_timeout: timedelta = timedelta(minutes=90),
+        execution_timeout: Optional[timedelta] = None,
         labels: Dict = {},
         annotations: Optional[Dict[str, str]] = None,
+        remote_config: Optional[task_models.RemoteExecutionConfig] = None,
         *args,
         **kwargs,
     ):
@@ -167,6 +176,16 @@ class KaapanaTaskOperator(BaseOperator):
                 A list of I/O mappings defining data flow between this task and others.
             annotations (Dict[str, str], optional):
                 A dictionary of annotations to add to the Kubernetes pod.
+            remote_config (task_models.RemoteExecutionConfig, optional):
+                Lets the task run on a remote compute backend: backend, profile, resources and timeouts.
+                Contains no URL, credential, queue name or host path; the administrator configures the
+                backend's gateway. The task runs there when the run form sets KAAPANA_RUN_REMOTE to true for it,
+                usually through a bool field in the workflow.json, and as a pod otherwise.
+            execution_timeout (timedelta, optional):
+                Time limit of the whole task. Defaults to 90 minutes. A run on a remote compute backend
+                defaults to the longest time it can take instead: image resolution, staging, the queue and run
+                time limits (one day for a run time the workflow leaves open) and the runner's grace periods.
+                pre_execute sets it once the run form is known.
         """
         super().__init__(
             retry_delay=timedelta(seconds=10),
@@ -185,14 +204,30 @@ class KaapanaTaskOperator(BaseOperator):
         self.registryPassword = registryPassword
         self.iochannel_maps = iochannel_maps
         self.startup_timeout_seconds = startup_timeout_seconds
-        self.execution_timeout = execution_timeout
         self.labels = labels
         self.annotations = annotations or {}
+        if remote_config is not None and not isinstance(remote_config, task_models.RemoteExecutionConfig):
+            remote_config = task_models.RemoteExecutionConfig(**remote_config)
+        self.remote_config = remote_config
+        self.execution_timeout_given = execution_timeout is not None
+        self.execution_timeout = execution_timeout or DEFAULT_EXECUTION_TIMEOUT
+
+    def pre_execute(self, context: Context) -> None:
+        """
+        Give a run on a remote compute backend its own time limit. Airflow starts the timer after this hook, so the
+        limit follows the run form; a run as a pod keeps the limit set when the DAG was loaded.
+        """
+        super().pre_execute(context)
+        if self.execution_timeout_given or KaapanaTaskOperator.runner_for(context) is KubernetesRunner:
+            return
+        self.execution_timeout = timedelta(seconds=RemoteRunner.max_duration_s(self.remote_config))
+        self.log.info(f"Time limit of this remote run: {self.execution_timeout}")
 
     def execute(self, context: Context) -> Any:
         dag_run_id = context["dag_run"].run_id
         self.airflow_workflow_dir = AIRFLOW_WORKFLOW_DIR / dag_run_id
         self.task_run_file = KaapanaTaskOperator.task_run_file_path(context)
+        self.runner = KaapanaTaskOperator.runner_for(context)
         self.set_namespace(context)
         os.makedirs(self.airflow_workflow_dir, exist_ok=True)
 
@@ -200,11 +235,16 @@ class KaapanaTaskOperator(BaseOperator):
         task = self._create_task(context)
 
         # Step 4: Trigger task
-        self.task_run = self._submit_task(task)
+        if self._is_remote():
+            self.task_run = self._submit_remote_task(task, context)
+        else:
+            self.task_run = self._submit_task(task)
         signal.signal(signal.SIGTERM, self.handle_sigterm)
         self._save_task_run()
 
         # Step 5: Monitor until complete
+        if self._is_remote():
+            return self._monitor_remote_task_run()
         result = self._monitor_task_run()
         return result
 
@@ -216,7 +256,10 @@ class KaapanaTaskOperator(BaseOperator):
         """
         Save the task_run pkl file in the workflow directory
         """
-        KubernetesRunner.dump(self.task_run, self.task_run_file)
+        self.runner.dump(self.task_run, self.task_run_file)
+
+    def _is_remote(self) -> bool:
+        return self.runner is not KubernetesRunner
 
     def _create_task(self, context: Context) -> task_models.Task:
         # Set outputs based on task_template
@@ -228,6 +271,7 @@ class KaapanaTaskOperator(BaseOperator):
             namespace=self.namespace,
             registry_secret="registry-secret",
         )
+        self.task_template = task_template
         outputs = []
         for channel in task_template.outputs:
             scheduler_path = Path(self.airflow_workflow_dir / self.task_id / channel.name)
@@ -298,7 +342,7 @@ class KaapanaTaskOperator(BaseOperator):
 
     def _merge_user_input(self, context: Context, task: task_models.Task) -> task_models.Task:
         conf = context["dag_run"].conf
-        user_input = conf.get(USER_INPUT_KEY, {}).get(self.task_id, {})
+        user_input = dict(conf.get(USER_INPUT_KEY, {}).get(self.task_id, {}))
         env = merge_env(
             task.env,
             [pc_models.BaseEnv(**env) for env in user_input.pop("env", [])],
@@ -318,6 +362,63 @@ class KaapanaTaskOperator(BaseOperator):
         except ApiException as e:
             KubernetesRunner._logger.error(f"Submitting task to k8s API is still failing: {e.reason}.")
             raise e
+
+    def _remote_channels(self) -> ProjectRuntimeChannelStore:
+        return ProjectRuntimeChannelStore(self.namespace)
+
+    def _remote_scratch_dir(self) -> Path:
+        scratch_dir = self.airflow_workflow_dir / ".remote-staging"
+        scratch_dir.mkdir(parents=True, exist_ok=True)
+        return scratch_dir
+
+    def _submit_remote_task(self, task: task_models.Task, context: Context) -> task_models.TaskRun:
+        self.runner.set_logger(self.log)
+        remote_task = task_models.Task(
+            **task.model_dump(mode="python", exclude={"config", "taskTemplate"}),
+            taskTemplate=self.task_template,
+            config=self.remote_config,
+        )
+        conf = context["dag_run"].conf or {}
+        kaapana_context = KaapanaContext(
+            workflow_run_id=context["dag_run"].run_id,
+            dag_id=context["dag"].dag_id,
+            task_id=self.task_id,
+            project_id=(conf.get("project_form") or {}).get("id"),
+        )
+        return self.runner.run(
+            remote_task,
+            context=kaapana_context,
+            channels=self._remote_channels(),
+            idempotency_key=KaapanaTaskOperator.remote_idempotency_key(context),
+            namespace=self.namespace,
+            scratch_dir=self._remote_scratch_dir(),
+        )
+
+    def _monitor_remote_task_run(self):
+        try:
+            self.runner.logs(
+                self.task_run,
+                follow=True,
+                startup_timeout=self.remote_config.timeouts.queue_s,
+                log_timeout=self.task_run.config.resources.walltime_s + self.runner.running_grace_s,
+            )
+            manifest = self.runner.fetch_outputs(
+                self.task_run, channels=self._remote_channels(), scratch_dir=self._remote_scratch_dir()
+            )
+        except TimeoutError as error:
+            raise AirflowException(str(error)) from error
+        except RemoteJobFailed as error:
+            if error.manifest and error.manifest.exit_code == KAAPANA_SKIP_TASK_RUN_RETURN_CODE:
+                raise AirflowSkipException(f"Task {self.task_run.name} was skipped") from error
+            raise AirflowException(str(error)) from error
+        finally:
+            try:
+                self.runner.cleanup(self.task_run)
+            except RemoteComputeError as error:
+                self.log.warning(f"Could not delete the staging area of remote job {self.task_run.id}: {error}")
+        self.log.info(
+            f"Remote job {manifest.job_id} succeeded on {manifest.backend_id} (external id {manifest.external_job_id})"
+        )
 
     def _monitor_task_run(self):
         try:
@@ -392,8 +493,8 @@ class KaapanaTaskOperator(BaseOperator):
         if not hasattr(self, "task_run"):
             self.log.info("No processing pod to delete.")
             return
-        KubernetesRunner.stop(self.task_run)
-        self.log.info("Pod deleted successfully!")
+        self.runner.stop(self.task_run)
+        self.log.info(f"Stopped processing-container: {self.task_run.id}")
 
     def set_namespace(self, context: Context):
         conf = context["dag_run"].conf
@@ -403,15 +504,20 @@ class KaapanaTaskOperator(BaseOperator):
     @staticmethod
     def stop_task_pod(context: Context = None):
         context = context or get_current_context()
+        runner = KubernetesRunner
         try:
             with open(KaapanaTaskOperator.task_run_file_path(context), "rb") as f:
                 task_run = pickle.load(f)
-                KubernetesRunner.stop(task_run=task_run)
-            KubernetesRunner._logger.info(f"Stopped processing-container: {task_run.id}")
+            if task_run.mode == "remote":
+                runner = RemoteRunner
+            runner.stop(task_run=task_run)
+            runner._logger.info(f"Stopped processing-container: {task_run.id}")
         except FileNotFoundError:
-            KubernetesRunner._logger.info("Task File not found")
+            runner._logger.info("Task File not found")
         except client.ApiException as e:
-            KubernetesRunner._logger.warning(f"Kubernetes API exception: {e}")
+            runner._logger.warning(f"Kubernetes API exception: {e}")
+        except RemoteComputeError as e:
+            runner._logger.warning(f"Could not cancel remote job: {e}")
         finally:
             return None
 
@@ -424,6 +530,24 @@ class KaapanaTaskOperator(BaseOperator):
         KaapanaTaskOperator.stop_task_pod(context)
 
     @staticmethod
+    def runner_for(context: Context) -> Type[BaseRunner]:
+        """
+        Return the runner of this task instance: RemoteRunner for a task with a remote_config when the run form
+        sets KAAPANA_RUN_REMOTE to true for it, else KubernetesRunner.
+
+        :param context: Dictionary set by Airflow. It contains references to related objects to the task instance.
+        """
+        task = context["task"]
+        if getattr(task, "remote_config", None) is None:
+            return KubernetesRunner
+        conf = context["dag_run"].conf or {}
+        user_env = (conf.get(USER_INPUT_KEY) or {}).get(task.task_id, {}).get("env", [])
+        values = [env.get("value") for env in user_env if env.get("name") == RUN_REMOTE_ENV]
+        if not values or str(values[-1]).lower() != "true":
+            return KubernetesRunner
+        return RemoteRunner
+
+    @staticmethod
     def task_run_file_path(context: Context):
         """
         Return the path to the file, where the TaskInstance object will be stored.
@@ -432,6 +556,20 @@ class KaapanaTaskOperator(BaseOperator):
         """
         task_id = context["task"].task_id
         return Path(AIRFLOW_WORKFLOW_DIR, context["run_id"], f"task_run-{task_id}.pkl")
+
+    @staticmethod
+    def remote_idempotency_key(context: Context) -> str:
+        """
+        Key of one attempt of this task instance on a remote backend, the hash of DAG, run, task, map index and
+        try number: a retry or a re-created run gets a new key, and RemoteRunner sends the same key again when it
+        repeats a submission whose answer was lost.
+
+        :param context: Dictionary set by Airflow. It contains references to related objects to the task instance.
+        """
+        ti = context["ti"]
+        dag_run = context["dag_run"]
+        parts = [ti.dag_id, dag_run.run_id, str(dag_run.id), ti.task_id, str(ti.map_index), str(ti.try_number)]
+        return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
 
     @staticmethod
     def unique_task_identifer(context: Context):

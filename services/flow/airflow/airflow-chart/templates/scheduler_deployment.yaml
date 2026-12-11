@@ -119,6 +119,9 @@ spec:
           subPath: data
         - name: workflowdata
           mountPath: /kaapana/mounted/workflows/data
+        - name: remote-compute
+          mountPath: /kaapana/mounted/remote-compute
+          readOnly: true
         - name: dicomdir
           mountPath: /kaapana/mounted/pacsdata
         - name: uploads
@@ -185,6 +188,10 @@ spec:
       - name: workflowdata
         persistentVolumeClaim:
           claimName: workflow-data-pv-claim
+      - name: remote-compute
+        secret:
+          secretName: remote-compute-backends
+          optional: true
       - name: dicomdir
         persistentVolumeClaim:
           claimName: dcm4chee-dicom-pv-claim

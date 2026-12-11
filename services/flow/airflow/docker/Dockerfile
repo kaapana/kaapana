@@ -18,6 +18,7 @@ WORKDIR /kaapana/app
 # Copy lib packages from the named build context (kaapana/lib/)
 COPY --from=lib kaapana_containers /lib/kaapana_containers
 COPY --from=lib task_api /lib/task_api
+COPY --from=lib remote_compute_contract /lib/remote_compute_contract
 
 COPY files/requirements.txt /files/requirements.txt
 COPY files/constraints-3.12.txt /files/constraints-3.12.txt

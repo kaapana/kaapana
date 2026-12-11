@@ -1,0 +1,29 @@
+{{- $cidrs := compact (.Values.global.remote_compute_egress_cidrs | default list) }}
+{{- if $cidrs }}
+# The services namespace only allows traffic to addresses inside the cluster.
+# Without this policy, the Airflow scheduler cannot reach a remote-compute
+# gateway outside the cluster. The policy opens the gateway port for the
+# scheduler pods only. Requests through the HTTP proxy do not need it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-airflow-remote-compute-egress
+  namespace: "{{ .Values.global.services_namespace }}"
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: airflow
+      app.kubernetes.io/component: scheduler
+  policyTypes:
+  - Egress
+  egress:
+  {{- $port := .Values.global.remote_compute_egress_port | default 8443 | int }}
+  {{- range $cidrs }}
+  - to:
+    - ipBlock:
+        cidr: {{ . | quote }}
+    ports:
+    - protocol: TCP
+      port: {{ $port }}
+  {{- end }}
+{{- end }}

@@ -7,4 +7,5 @@ statsd==4.0.1
 cryptography==43.0.3
 jupyterlab==4.3.1
 kaapana-containers @ file:///lib/kaapana_containers
-task-api @ file:///lib/task_api
+remote-compute-contract @ file:///lib/remote_compute_contract
+task-api[remote] @ file:///lib/task_api

@@ -13,6 +13,10 @@ global:
   # List the CIDRs of external LDAP or AD servers that Keycloak needs to reach.
   # The admin namespace blocks traffic to addresses outside the cluster otherwise.
   keycloak_ldap_egress_cidrs: []
+  # List the CIDRs of remote-compute gateways that Airflow needs to reach.
+  # The services namespace blocks traffic to addresses outside the cluster otherwise.
+  remote_compute_egress_cidrs: []
+  remote_compute_egress_port: "8443"
 
 migration-chart:
   enabled: false

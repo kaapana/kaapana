@@ -52,6 +52,8 @@ global:
   airflow_memory_request: "1024"
   opensearch_memory_request: "1024"
   airflow_parallelism: "50"
+  remote_compute_egress_cidrs: ["10.0.0.1/32"]
+  remote_compute_egress_port: "8443"
   smtp_host: 11113
   smtp_port: 11113
   smtp_username: "placeholder"

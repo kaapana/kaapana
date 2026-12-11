@@ -1598,6 +1598,12 @@ function load_kaapana_config {
     # Keycloak can only reach servers outside the cluster if they are listed here.
     KEYCLOAK_LDAP_EGRESS_CIDRS=""
 
+    # List the CIDRs of remote-compute gateways, separated by commas, e.g. "10.20.30.40/32".
+    # Airflow can only reach gateways outside the cluster if they are listed here, and only on
+    # REMOTE_COMPUTE_EGRESS_PORT. Prefixes shorter than /24 are refused.
+    REMOTE_COMPUTE_EGRESS_CIDRS=""
+    REMOTE_COMPUTE_EGRESS_PORT="8443"
+
     VERSION_IMAGE_COUNT="20"
     DEPLOYMENT_TIMESTAMP=`date  --iso-8601=seconds`
     MOUNT_POINTS_TO_MONITOR=""
@@ -2334,6 +2340,23 @@ function deploy_chart {
         ldap_cidrs+=("$cidr")
     done
     KEYCLOAK_LDAP_EGRESS_CIDRS=$(IFS=,; echo "${ldap_cidrs[*]}")
+    local gateway_cidrs=()
+    for cidr in ${REMOTE_COMPUTE_EGRESS_CIDRS//,/ }; do
+        if [[ ! "$cidr" =~ $cidr_re ]]; then
+            echo "${RED}ERROR: REMOTE_COMPUTE_EGRESS_CIDRS entry '$cidr' is not an IPv4 CIDR (e.g. 10.20.30.40/32)!${NC}"
+            exit 1
+        fi
+        if (( ${cidr##*/} < 24 )); then
+            echo "${RED}ERROR: REMOTE_COMPUTE_EGRESS_CIDRS entry '$cidr' opens more than 256 addresses; list the gateways themselves!${NC}"
+            exit 1
+        fi
+        gateway_cidrs+=("$cidr")
+    done
+    REMOTE_COMPUTE_EGRESS_CIDRS=$(IFS=,; echo "${gateway_cidrs[*]}")
+    if [[ ! "$REMOTE_COMPUTE_EGRESS_PORT" =~ ^[1-9][0-9]{0,4}$ ]] || (( REMOTE_COMPUTE_EGRESS_PORT > 65535 )); then
+        echo "${RED}ERROR: REMOTE_COMPUTE_EGRESS_PORT '$REMOTE_COMPUTE_EGRESS_PORT' is not a TCP port!${NC}"
+        exit 1
+    fi
 
     get_domain
 
@@ -2597,6 +2620,7 @@ function deploy_chart {
     --set-string global.airflow_memory_request="$AIRFLOW_MEMORY_REQUEST" \
     --set-string global.opensearch_memory_request="$OPENSEARCH_MEMORY_REQUEST" \
     --set-string global.airflow_parallelism="$AIRFLOW_PARALLELISM" \
+    --set-string global.remote_compute_egress_port="$REMOTE_COMPUTE_EGRESS_PORT" \
     --set-string global.airflow_cpu_limit="$AIRFLOW_CPU_LIMIT" \
     --set-string global.airflow_cpu_request="$AIRFLOW_CPU_REQUEST" \
     --set-string global.smtp_host="$SMTP_HOST" \
@@ -2611,6 +2635,7 @@ function deploy_chart {
     --set-string global.volume_slow_data="$VOLUME_SLOW_DATA" \
     --set-string global.storage_node="$STORAGE_NODE" \
     ${KEYCLOAK_LDAP_EGRESS_CIDRS:+--set global.keycloak_ldap_egress_cidrs="{$KEYCLOAK_LDAP_EGRESS_CIDRS}"} \
+    ${REMOTE_COMPUTE_EGRESS_CIDRS:+--set global.remote_compute_egress_cidrs="{$REMOTE_COMPUTE_EGRESS_CIDRS}"} \
     "${kube_helm_timeout_args[@]}" \
     --name-template "$HELM_RELEASE_NAME"
 

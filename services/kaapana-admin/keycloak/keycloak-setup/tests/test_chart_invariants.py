@@ -9,6 +9,7 @@ below for that:
 
   keycloak-setup/tests/test_bootstrap_admin_client.py
   keycloak-setup/tests/test_configure_realm.py
+  keycloak-setup/tests/test_keycloak_helper_password_reset.py
   services/data-separation/access-information-interface/docker/backend/files/tests/test_keycloak_helper.py
   services/base/kaapana-backend/docker/files/tests/test_user_service.py
 
@@ -19,6 +20,7 @@ Run from anywhere:
 """
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -118,6 +120,99 @@ def test_kaapana_service_realm_object_exists():
     data = json.loads(path.read_text(encoding="utf-8"))
     assert data.get("clientId") == "kaapana-service"
     assert data.get("serviceAccountsEnabled") is True
+
+
+# --- Brute force detection in the kaapana and master realms --------------------
+
+BRUTE_FORCE_FIELDS = {
+    "bruteForceProtected",
+    "permanentLockout",
+    "maxSecondaryAuthFailures",
+    "failureFactor",
+    "waitIncrementSeconds",
+    "maxFailureWaitSeconds",
+    "maxDeltaTimeSeconds",
+    "quickLoginCheckMilliSeconds",
+    "minimumQuickLoginWaitSeconds",
+    "bruteForceStrategy",
+}
+REALM_OBJECTS = ["kaapana-realm.json", "master-realm.json"]
+_PLACEHOLDER = re.compile(r"\{\{\s*\.Values\.([\w.]+)\s*\}\}")
+
+
+def _realm_object(name: str) -> dict:
+    # Dummy numbers stand in for the {{ .Values... }} placeholders that tpl fills.
+    text = _read(SETUP_CHART / "realm_objects" / name)
+    return json.loads(_PLACEHOLDER.sub("1", text))
+
+
+@pytest.mark.parametrize("name", REALM_OBJECTS)
+def test_realm_object_is_rendered_by_configmap(name):
+    text = _read(SETUP_CHART / "templates/realm-objects-configmap.yaml")
+    assert f'tpl (.Files.Get "realm_objects/{name}") .' in text, (
+        f"realm-objects-configmap must render {name} with tpl, otherwise the "
+        "setup job finds no file or unrendered placeholders."
+    )
+
+
+@pytest.mark.parametrize("name", REALM_OBJECTS)
+def test_realm_object_turns_on_temporary_lockout(name):
+    data = _realm_object(name)
+    assert BRUTE_FORCE_FIELDS <= data.keys(), f"{name} misses brute force fields"
+    assert data["bruteForceProtected"] is True
+    # Either would lock a user for good; platform services that log in with a
+    # password would stop until an admin unlocks their user.
+    assert data["permanentLockout"] is False
+    assert data["maxSecondaryAuthFailures"] == 0
+
+
+def test_master_realm_object_holds_only_brute_force_settings():
+    # configure_realm.py PUTs this file to the master realm; Keycloak changes
+    # every field sent, so anything else here would overwrite master settings.
+    assert _realm_object("master-realm.json").keys() == {"realm"} | BRUTE_FORCE_FIELDS
+    assert _realm_object("master-realm.json")["realm"] == "master"
+
+
+def test_brute_force_settings_match_in_both_realms():
+    # Same literal or same chart value per field, so values.yaml sets both realms.
+    raw = [
+        dict(
+            re.findall(
+                r'^\s*"(\w+)"\s*:\s*(.*?),?\s*$',
+                _read(SETUP_CHART / "realm_objects" / name),
+                re.M,
+            )
+        )
+        for name in REALM_OBJECTS
+    ]
+    kaapana, master = ({f: r.get(f) for f in BRUTE_FORCE_FIELDS} for r in raw)
+    assert kaapana == master
+
+
+def _yaml_value_paths(text: str) -> set:
+    """Dotted paths of the keys that carry a value, from indentation alone."""
+    paths, stack = set(), []
+    for line in text.splitlines():
+        m = re.match(r"^(\s*)([\w-]+):\s*([^#\s]?)", line)
+        if not m:
+            continue
+        indent, key, value = len(m.group(1)), m.group(2), m.group(3)
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        stack.append((indent, key))
+        if value:
+            paths.add(".".join(k for _, k in stack))
+    return paths
+
+
+def test_realm_object_values_are_defined():
+    values = _yaml_value_paths(_read(SETUP_CHART / "values.yaml"))
+    for name in REALM_OBJECTS:
+        for ref in _PLACEHOLDER.findall(_read(SETUP_CHART / "realm_objects" / name)):
+            assert ref in values, (
+                f"values.yaml lacks {ref}; helm would render '<no value>' into "
+                f"{name} and the setup job would fail to parse it."
+            )
 
 
 # --- Secret persistence: only kaapana-admin-password is persisted -------------

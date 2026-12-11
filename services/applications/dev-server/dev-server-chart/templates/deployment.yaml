@@ -23,7 +23,14 @@ spec:
       - name: code-server
         image: "{{ tpl .Values.global.complete_image . }}"
         imagePullPolicy: {{ .Values.global.pull_policy_images }}
-        command: ["sh", "-c", "code-server --auth none --bind-addr 0.0.0.0:8080 ${WORKSPACE}"]
+        command:
+        - sh
+        - -c
+        - |
+          mkdir -p /root/.local/share/code-server/Machine /root/.local/share/code-server/User
+          cp /etc/kaapana/code-server/keybindings.json /root/.local/share/code-server/User/keybindings.json
+          cp /etc/kaapana/code-server/settings.json /root/.local/share/code-server/Machine/settings.json
+          code-server --auth none --bind-addr 0.0.0.0:8080 ${WORKSPACE}
         env:
         - name: no_proxy
           value: "traefik-{{ .Values.global.instance_uid | default 0 }}.{{ .Values.global.helm_namespace }}.svc"
@@ -40,14 +47,10 @@ spec:
             memory: 5Gi
         volumeMounts:
           - name: configs
-            mountPath: /root/.local/share/code-server/User/keybindings.json
-            subPath: keybindings.json
-          - name: configs
             mountPath:  /kaapana/.vscode/launch.json
             subPath: launch.json
           - name: configs
-            mountPath: /root/.local/share/code-server/Machine/settings.json
-            subPath: settings.json
+            mountPath: /etc/kaapana/code-server/
 {{ include "dynamicVolumeMounts" $ | indent 10 }}
           - name: dshm
             mountPath: /dev/shm

@@ -86,7 +86,13 @@ spec:
       - name: edk
         image: "{{ tpl .Values.global.complete_image . }}"
         imagePullPolicy: {{ .Values.global.pull_policy_images }}
-        command: ["sh", "-c", "code-server --auth none --bind-addr 0.0.0.0:8080 ${WORKSPACE}"]
+        command:
+        - sh
+        - -c
+        - |
+          mkdir -p /root/.local/share/code-server/User
+          cp /etc/kaapana/code-server/settings.json /root/.local/share/code-server/User/settings.json
+          code-server --auth none --bind-addr 0.0.0.0:8080 ${WORKSPACE}
         env:
 {{ include "dynamicEnvs" $ | indent 8 }}
         - name: KAAPANA_BUILD_VERSION
@@ -118,8 +124,7 @@ spec:
             memory: 30Gi
         volumeMounts:
           - name: configs
-            mountPath: /root/.local/share/code-server/User/settings.json
-            subPath: settings.json
+            mountPath: /etc/kaapana/code-server/
           - name: edk-volume
             mountPath: /kaapana/minio/
           - name: dshm

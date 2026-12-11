@@ -157,6 +157,20 @@ keycloak_setup_tests:
         - keycloak_setup_report.xml
 
 ##############################################
+# Loki Retention Tests
+##############################################
+loki_retention_tests:
+  extends: .test_template
+  image: $CI_BASE_IMAGE # needs helm to render the chart
+  script:
+    - pip install -r $KAAPANA_DIR/services/monitoring/loki/tests/requirements.txt
+    - pytest $KAAPANA_DIR/services/monitoring/loki/tests/ --junitxml=loki_retention_report.xml
+  artifacts:
+    reports:
+      junit:
+        - loki_retention_report.xml
+
+##############################################
 # Documentation Build
 ##############################################
 build_documentation:

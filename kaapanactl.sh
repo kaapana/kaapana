@@ -90,7 +90,7 @@ Usage: $script_name <command> [options]
 Commands:
   deploy               Deploy or manage the Kaapana platform.
   install              Run the server installation helper.
-  report               Generate a microk8s state report without deploying.
+  report               Generate a microk8s state report, secret values masked, without deploying.
   offline-gpu          Install the GPU Operator for offline environments.
   set-keycloak-admin-password
                        Change the Keycloak admin password on a running platform.
@@ -2959,11 +2959,51 @@ function check_system() {
 
 }
 
+function mask_secrets {
+    # Copies stdin to stdout line by line, with <masked> in place of: the value of a variable,
+    # key or flag whose name contains pass, secret, token, credential or key(s) (not followed by
+    # a letter, so keycloak names stay readable), the password inside a URL, and the value of -p
+    # (the password flag of kaapanactl and of helm/docker login). A value is masked to the end
+    # of the line when its name starts the line, else one word. kubectl describe prints each
+    # container argument on its own line, and the further lines of a multi-line env value
+    # deeper indented without the name: a secret flag alone on its line masks the next argument
+    # at its indentation, and the further lines of a masked value are dropped.
+    local name='[A-Za-z0-9_.-]*(pass[A-Za-z0-9_.-]*|secret[A-Za-z0-9_.-]*|token[A-Za-z0-9_.-]*|credential[A-Za-z0-9_.-]*|keys?([0-9_.-][A-Za-z0-9_.-]*)?)'
+    local start='(^|[^A-Za-z0-9_.-])'
+    local flag="[[:space:]]*(-${name}|-p)[[:space:]]*"
+    sed -u -E \
+        -e 's#([A-Za-z][A-Za-z0-9+.-]*://[^/:@[:space:]]*):[^@[:space:]]*@#\1:<masked>@#g' \
+        -e "s/${start}(${name})=(\"[^\"]*\"?|'[^']*'?|[^[:space:]]+)/\1\2=<masked>/gI" \
+        -e "s/(^|[[:space:]])(-${name})([[:space:]]+)[^[:space:]]+/\1\2\5<masked>/gI" \
+        -e "s/(^|[[:space:]])-p([[:space:]]+)[^[:space:]]+/\1-p\2<masked>/g" \
+        -e "s/(\\\\?[\"'])(${name})\1(:[[:space:]]*)[^[:space:]].*/\1\2\1\5<masked>/I" \
+        -e "/<set to the key '[^']*' (in secret|of config map) '[^']*'>/! {
+                s/^([[:space:]]*)(${name}):([[:space:]]+)[^[:space:]].*/\1\2:\5<masked>/I
+                s/([^A-Za-z0-9_.-])(${name}):([[:space:]]+)[^[:space:]]+/\1\2:\5<masked>/gI
+            }" \
+        -e "/^[[:space:]]*${name}:[[:space:]]+<masked>$/I {
+                t more
+                :more
+                \$!N
+                s/^(([[:space:]]*)[^[:space:]][^\n]*)\n\2[[:space:]]+[^\n]*$/\1/
+                t more
+                P
+                D
+            }" \
+        -e "/^${flag}$/I {
+                \$!N
+                /\n${flag}$/I! s/^([[:space:]]*)(-[^\n]*\n)\1[^[:space:]].*/\1\2\1<masked>/
+                P
+                D
+            }"
+}
+
 function create_report {
     # Dont abort report generation on error
     set +euf +o pipefail
-    # Pipe output also to file
-    exec > >(tee -ia "kaapana-report-$(date +'%Y-%m-%d').log")
+    # Pipe output, masked, also to file: pod specs carry many credentials as plain env values.
+    # The filter ignores Ctrl-C like tee -i, so stopping one step (e.g. ping) keeps the rest.
+    exec > >(trap '' INT; mask_secrets | tee -ia "kaapana-report-$(date +'%Y-%m-%d').log") 2>&1
 
     # https://stackoverflow.com/a/17366594
     trap_fn() {

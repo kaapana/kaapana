@@ -21,6 +21,11 @@
         - "'insufficient resources due to resource quota' not in (_vm_start.msg | default(''))"
       when: _vm_wait_quota_halted | bool
 
+    - name: Give the started VM the full readiness budget
+      ansible.builtin.set_fact:
+        _vm_ready_deadline: "{{ (now().timestamp() | int) + (vm_ready_timeout | int) }}"
+      when: _vm_start is changed
+
     - name: Wait for the VM to be running
       kubernetes.core.k8s_info:
         api_version: kubevirt.io/v1
@@ -44,16 +49,19 @@
         _vm: "{{ vm_info.resources | default([]) | first | default({}) }}"
         _halted: "{{ _vm.get('spec', {}).get('runStrategy', '') == 'Halted' }}"
         _quota: "{{ _vm.get('metadata', {}).get('annotations', {}).get('harvesterhci.io/insufficient-resource-quota', '') }}"
+        _quota_halted: "{{ _halted | bool and _quota | length > 0 }}"
+        _deadline: "{{ _vm_quota_deadline if _quota_halted | bool else _vm_ready_deadline }}"
       ansible.builtin.set_fact:
         vm_wait_result: "{{ vm_info }}"
-        _vm_wait_quota_halted: "{{ _halted | bool and _quota | length > 0 }}"
+        _vm_wait_quota_halted: "{{ _quota_halted }}"
         _vm_wait_done: >-
           {{ _vm.get('status', {}).get('printableStatus', '') == 'Running'
-             or (_halted | bool and _quota | length == 0) }}
+             or (_halted | bool and not _quota_halted | bool)
+             or (now().timestamp() | int) >= (_deadline | int) }}
 
     - name: Give other pipelines time to free the quota
       ansible.builtin.pause:
         seconds: "{{ vm_quota_retry_interval }}"
       when:
         - _vm_wait_quota_halted | bool
-        - _vm_wait_round + 1 < _vm_wait_rounds | int
+        - not _vm_wait_done | bool

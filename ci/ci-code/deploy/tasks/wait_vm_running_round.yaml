@@ -1,0 +1,55 @@
+---
+- name: Wait for the VM, round {{ _vm_wait_round + 1 }} of {{ _vm_wait_rounds }}
+  when: not (_vm_wait_done | bool)
+  block:
+    - name: Start the VM again after the quota halted it
+      kubernetes.core.k8s:
+        state: present
+        merge_type: merge
+        kubeconfig: "{{ harvester_kubeconfig }}"
+        definition:
+          apiVersion: kubevirt.io/v1
+          kind: VirtualMachine
+          metadata:
+            name: "{{ vm_name }}"
+            namespace: "{{ harvester_namespace }}"
+          spec:
+            runStrategy: RerunOnFailure
+      when: _vm_wait_quota_halted | bool
+
+    - name: Wait for the VM to be running
+      kubernetes.core.k8s_info:
+        api_version: kubevirt.io/v1
+        kind: VirtualMachine
+        name: "{{ vm_name }}"
+        namespace: "{{ harvester_namespace }}"
+        kubeconfig: "{{ harvester_kubeconfig }}"
+      register: vm_info
+      vars:
+        _vm: "{{ vm_info.resources | default([]) | first | default({}) }}"
+      until: >-
+        _vm.get('status', {}).get('printableStatus', '') == 'Running'
+        or _vm.get('spec', {}).get('runStrategy', '') == 'Halted'
+      retries: "{{ ((vm_quota_retry_interval | int) / (vm_ready_interval | int)) | round(0, 'ceil') | int }}"
+      delay: "{{ vm_ready_interval }}"
+      changed_when: false
+      failed_when: false
+
+    - name: Remember the VM state of this round
+      vars:
+        _vm: "{{ vm_info.resources | default([]) | first | default({}) }}"
+        _halted: "{{ _vm.get('spec', {}).get('runStrategy', '') == 'Halted' }}"
+        _quota: "{{ _vm.get('metadata', {}).get('annotations', {}).get('harvesterhci.io/insufficient-resource-quota', '') }}"
+      ansible.builtin.set_fact:
+        vm_wait_result: "{{ vm_info }}"
+        _vm_wait_quota_halted: "{{ _halted | bool and _quota | length > 0 }}"
+        _vm_wait_done: >-
+          {{ _vm.get('status', {}).get('printableStatus', '') == 'Running'
+             or (_halted | bool and _quota | length == 0) }}
+
+    - name: Give other pipelines time to free the quota
+      ansible.builtin.pause:
+        seconds: "{{ vm_quota_retry_interval }}"
+      when:
+        - _vm_wait_quota_halted | bool
+        - _vm_wait_round + 1 < _vm_wait_rounds | int

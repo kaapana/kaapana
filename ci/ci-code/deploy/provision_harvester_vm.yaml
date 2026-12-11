@@ -24,6 +24,7 @@
     vm_manifest_path: "/tmp/{{ vm_name }}-vm.yml"
     vm_ready_timeout: "{{ lookup('env', 'DEPLOYMENT_INSTANCE_READY_TIMEOUT', default=600) | int }}"
     vm_ready_interval: 5
+    vm_quota_retry_interval: 60
     vm_dns_timeout: "{{ lookup('env', 'DEPLOYMENT_INSTANCE_DNS_TIMEOUT', default=300) | int }}"
     vm_dns_interval: 10
     # Explains the status the wait ended on.
@@ -57,7 +58,8 @@
       Stopped: >-
         The VM was created but never started. A resource quota rejecting the
         launcher pod leaves it here, and Harvester sets runStrategy to Halted,
-        so it will not come up on its own either.
+        so it will not come up on its own either. The wait starts it again
+        every {{ vm_quota_retry_interval }}s until the budget runs out.
 
     ci_pipeline_id: "{{ lookup('env', 'CI_PIPELINE_ID', default='') }}"
     ci_pipeline_url: "{{ lookup('env', 'CI_PIPELINE_URL', default='') }}"
@@ -354,32 +356,27 @@
           - "Name: {{ vm_name }}"
           - "Namespace: {{ harvester_namespace }}"
 
-    # Only a halted VM stays down: Harvester halts it when the quota rejects the
-    # launcher pod. Any status, Stopped included, can pass during the disk import.
+    # Harvester halts the VM when the quota rejects it and never restarts it, so
+    # each round starts it again until other pipelines free the quota. Any
+    # status, Stopped included, can pass during the disk import.
+    - name: Prepare the wait for the VM
+      ansible.builtin.set_fact:
+        _vm_wait_rounds: "{{ ((vm_ready_timeout | int) / (vm_quota_retry_interval | int)) | round(0, 'ceil') | int }}"
+        _vm_wait_done: false
+        _vm_wait_quota_halted: false
+        vm_wait_result: {}
+
     - name: Wait for the VM to be running
-      kubernetes.core.k8s_info:
-        api_version: kubevirt.io/v1
-        kind: VirtualMachine
-        name: "{{ vm_name }}"
-        namespace: "{{ harvester_namespace }}"
-        kubeconfig: "{{ harvester_kubeconfig }}"
-      register: vm_info
-      vars:
-        _vm: "{{ vm_info.resources | first | default({}) }}"
-      until: >-
-        _vm.get('status', {}).get('printableStatus', '') == 'Running'
-        or _vm.get('spec', {}).get('runStrategy', '') == 'Halted'
-      retries: "{{ ((vm_ready_timeout | int) / (vm_ready_interval | int)) | round(0, 'ceil') | int }}"
-      delay: "{{ vm_ready_interval }}"
-      changed_when: false
-      # An exhausted budget is a verdict too, and the task below says it better
-      # than ansible's retry message.
-      failed_when: false
+      ansible.builtin.include_tasks: tasks/wait_vm_running_round.yaml
+      loop: "{{ range(_vm_wait_rounds | int) | list }}"
+      loop_control:
+        loop_var: _vm_wait_round
+        label: "round {{ _vm_wait_round + 1 }}"
 
     - name: Remember the last VM status
       ansible.builtin.set_fact:
-        vm_printable_status: "{{ (vm_info.resources | first | default({})).get('status', {}).get('printableStatus', '') }}"
-        vm_halted: "{{ (vm_info.resources | first | default({})).get('spec', {}).get('runStrategy', '') == 'Halted' }}"
+        vm_printable_status: "{{ (vm_wait_result.resources | default([]) | first | default({})).get('status', {}).get('printableStatus', '') }}"
+        vm_halted: "{{ (vm_wait_result.resources | default([]) | first | default({})).get('spec', {}).get('runStrategy', '') == 'Halted' }}"
 
     # ErrorUnschedulable covers both exhausted capacity and an unbindable
     # volume, and only the scheduler's own message tells them apart.
@@ -400,10 +397,10 @@
       vars:
         # Only meaningful with no object at all: a status says more than this.
         _vm_lookup_error: >-
-          {{ vm_info.msg | default('') if (vm_info.resources | default([]) | length) == 0 else '' }}
+          {{ vm_wait_result.msg | default('') if (vm_wait_result.resources | default([]) | length) == 0 else '' }}
         # A quota rejection never creates a VMI, so its cause lives here instead.
         _vm_quota: >-
-          {{ (vm_info.resources | first | default({})).get('metadata', {}).get('annotations', {})
+          {{ (vm_wait_result.resources | default([]) | first | default({})).get('metadata', {}).get('annotations', {})
              .get('harvesterhci.io/insufficient-resource-quota', '') }}
         _vmi_conditions: >-
           {{ (vmi_info.resources | default([]) | first | default({})).get('status', {}).get('conditions', [])
@@ -414,7 +411,7 @@
         msg: >-
           VM {{ vm_name }} did not reach Running in namespace {{ harvester_namespace }}.
           Status: {{ vm_printable_status | default('none reported', true) }}
-          {%- if not vm_halted | bool %} after the {{ vm_ready_timeout }}s budget{% endif %}.
+          {%- if not vm_halted | bool or _vm_wait_quota_halted | bool %} after the {{ vm_ready_timeout }}s budget{% endif %}.
           {{ vm_failure_hints.get(vm_printable_status, 'Unexpected state, inspect the VM directly.') }}
           {% if _vm_lookup_error %}Lookup: {{ _vm_lookup_error }}{% endif %}
           {% if _vm_quota %}Quota: {{ _vm_quota }}{% endif %}

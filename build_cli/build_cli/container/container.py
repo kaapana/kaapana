@@ -276,6 +276,14 @@ class Container:
         version, *_ = GitUtils.get_repo_info(dockerfile.parent)
         return version
 
+    @staticmethod
+    def _proxy_env(config: BuildConfig) -> dict:
+        if not config.http_proxy or config.container_engine != "podman":
+            return {}
+        return {
+            proxy_var: config.http_proxy for proxy_var in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY")
+        }
+
     def build(self, config: BuildConfig) -> Optional[Issue]:
         logger.debug(f"{self.tag}: start building ...")
         issue = None
@@ -386,6 +394,7 @@ class Container:
                     os.environ,
                     DOCKER_BUILDKIT=f"{config.enable_build_kit}",
                     **({GITHUB_TOKEN_SECRET_ID: github_token} if github_token else {}),
+                    **self._proxy_env(config),
                 ),
             )
         end_time = time.time()

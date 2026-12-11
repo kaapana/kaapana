@@ -130,6 +130,10 @@ For each platform-chart that should be build the following steps are proccessed:
     A token without any scopes is enough, because the repositories are public.
     The token reaches BuildKit as the secret :code:`GIT_AUTH_TOKEN.github.com`, so it is not stored in any image layer.
     An invalid or expired token makes every fetch fail.
+    BuildKit runs these fetches itself, not in the build container, so :code:`--http-proxy` does not reach them in a plain :code:`docker build`.
+    Behind a proxy, configure it for the Docker daemon, or use :code:`--cache-from`/:code:`--cache-to`, which pass :code:`--http-proxy` to the :code:`kaapana-buildx` builder.
+    If :code:`--http-proxy` is set and the Docker daemon has no proxy, :code:`kaapana-build` stops before the build.
+    With podman, :code:`kaapana-build` passes :code:`--http-proxy` to the build process, so no extra setup is needed.
 
 
 .. _Docker: https://www.docker.com/

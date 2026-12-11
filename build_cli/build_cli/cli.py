@@ -541,6 +541,7 @@ def run_build(build_config: BuildConfig):
     ExtensionHelper.init(build_config=build_config, build_state=build_state)
     if not build_config.lint_only:
         ContainerHelper.verify_container_engine_installed()
+        ContainerHelper.verify_daemon_proxy()
         ContainerHelper.ensure_buildx_builder()
     HelmChartHelper.verify_helm_installed()
 

@@ -8,7 +8,7 @@ ARG SELKIES_COMMIT=1b9f7395db1c3ea48655a94134b4b391f70e782c
 # (this mirrors the LinuxServer frontend build we previously copied the prebuilt dashboard from).
 FROM alpine:3.22 AS selkies-frontend
 ARG SELKIES_COMMIT
-RUN apk add --no-cache cmake git nodejs npm
+RUN apk add --no-cache cmake nodejs npm
 ADD https://github.com/selkies-project/selkies.git#${SELKIES_COMMIT} /src
 # selkies-web-core is a shared library the dashboard imports, so it must be built first; the
 # trailing test guards against an upstream SPA layout change (the build fails loudly instead of

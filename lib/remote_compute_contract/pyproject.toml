@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "remote-compute-contract"
+version = "0.0.1"
+description = "Shared models of the Kaapana remote-compute gateway API (v0, draft)"
+readme = "Readme.md"
+requires-python = ">=3.10"
+dependencies = [
+    "pydantic>=2.0",
+]
+
+[project.optional-dependencies]
+test = [
+    "pytest>=8.4.1",
+]
+
+[tool.setuptools.packages.find]
+include = ["remote_compute_contract*"]

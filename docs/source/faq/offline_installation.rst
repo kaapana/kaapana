@@ -26,14 +26,14 @@ Single-Registry
      --username <USER> --registry-password <PASS> \
      --create-offline-installation \
      --publish-offline-installer \
-     --skip-platform-images-tarball
+     --no-export-platform-images-tarball
 
 This pushes the bootstrap payload as ``<registry>/offline-installer:<version>`` —
 the snaps, ``microk8s_base_images.tar`` (MicroK8s system images), the ``gpu-operator``
 Helm chart (``gpu-operator.tgz``), ``kaapanactl.sh``, and any
 ``--offline-extra-file SRC[:DST]`` entries. The **platform Helm chart** and the
 platform container images are **not** bundled — the target pulls those from the
-registry at deploy. ``--skip-platform-images-tarball`` avoids the multi-GB
+registry at deploy. ``--no-export-platform-images-tarball`` avoids the multi-GB
 platform-images this path doesn't need since we can pull them directly from the
 registry at deploy.
 
@@ -94,7 +94,7 @@ Air-gap
      --username <USER> --registry-password <PASS> \
      --create-offline-installation
 
-Do **not** pass ``--skip-platform-images-tarball`` or ``--publish-offline-installer``
+Do **not** pass ``--no-export-platform-images-tarball`` or ``--publish-offline-installer``
 — air-gap needs the local platform-images tarball. This produces, under the build
 dir:
 

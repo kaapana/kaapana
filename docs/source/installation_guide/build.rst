@@ -191,7 +191,7 @@ You should also have the following packages installed on your build-system.
 #. kubeconform
 
    | :code:`curl -fsSL https://github.com/yannh/kubeconform/releases/download/v0.7.0/kubeconform-linux-amd64.tar.gz | tar -xz -C ~/.local/bin kubeconform`
-   | -> validates the Helm charts on every build; skip with :code:`--no-linting`
+   | -> validates the Helm charts on every build; skip with :code:`--no-lint-charts`
 
 #. Reboot
 
@@ -273,7 +273,7 @@ Choose the tab that matches how you build: **Remote Registry** for a normal buil
 
       .. code-block:: python
 
-         kaapana-build --build-only --create-offline-installation --default-registry offline
+         kaapana-build --no-push --create-offline-installation --default-registry offline
 
       | Installer will be available in ``kaapana/build/microk8s-offline-installer``
       | Tarball will be available in ``kaapana/build/kaapana-admin-chart/kaapana-admin-chart-<version>-images.tar``
@@ -288,6 +288,59 @@ You can find the build-logs and results at :code:`./kaapana/build`
    You can also set parameters as environment variables or store them in a :code:`.env` file in your working directory.
    For a full list of all options execute :code:`kaapana-build --help`
 
+
+Migrating from the old flags
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Each build step has its own flag, named :code:`--<step>` and :code:`--no-<step>`, and the environment variable has the same name in upper case, for example :code:`--no-push` and :code:`PUSH=false`.
+A flag controls its own step and nothing else.
+The former modes are now a combination of flags:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 35 65
+
+   * - Old
+     - New
+   * - :code:`--build-only` (:code:`BUILD_ONLY=true`)
+     - :code:`--no-push` (:code:`PUSH=false`)
+   * - :code:`--only-charts` (:code:`ONLY_CHARTS=true`)
+     - :code:`--no-build-containers` (:code:`BUILD_CONTAINERS=false`)
+   * - :code:`--lint-only` (:code:`LINT_ONLY=true`)
+     - :code:`--lint-charts-strict --no-package-charts --no-build-containers --no-push`
+       (:code:`LINT_CHARTS_STRICT=true`, :code:`PACKAGE_CHARTS=false`, :code:`BUILD_CONTAINERS=false`, :code:`PUSH=false`)
+   * - :code:`--no-linting` (:code:`ENABLE_LINTING=false`)
+     - :code:`--no-lint-charts` (:code:`LINT_CHARTS=false`)
+   * - :code:`--scan-only` (:code:`SCAN_ONLY=true`)
+     - :code:`--no-lint-charts --no-package-charts --no-build-containers --no-push`
+       (:code:`LINT_CHARTS=false`, :code:`PACKAGE_CHARTS=false`, :code:`BUILD_CONTAINERS=false`, :code:`PUSH=false`)
+   * - :code:`--no-login` (:code:`NO_LOGIN=true`)
+     - :code:`--no-registry-login` (:code:`REGISTRY_LOGIN=false`)
+   * - :code:`--skip-platform-images-tarball` (:code:`SKIP_PLATFORM_IMAGES_TARBALL=true`)
+     - :code:`--no-export-platform-images-tarball` (:code:`EXPORT_PLATFORM_IMAGES_TARBALL=false`)
+
+The old flags and their short forms :code:`-bo`, :code:`-oc`, :code:`-lo`, :code:`-so`, :code:`-el` and :code:`-nl` are removed.
+The old environment variables are no longer read.
+:code:`kaapana-build` stops with an error while one of them is set in the environment or in a :code:`.env` file, because the build would otherwise run with the new defaults, for example pushing despite :code:`BUILD_ONLY=true`.
+To update an existing :code:`.env` file:
+
+#. Run the migration script from the repository root. Without :code:`--write` it only shows what would change:
+
+   .. code-block:: bash
+
+      python -m build_cli.migrate_env
+
+#. Check the changes and the notes the script prints for lines it cannot migrate.
+
+#. Apply the changes. The old file is kept as :code:`.env.bak`:
+
+   .. code-block:: bash
+
+      python -m build_cli.migrate_env --write
+
+#. Update everything else that passes the old flags or variables, for example shell scripts, variables of your shell and CI variables such as :code:`CI_EXEC_BUILD_ARGUMENTS`. The script only rewrites the :code:`.env` file.
+
+Contradicting combinations are rejected at the start, for example :code:`--lint-charts-strict` with :code:`--no-lint-charts`.
 
 .. _plain_http_registry:
 
@@ -379,6 +432,7 @@ In the examples, replace :code:`<registry>` by the host and port of your registr
    The setting from step 1 does not apply to Helm, which pushes the charts.
    It also does not apply to the BuildKit builder, which builds and pushes the images if you use :code:`--cache-from` or :code:`--cache-to`.
    The flag :code:`--plain-http` sets up both.
+   It works independently of the registry login, so it also applies with :code:`--no-registry-login`.
    If a builder from an earlier run exists, the build removes it and creates it again, because the setting of an existing builder cannot be changed.
 
 

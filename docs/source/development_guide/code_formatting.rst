@@ -332,15 +332,15 @@ Helm charts
 Charts are linted with `helm lint <https://helm.sh/docs/helm/helm_lint/>`_,
 rendered with fake values and validated by
 `kubeconform <https://github.com/yannh/kubeconform>`_, all by
-:code:`kaapana-build --lint-only`. Chart dependencies are resolved by name, so
+:code:`kaapana-build --lint-charts-strict --no-package-charts --no-build-containers --no-push`. Chart dependencies are resolved by name, so
 :code:`kaapana-build` first assembles the chart tree into
 :code:`build/helm-lint/`. The advisory
 `kube-linter <https://github.com/stackrox/kube-linter>`_ runs only in the
-:code:`lint` mode of :code:`helm_lint.sh`: :code:`kaapana-build --lint-only --no-linting`
+:code:`lint` mode of :code:`helm_lint.sh`: :code:`kaapana-build --no-lint-charts --no-package-charts --no-build-containers --no-push`
 assembles the tree, the script renders it into :code:`build/helm-lint/rendered/`
 and runs kube-linter on it. A regular :code:`kaapana-build` runs helm lint and
-kubeconform too, before packaging, unless :code:`--no-linting` is given. There,
-only errors fail.
+kubeconform too, before packaging, unless :code:`--no-lint-charts` is given. There,
+only errors fail, unless :code:`--lint-charts-strict` is given.
 Configuration: :code:`build_cli/build_cli/configs/fake-values.yaml` and
 :code:`ci/ci-code/lint/kube-linter-quality.yaml` (advisory).
 Rule reference: `helm lint rules <https://github.com/helm/helm/tree/v4.3.0/pkg/chart/v2/lint/rules>`_

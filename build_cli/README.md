@@ -239,7 +239,7 @@ Pure singleton class -> classes that are never initialized and have only class a
 
 4. Collect extensions
    1. Parse `data-processing/workflows` for `extension_manifest.json` files (except git-ignored files and build_ignore_patterns) and validate them. An invalid manifest is an error issue and the extension is skipped.
-   2. Images in the DAG files with the version `{KAAPANA_BUILD_VERSION}` are resolved into Containers. Images with a fixed version are not built (warning). With `--lint-only`, no containers are collected, so this step is skipped.
+   2. Images in the DAG files with the version `{KAAPANA_BUILD_VERSION}` are resolved into Containers. Images with a fixed version are not built (warning). Containers are only collected when containers are built or charts are packaged, or when a scan is requested; otherwise this step is skipped.
 
 5. Determine build targets
    1. platform_chart = BuildHelper.get_platform_chart()
@@ -281,9 +281,9 @@ Pure singleton class -> classes that are never initialized and have only class a
 
 10. Package and push extensions
     1. Runs after the container build. After an `--exit-on-error` abort, the containers that were never processed stay NOT_BUILT, so their extensions are not published.
-    2. An extension is only packaged if all its images ended as PUSHED or NOTHING_CHANGED (with `--build-only` also BUILT or BUILT_ONLY). Otherwise it is an error issue.
+    2. An extension is only packaged if all its images ended as PUSHED or NOTHING_CHANGED (with `--no-push` also BUILT or BUILT_ONLY). Otherwise it is an error issue.
     3. The archive is written to `<build-dir>/extensions/`.
-    4. With `--build-only` or `--push-to-microk8s`, nothing is pushed. Otherwise the archive is pushed to `<default-registry>/extensions` with the library behind `extensionctl`, with `REGISTRY_USER` and `REGISTRY_PW`. `--plain-http` selects HTTP.
+    4. With `--no-push` or `--push-to-microk8s`, nothing is pushed. Otherwise the archive is pushed to `<default-registry>/extensions` with the library behind `extensionctl`, with `REGISTRY_USER` and `REGISTRY_PW`. `--plain-http` selects HTTP.
     5. If the tag `<id>-v<version>` already exists, the manifest and the file digests are compared. The same content is skipped. Other content is an error issue, because the build never changes a published version.
     6. Without credentials, a push that the registry rejects is only a warning, which shows the command for a manual push.
 

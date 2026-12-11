@@ -100,6 +100,19 @@
         "true_label": "Save",
         "false_label": "Don't Save"
       }
+    },
+    {
+      "task_title": "register_images",
+      "env_variable_name": "KAAPANA_RUN_REMOTE",
+      "ui_form": {
+        "type": "bool",
+        "title": "Run registration on a remote compute backend",
+        "description": "Needs the remote compute backend 'hpc', configured by the administrator; otherwise the registration fails",
+        "default": false,
+        "required": false,
+        "true_label": "Remote backend",
+        "false_label": "Kaapana"
+      }
     }
   ]
 }

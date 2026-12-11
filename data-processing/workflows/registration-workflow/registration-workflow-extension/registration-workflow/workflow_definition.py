@@ -4,6 +4,7 @@ from kaapana.blueprints.kaapana_global_variables import (
     KAAPANA_BUILD_VERSION,
 )
 from task_api.processing_container import pc_models
+from task_api.processing_container.task_models import RemoteExecutionConfig
 from task_api_operators.KaapanaTaskOperator import IOMapping, KaapanaTaskOperator
 
 args = {
@@ -58,6 +59,7 @@ with DAG("{{ dag_id }}", default_args=args) as dag:
         image=f"{DEFAULT_REGISTRY}/mitk-tools:{KAAPANA_BUILD_VERSION}",
         taskTemplate="register",
         env=[],
+        remote_config=RemoteExecutionConfig(backend_id="hpc", profile="cpu-default"),
         iochannel_maps=[
             IOMapping(
                 upstream_operator=convert_target_to_nrrd,

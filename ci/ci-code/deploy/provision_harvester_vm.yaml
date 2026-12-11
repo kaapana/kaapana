@@ -59,8 +59,9 @@
       Stopped: >-
         The VM was created but never started. A resource quota rejecting the
         launcher pod leaves it here, and Harvester sets runStrategy to Halted,
-        so it will not come up on its own either. The wait starts it again
-        every {{ vm_quota_retry_interval }}s until the budget runs out.
+        so it will not come up on its own either. If the quota halted it (see
+        Quota below), the wait tried to start it again every
+        {{ vm_quota_retry_interval }}s for up to {{ vm_quota_timeout }}s.
 
     ci_pipeline_id: "{{ lookup('env', 'CI_PIPELINE_ID', default='') }}"
     ci_pipeline_url: "{{ lookup('env', 'CI_PIPELINE_URL', default='') }}"

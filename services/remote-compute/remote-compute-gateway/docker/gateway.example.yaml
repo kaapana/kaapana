@@ -1,0 +1,26 @@
+backend_id: hpc
+token_file: /etc/remote-compute-gateway/token
+data_dir: /var/lib/remote-compute-gateway
+staging_retention_s: 604800
+lease_s: 900
+status_interval_s: 60
+allowed_image_prefixes:
+  - registry.example/kaapana/
+profiles:
+  - name: cpu-default
+    max:
+      cpus: 4
+      memory_mib: 16384
+      walltime_s: 7200
+      gpus: 0
+    default:
+      cpus: 1
+      memory_mib: 2048
+      walltime_s: 1800
+limits:
+  max_input_bytes: 10737418240
+  max_log_bytes: 10485760
+provider:
+  type: docker
+  docker_binary: docker
+  docker_network: none

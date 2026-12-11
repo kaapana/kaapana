@@ -1,0 +1,60 @@
+backend_id: hpc
+token_file: /etc/remote-compute-gateway/token
+data_dir: /var/lib/remote-compute-gateway
+staging_retention_s: 604800
+lease_s: 900
+status_interval_s: 60
+allowed_image_prefixes:
+  - registry.example/kaapana/
+profiles:
+  - name: cpu-default
+    max:
+      cpus: 4
+      memory_mib: 16384
+      walltime_s: 3600
+      gpus: 0
+    default:
+      cpus: 1
+      memory_mib: 2048
+      walltime_s: 1800
+  - name: gpu-default
+    max:
+      cpus: 4
+      memory_mib: 16384
+      walltime_s: 3600
+      gpus: 1
+    default:
+      cpus: 1
+      memory_mib: 4096
+      walltime_s: 3600
+      gpus: 1
+limits:
+  max_input_bytes: 10737418240
+  max_log_bytes: 10485760
+provider:
+  type: lsf
+  lsf:
+    queues:
+      cpu-default: short
+      gpu-default: gpu
+    job_root: /home/remote-compute/jobs
+    profile_script: /opt/lsf/conf/profile.lsf
+    apptainer_binary: apptainer
+    apptainer_cache_dir: /project/remote-compute/apptainer-cache
+    isolate_network: true
+    writable_tmpfs: true
+    max_output_bytes: 10737418240
+    transfer_timeout_s: 3600
+    # Optional: job states from the DKFZ cluster-monitor API instead of bjobs.
+    # monitor:
+    #   url: https://cluster-monitor.sci-cloud.dkfz.de/api/v1
+    #   token_file: /etc/remote-compute-gateway/cluster-monitor-key
+    #   max_age_s: 300
+    #   queues: # the monitor's job lists and the LSF queues each covers
+    #     cpu: [short, medium, long, verylong, highmem]
+    #     gpu: [gpu, gpu-pro]
+    ssh:
+      host: submission-host.example
+      user: remote-compute
+      key_file: /etc/remote-compute-gateway/ssh/id_ed25519
+      known_hosts_file: /etc/remote-compute-gateway/ssh/known_hosts

@@ -6,9 +6,5 @@ LABEL BUILD_IGNORE="False"
 
 WORKDIR /kaapana/app
 
-RUN apt-get update -y && apt-get install -y --no-install-recommends \
-    git \
-    && rm -rf /var/lib/apt/lists/*
-
 ADD https://github.com/imi-muenster/OpenEDC.git#ca70577daa7b7bc34d3d586e564c7222636bddd7 /usr/local/apache2/htdocs/openedc
 

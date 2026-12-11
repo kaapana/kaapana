@@ -186,14 +186,14 @@ passes it on as a dotenv artifact. Everything after it extends
 (the dependencies are already baked into `ci-base`, so only the current code is
 registered), then pytest against `--host $VM_FQDN`.
 
-| Job                   | Notes                                                                                                                            |
-| --------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `scan_ports`          | nmap top-10 ports plus the allowed ports on the target VM; `--allowed-ports 22,80,443,11112`                                     |
-| `first_login`         | Keycloak login; admin password change; the rest of the chain assumes it worked                                                   |
-| `install_extensions`  | 4 xdist workers, `retry: 2`                                                                                                      |
-| `send_data`           | DICOM upload, serial (`PYTEST_WORKERS: 0`), `retry: 2`; test data cached in `/data` on the deploy runner                         |
-| `run_workflows`       | 2-hour timeout, `allow_failure: true`, `PYTEST_DIST: loadgroup` ([below](#workflow-testcases-ci-config))                         |
-| `playwright_ui_tests` | node + chromium from `ci-base`, one worker, `auth-setup` and `project-management` projects; publishes the Playwright HTML report |
+| Job                   | Notes                                                                                                                                                                       |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `scan_ports`          | nmap top-10 ports plus the allowed ports on the target VM; `--allowed-ports 22,80,443,11112`                                                                                |
+| `first_login`         | Keycloak login; admin password change; the rest of the chain assumes it worked. Skipped after `exec_redeploy` when the target kept its data and the password is already set |
+| `install_extensions`  | 4 xdist workers, `retry: 2`                                                                                                                                                 |
+| `send_data`           | DICOM upload, serial (`PYTEST_WORKERS: 0`), `retry: 2`; test data cached in `/data` on the deploy runner                                                                    |
+| `run_workflows`       | 2-hour timeout, `allow_failure: true`, `PYTEST_DIST: loadgroup` ([below](#workflow-testcases-ci-config))                                                                    |
+| `playwright_ui_tests` | node + chromium from `ci-base`, one worker, `auth-setup` and `project-management` projects; publishes the Playwright HTML report                                            |
 
 `exec_integration_test_jobs` narrows this set. Each job carries a rule that
 turns it off when the input is non-empty and does not name it, so the default

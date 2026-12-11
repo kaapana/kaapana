@@ -15,6 +15,10 @@
             namespace: "{{ harvester_namespace }}"
           spec:
             runStrategy: RerunOnFailure
+      register: _vm_start
+      failed_when:
+        - _vm_start.failed | default(false)
+        - "'insufficient resources due to resource quota' not in (_vm_start.msg | default(''))"
       when: _vm_wait_quota_halted | bool
 
     - name: Wait for the VM to be running

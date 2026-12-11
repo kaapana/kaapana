@@ -22,7 +22,8 @@
     vm_disk_size: "{{ lookup('env', 'DEPLOYMENT_INSTANCE_DISK', default=undef()) }}"
     # Resolved lazily, so it follows the truncation vm_name may undergo below.
     vm_manifest_path: "/tmp/{{ vm_name }}-vm.yml"
-    vm_ready_timeout: "{{ lookup('env', 'DEPLOYMENT_INSTANCE_READY_TIMEOUT', default=18000) | int }}"
+    vm_ready_timeout: "{{ lookup('env', 'DEPLOYMENT_INSTANCE_READY_TIMEOUT', default=600) | int }}"
+    vm_quota_timeout: "{{ lookup('env', 'DEPLOYMENT_INSTANCE_QUOTA_TIMEOUT', default=18000) | int }}"
     vm_ready_interval: 5
     vm_quota_retry_interval: 60
     vm_dns_timeout: "{{ lookup('env', 'DEPLOYMENT_INSTANCE_DNS_TIMEOUT', default=300) | int }}"
@@ -110,11 +111,13 @@
       ansible.builtin.assert:
         that:
           - vm_ready_timeout | int > 0
+          - vm_quota_timeout | int > 0
           - vm_dns_timeout | int > 0
         fail_msg: >-
           A provisioning timeout is not a positive number of seconds, which
           leaves the wait with zero retries and samples the VM state once.
           READY={{ lookup('env', 'DEPLOYMENT_INSTANCE_READY_TIMEOUT') | default('unset', true) }},
+          QUOTA={{ lookup('env', 'DEPLOYMENT_INSTANCE_QUOTA_TIMEOUT') | default('unset', true) }},
           DNS={{ lookup('env', 'DEPLOYMENT_INSTANCE_DNS_TIMEOUT') | default('unset', true) }}
 
     # dcmsend imposes a 57-character limit on the peerhost (FQDN) field.
@@ -361,7 +364,9 @@
     # status, Stopped included, can pass during the disk import.
     - name: Prepare the wait for the VM
       ansible.builtin.set_fact:
-        _vm_wait_rounds: "{{ ((vm_ready_timeout | int) / (vm_quota_retry_interval | int)) | round(0, 'ceil') | int }}"
+        _vm_wait_rounds: "{{ (2 * ((vm_ready_timeout | int) + (vm_quota_timeout | int)) / (vm_quota_retry_interval | int)) | round(0, 'ceil') | int }}"
+        _vm_ready_deadline: "{{ (now().timestamp() | int) + (vm_ready_timeout | int) }}"
+        _vm_quota_deadline: "{{ (now().timestamp() | int) + (vm_quota_timeout | int) }}"
         _vm_wait_done: false
         _vm_wait_quota_halted: false
         vm_wait_result: {}
@@ -411,7 +416,8 @@
         msg: >-
           VM {{ vm_name }} did not reach Running in namespace {{ harvester_namespace }}.
           Status: {{ vm_printable_status | default('none reported', true) }}
-          {%- if not vm_halted | bool or _vm_wait_quota_halted | bool %} after the {{ vm_ready_timeout }}s budget{% endif %}.
+          {%- if _vm_wait_quota_halted | bool %} after waiting {{ vm_quota_timeout }}s for free quota
+          {%- elif not vm_halted | bool %} after the {{ vm_ready_timeout }}s budget{% endif %}.
           {{ vm_failure_hints.get(vm_printable_status, 'Unexpected state, inspect the VM directly.') }}
           {% if _vm_lookup_error %}Lookup: {{ _vm_lookup_error }}{% endif %}
           {% if _vm_quota %}Quota: {{ _vm_quota }}{% endif %}

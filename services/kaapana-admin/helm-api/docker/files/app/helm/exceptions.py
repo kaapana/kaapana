@@ -1,2 +1,2 @@
 class HelmError(Exception):
-    """Helm could not read the status of a release."""
+    """Base class of the errors that the helm module raises."""

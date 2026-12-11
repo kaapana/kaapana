@@ -8,3 +8,18 @@ keycloak:
     # at 10h. Raise/lower both together to change the session length.
     sso_session_idle_timeout: 36000
     sso_session_max_lifespan: 36000
+    # Brute force detection in the kaapana and master realms, injected into
+    # kaapana-realm.json and master-realm.json. Temporary lockout only (permanentLockout
+    # false, maxSecondaryAuthFailures 0 there): platform services log in with a
+    # password, and a permanent lockout of their user would stop them until an admin
+    # unlocks it.
+    brute_force:
+        failure_factor: 30                     # failed logins before a lockout; > 0
+        wait_increment_seconds: 60             # lockout grows by this, see strategy
+        max_failure_wait_seconds: 900          # longest lockout
+        max_delta_time_seconds: 43200          # failure count resets after this quiet time
+        quick_login_check_milli_seconds: 1000  # two failures closer than this ...
+        minimum_quick_login_wait_seconds: 60   # ... lock the user this long
+        # MULTIPLE or LINEAR (upper case): the lockout grows per failure_factor
+        # failures or per failure
+        strategy: MULTIPLE

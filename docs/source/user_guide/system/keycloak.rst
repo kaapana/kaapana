@@ -163,6 +163,46 @@ The ``kaapana-service``, ``system-user`` and OIDC client secrets are regenerated
 on every deployment and written into Keycloak by the setup job. The platform
 manages them for you - there is no need to rotate or copy them by hand.
 
+.. _keycloak_brute_force:
+
+Locked accounts after failed logins
+***********************************
+
+Keycloak's brute force detection is on in the ``kaapana`` realm (platform logins)
+and in the *master* realm (Keycloak admin console). After failed logins it locks
+an account for a while, never for good:
+
+* After 30 failed logins the account is locked for 1 minute, and every further
+  failed login locks it again. The lockout grows by 1 minute per 30 failures, up
+  to 15 minutes.
+* Two failed logins less than one second apart lock the account for 1 minute.
+* A successful login, or 12 hours without a failed one, resets the count.
+
+While an account is locked, every login fails with *Invalid username or
+password*, even with the correct password.
+
+To unlock an account before its lockout ends:
+
+#. Log in to the Keycloak admin console as the ``admin`` user.
+#. Select the realm of the account (``kaapana`` for platform users).
+#. Open *Users* and select the user.
+#. Switch off *Temporarily locked*. The account is unlocked at once.
+
+A locked ``admin`` user of the *master* realm is free again once its lockout ends.
+
+Platform services log in with a password as the user ``system`` and, per project,
+as ``<project>-system-user``. Anyone who reaches the login page can lock these
+users with wrong passwords and keep them locked as long as they go on; meanwhile
+workflows and other services that need them fail. Unlock them as above. A
+deployment also unlocks ``system``, as it sets its password anew.
+
+To change the numbers, set the values under ``keycloak.brute_force`` in the
+keycloak-setup chart's
+``services/kaapana-admin/keycloak/keycloak-setup/keycloak-setup-chart/values.yaml``
+before building the platform. The setup job applies them to both realms on every
+deployment, so changes made in the admin console under *Realm settings > Security
+defenses > Brute force detection* last only until the next one.
+
 Adding your own Keycloak client
 *******************************
 

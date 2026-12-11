@@ -210,6 +210,13 @@ class KeycloakHelper:
             )
             reset_response.raise_for_status()
             logger.info(f"Reset password for user {user_id} ")
+            # Services that already hold the new password may try it before this
+            # reset; brute force detection counts those failures and would keep the
+            # user locked after the reset. Clear them for a fresh start.
+            self.make_authorized_request(
+                self.auth_url + f"kaapana/attack-detection/brute-force/users/{user_id}",
+                requests.delete,
+            )
 
     def get_client_id(self, client_name: str):
         all_clients = self.make_authorized_request(

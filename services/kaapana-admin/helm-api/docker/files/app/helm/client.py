@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from app.helm.models import HelmResult, ReleaseStatus
+from app.helm.models import HelmReleaseState, HelmResult
 
 
 class Helm:
@@ -32,7 +32,7 @@ class Helm:
         """Remove a release. A release that helm does not know is not a failure."""
         raise NotImplementedError
 
-    async def status(self, release: str, namespace: str, *, timeout_s: int = 60) -> ReleaseStatus | None:
+    async def status(self, release: str, namespace: str, *, timeout_s: int = 60) -> HelmReleaseState | None:
         """Read the status of a release. The result is None when helm does not know the release.
 
         It raises HelmError when helm cannot read the status.

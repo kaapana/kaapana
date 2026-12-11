@@ -11,7 +11,7 @@ class HelmResult(BaseModel):
     manifest: str | None = None
 
 
-class ReleaseStatus(BaseModel):
+class HelmReleaseState(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
     # Helm reports the status as one word, for example "deployed" or "failed".

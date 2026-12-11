@@ -22,8 +22,6 @@ class Chart(Base):
     version: Mapped[str]
     content: Mapped[dict] = mapped_column(JSON)
     chart_archive: Mapped[bytes] = mapped_column(deferred=True)
-    # Only the projects whose ids are listed here may install the chart.
-    enablement: Mapped[list] = mapped_column(JSON)
 
 
 class Release(Base):

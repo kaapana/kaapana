@@ -55,7 +55,7 @@ async def database(schema, alembic_config):
 
 
 def _chart(chart_id="jupyterlab"):
-    return Chart(id=chart_id, version="4.3.0", content={}, chart_archive=b"archive", enablement=[])
+    return Chart(id=chart_id, version="4.3.0", content={}, chart_archive=b"archive")
 
 
 def _release(chart_id="jupyterlab", helm_release_name="jupyterlab-1"):

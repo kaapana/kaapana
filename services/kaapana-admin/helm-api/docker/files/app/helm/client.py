@@ -19,7 +19,7 @@ class Helm:
         raise NotImplementedError
 
     async def dry_run(
-        self, release: str, chart: Path, namespace: str, *, values_file: Path | None = None
+        self, release: str, chart: Path, namespace: str, *, values_file: Path | None = None, timeout_s: int = 60
     ) -> HelmResult:
         """Check an install against the cluster without creating anything."""
         raise NotImplementedError
@@ -32,7 +32,7 @@ class Helm:
         """Remove a release. A release that helm does not know is not a failure."""
         raise NotImplementedError
 
-    async def status(self, release: str, namespace: str) -> ReleaseStatus | None:
+    async def status(self, release: str, namespace: str, *, timeout_s: int = 60) -> ReleaseStatus | None:
         """Read the status of a release. The result is None when helm does not know the release.
 
         It raises HelmError when helm cannot read the status.

@@ -219,8 +219,9 @@ spec:
     - protocol: TCP
       port: 8080
 ---
-### Allow the Airflow scheduler (scale-rule sizing) and workflow-api (run-data
-### cleanup) to access project-runtime inside this project namespace
+### Allow the Airflow scheduler (scale-rule sizing, channel data of remote steps)
+### and workflow-api (run-data cleanup) to access project-runtime inside this
+### project namespace
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

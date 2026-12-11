@@ -1298,8 +1298,7 @@ DOCKEREOF
         mkdir -p $USER_HOME/.kube
 
         echo "${YELLOW}Export Kube-Config to $USER_HOME/.kube/config ...${NC}"
-        # To the file only: the kubeconfig holds the cluster admin's client key, and tee would also
-        # print it into every install log.
+        # Not printed: it holds the cluster admin's client key, and install output often ends up in logs.
         microk8s.kubectl config view --raw > $USER_HOME/.kube/config
         chmod 600 $USER_HOME/.kube/config
 

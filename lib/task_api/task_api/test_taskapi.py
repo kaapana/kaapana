@@ -84,6 +84,20 @@ def test_resources():
     sizes = [2342, 2346437, 87648, 1231, 0, 69234006234, 23423.4564]
     for size in sizes:
         assert abs(calculate_bytes(human_readable_size(size)) - size) <= int(size / 10)
+    for quantity, expected in {
+        "512Mi": 512 * 1024**2,
+        "2Gi": 2 * 1024**3,
+        "1G": 10**9,
+        "1500M": 1.5 * 10**9,
+        "4": 4,
+        "2.5": 2.5,
+        "500m": 0.5,
+        "100B": 100,
+    }.items():
+        assert calculate_bytes(quantity) == expected
+    for invalid in ("", "Mi", "1 Gi", "5Qi", "twelve"):
+        with pytest.raises(ValueError):
+            calculate_bytes(invalid)
     sr = pc_models.ScaleRule(
         target_dir=".",
         target_glob="*.dcm",

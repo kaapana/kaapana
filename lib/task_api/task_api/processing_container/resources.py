@@ -87,21 +87,21 @@ def human_readable_size(size: int, suffix=""):
     return f"{size:.1f}Yi{suffix}"
 
 
-def calculate_bytes(size: str) -> int:
+def calculate_bytes(size: str) -> float:
     """
-    Return the number of bytes from a human readable size string
+    Return the number of bytes from a size string. It reads Kubernetes quantities: a plain number, the binary units
+    Ki to Yi, the decimal units k to E (so "1G" is 10**9) and "m" for thousandths, which counts CPUs, e.g. "500m".
     """
 
     units = ("B", "Ki", "Mi", "Gi", "Ti", "Pi", "Ei", "Zi", "Yi")
-    exponent_by_size = {unit: i for i, unit in enumerate(units)}
+    factors = {unit: 1024.0**exponent for exponent, unit in enumerate(units)}
+    factors.update({"": 1.0, "m": 0.001, "k": 1e3, "M": 1e6, "G": 1e9, "T": 1e12, "P": 1e15, "E": 1e18})
 
-    match = re.match(r"^(-?\d+(?:\.\d+)?)([a-zA-Z]+)$", size)
-    if not match:
+    match = re.fullmatch(r"(-?\d+(?:\.\d+)?)([a-zA-Z]*)", size.strip())
+    if not match or match.group(2) not in factors:
         raise ValueError(f"Invalid format: {size}")
 
-    size, unit = float(match.group(1)), match.group(2)
-
-    return size * 1024.0 ** exponent_by_size.get(unit)
+    return float(match.group(1)) * factors[match.group(2)]
 
 
 def compute_memory_requirement(

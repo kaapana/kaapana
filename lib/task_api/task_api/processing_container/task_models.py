@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from typing import Dict, List, Literal, Optional, Union
+from typing import Annotated, Any, Dict, List, Literal, Optional, Union
 
 from kubernetes import client as k8sclient
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator
 from task_api.processing_container import pc_models
 
 
@@ -56,6 +56,63 @@ class K8sConfig(BaseConfig):
     annotations: dict = {}
 
 
+class RemoteResources(BaseModel):
+    """
+    Resources requested from a remote backend, the fields of remote_compute_contract.Resources.
+    Defined here so that task_api needs the contract package only for remote execution.
+    A field left open is filled in by the runner: memory and CPUs from the task template's resources,
+    then the profile's default on the gateway, then 1 CPU, 2048 MiB, 3600 s and no GPU.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    cpus: Optional[int] = Field(None, ge=1)
+    memory_mib: Optional[int] = Field(None, ge=1)
+    walltime_s: Optional[int] = Field(None, ge=1)
+    gpus: Optional[int] = Field(None, ge=0)
+
+
+class RemoteTimeouts(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_s: int = Field(120, ge=1, description="Timeout of each request to the gateway that moves no data")
+    queue_s: int = Field(86400, ge=1, description="How long the job may wait in the scheduler's queue")
+    staging_s: int = Field(
+        3600,
+        ge=1,
+        description="Timeout of each read or write while channel data moves or a job is submitted, not a total",
+    )
+
+
+class RemoteExecutionConfig(BaseModel):
+    """
+    Run the task on an external compute backend through a remote-compute gateway.
+    Contains no gateway URL, credential, queue name or host path: the runner resolves backend_id
+    from administrator configuration.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    type: Literal["remote"] = "remote"
+    backend_id: str
+    profile: str = "cpu-default"
+    resources: RemoteResources = Field(default_factory=RemoteResources)
+    timeouts: RemoteTimeouts = Field(default_factory=RemoteTimeouts)
+    staging_mode: Literal["gateway-transfer"] = "gateway-transfer"
+
+
+def strict_remote_config(value: Any) -> Any:
+    """
+    Build a dict with type "remote" as RemoteExecutionConfig, so that a mistyped field is an error and the dict
+    doesn't fall back to the next config type of the union.
+    """
+    if isinstance(value, dict) and value.get("type") == "remote":
+        return RemoteExecutionConfig(**value)
+    return value
+
+
+TaskConfig = Annotated[
+    Optional[Union[K8sConfig, DockerConfig, RemoteExecutionConfig, BaseConfig]], BeforeValidator(strict_remote_config)
+]
+
+
 class Task(pc_models.BaseTask):
     """
     Concrete usage of a TaskTemplate within a workflow.
@@ -66,7 +123,7 @@ class Task(pc_models.BaseTask):
     image: str
     api_version: int = 1
     taskTemplate: Union[str, pc_models.TaskTemplate]
-    config: Optional[Union[K8sConfig, DockerConfig, BaseConfig]] = BaseConfig()
+    config: TaskConfig = BaseConfig()
 
     ### Common attributes for Task, TaskTemplate and TaskInstance with different types per model.
     inputs: List[IOVolume] = Field(default_factory=list)
@@ -99,7 +156,7 @@ class TaskInstance(pc_models.BaseTask):
     name: str
     image: str
     taskTemplate: Union[str, pc_models.TaskTemplate]
-    config: Optional[Union[K8sConfig, DockerConfig, BaseConfig]] = BaseConfig()
+    config: TaskConfig = BaseConfig()
 
 
 class TaskRun(TaskInstance):

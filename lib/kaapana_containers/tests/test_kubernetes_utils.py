@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-from kaapana_containers.kubernetes.utils import KubernetsUtils
+from kaapana_containers.kubernetes.utils import ImageResolutionError, KubernetsUtils
 from kubernetes import client
 from kubernetes.stream.ws_client import STDERR_CHANNEL, STDOUT_CHANNEL
 from websocket import ABNF
@@ -100,3 +100,95 @@ class TestExtractFileFromImage:
             assert _extract() == content
 
         assert "[stderr]: tar: warning" in caplog.text
+
+
+DIGEST = "sha256:" + "d" * 64
+REGISTRY_IMAGE = "registry.example:5000/kaapana/remote-hello"
+
+
+class _FakePods:
+    def __init__(self, image_id: str):
+        self.image_id = image_id
+        self.waiting = None
+        self.exit_code = 0
+        self.log = "/kaapana/app\n"
+        self.running_reads = 0
+        self.created, self.deleted, self.bodies = [], [], []
+
+    def create_namespaced_pod(self, namespace, body):
+        self.created.append(body.metadata.name)
+        self.bodies.append(body)
+
+    def read_namespaced_pod(self, name, namespace):
+        terminated = None
+        if self.waiting is None and self.running_reads == 0:
+            terminated = SimpleNamespace(exit_code=self.exit_code)
+        self.running_reads = max(0, self.running_reads - 1)
+        state = SimpleNamespace(waiting=self.waiting, terminated=terminated)
+        status = SimpleNamespace(container_statuses=[SimpleNamespace(image_id=self.image_id, state=state)])
+        return SimpleNamespace(status=status)
+
+    def read_namespaced_pod_log(self, name, namespace, container):
+        if isinstance(self.log, Exception):
+            raise self.log
+        return self.log
+
+    def delete_namespaced_pod(self, name, namespace, body):
+        self.deleted.append(name)
+
+
+@pytest.fixture
+def fake_pods(monkeypatch):
+    pods = _FakePods(f"{REGISTRY_IMAGE}@{DIGEST}")
+    monkeypatch.setattr("kaapana_containers.kubernetes.utils.config.load_config", lambda: None)
+    monkeypatch.setattr("kaapana_containers.kubernetes.utils.client.CoreV1Api", lambda: pods)
+    monkeypatch.setattr("kaapana_containers.kubernetes.utils.time.sleep", lambda seconds: None)
+    return pods
+
+
+class TestResolveImage:
+    @pytest.mark.parametrize("image", [f"{REGISTRY_IMAGE}:0.7.0", REGISTRY_IMAGE])
+    def test_pins_the_image_to_the_pulled_digest(self, fake_pods, image):
+        assert KubernetsUtils.resolve_image(image, "project-ns").image == f"{REGISTRY_IMAGE}@{DIGEST}"
+        assert fake_pods.deleted == fake_pods.created
+
+    def test_pulls_from_the_registry_and_reads_the_workdir(self, fake_pods):
+        resolved = KubernetsUtils.resolve_image(f"{REGISTRY_IMAGE}:0.7.0", "project-ns")
+        assert resolved.workdir == "/kaapana/app"
+        [container] = fake_pods.bodies[0].spec.containers
+        assert container.image_pull_policy == "Always"
+        assert container.command == ["pwd"]
+        assert fake_pods.bodies[0].spec.automount_service_account_token is False
+        assert fake_pods.deleted == fake_pods.created
+
+    def test_waits_until_pwd_has_run(self, fake_pods):
+        fake_pods.running_reads = 3
+        assert KubernetsUtils.resolve_image(f"{REGISTRY_IMAGE}:0.7.0", "project-ns").workdir == "/kaapana/app"
+        assert fake_pods.running_reads == 0
+
+    def test_keeps_a_pinned_image_and_still_finds_its_workdir(self, fake_pods):
+        resolved = KubernetsUtils.resolve_image(f"{REGISTRY_IMAGE}@{DIGEST}", "project-ns")
+        assert resolved.image == f"{REGISTRY_IMAGE}@{DIGEST}" and resolved.workdir == "/kaapana/app"
+
+    @pytest.mark.parametrize("exit_code, log", [(127, ""), (0, "/kaapana app\n"), (0, "/a\n/b\n"), (0, "relative\n")])
+    def test_leaves_out_an_unusable_workdir(self, fake_pods, exit_code, log):
+        fake_pods.exit_code, fake_pods.log = exit_code, log
+        resolved = KubernetsUtils.resolve_image(f"{REGISTRY_IMAGE}:0.7.0", "project-ns")
+        assert resolved.image.endswith(DIGEST) and resolved.workdir is None
+
+    def test_leaves_out_the_workdir_if_the_pod_log_is_unreadable(self, fake_pods):
+        fake_pods.log = client.ApiException(status=403)
+        assert KubernetsUtils.resolve_image(f"{REGISTRY_IMAGE}:0.7.0", "project-ns").workdir is None
+
+    def test_rejects_a_local_only_image(self, fake_pods):
+        fake_pods.image_id = "sha256:" + "e" * 64
+        with pytest.raises(ImageResolutionError, match="local image ID"):
+            KubernetsUtils.resolve_image("local-only/remote-hello:latest", "project-ns")
+        assert fake_pods.deleted == fake_pods.created
+
+    def test_reports_a_pull_failure_right_away(self, fake_pods):
+        fake_pods.image_id = ""
+        fake_pods.waiting = SimpleNamespace(reason="ErrImagePull", message="unauthorized: authentication required")
+        with pytest.raises(ImageResolutionError, match="ErrImagePull: unauthorized"):
+            KubernetsUtils.resolve_image(f"{REGISTRY_IMAGE}:0.7.0", "project-ns")
+        assert fake_pods.deleted == fake_pods.created

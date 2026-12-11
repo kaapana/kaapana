@@ -97,7 +97,8 @@ task_api_tests:
     - mkdir -p "$TMPDIR"
     # One pip invocation: task_api depends on the sibling kaapana-containers —
     # installing both together resolves it from the repo instead of PyPI.
-    - pip install -e $KAAPANA_DIR/lib/kaapana_containers -e "$KAAPANA_DIR/lib/task_api[test]"
+    - pip install -e $KAAPANA_DIR/lib/kaapana_containers -e $KAAPANA_DIR/lib/remote_compute_contract
+      -e "$KAAPANA_DIR/lib/task_api[test]"
     - pytest $KAAPANA_DIR/lib/task_api/task_api --junitxml=task_api_report.xml
       --cov=lib/task_api/task_api --cov-report=term --cov-report=xml:coverage.xml
 

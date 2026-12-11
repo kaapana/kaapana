@@ -159,6 +159,132 @@
       "title": "IOVolume",
       "type": "object"
     },
+    "RemoteExecutionConfig": {
+      "additionalProperties": false,
+      "description": "Run the task on an external compute backend through a remote-compute gateway.\nContains no gateway URL, credential, queue name or host path: the runner resolves backend_id\nfrom administrator configuration.",
+      "properties": {
+        "type": {
+          "const": "remote",
+          "default": "remote",
+          "title": "Type",
+          "type": "string"
+        },
+        "backend_id": {
+          "title": "Backend Id",
+          "type": "string"
+        },
+        "profile": {
+          "default": "cpu-default",
+          "title": "Profile",
+          "type": "string"
+        },
+        "resources": {
+          "$ref": "#/$defs/RemoteResources"
+        },
+        "timeouts": {
+          "$ref": "#/$defs/RemoteTimeouts"
+        },
+        "staging_mode": {
+          "const": "gateway-transfer",
+          "default": "gateway-transfer",
+          "title": "Staging Mode",
+          "type": "string"
+        }
+      },
+      "required": [
+        "backend_id"
+      ],
+      "title": "RemoteExecutionConfig",
+      "type": "object"
+    },
+    "RemoteResources": {
+      "additionalProperties": false,
+      "description": "Resources requested from a remote backend, the fields of remote_compute_contract.Resources.\nDefined here so that task_api needs the contract package only for remote execution.\nA field left open is filled in by the runner: memory and CPUs from the task template's resources,\nthen the profile's default on the gateway, then 1 CPU, 2048 MiB, 3600 s and no GPU.",
+      "properties": {
+        "cpus": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cpus"
+        },
+        "memory_mib": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Memory Mib"
+        },
+        "walltime_s": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Walltime S"
+        },
+        "gpus": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Gpus"
+        }
+      },
+      "title": "RemoteResources",
+      "type": "object"
+    },
+    "RemoteTimeouts": {
+      "additionalProperties": false,
+      "properties": {
+        "request_s": {
+          "default": 120,
+          "description": "Timeout of each request to the gateway that moves no data",
+          "minimum": 1,
+          "title": "Request S",
+          "type": "integer"
+        },
+        "queue_s": {
+          "default": 86400,
+          "description": "How long the job may wait in the scheduler's queue",
+          "minimum": 1,
+          "title": "Queue S",
+          "type": "integer"
+        },
+        "staging_s": {
+          "default": 3600,
+          "description": "Timeout of each read or write while channel data moves or a job is submitted, not a total",
+          "minimum": 1,
+          "title": "Staging S",
+          "type": "integer"
+        }
+      },
+      "title": "RemoteTimeouts",
+      "type": "object"
+    },
     "Resources": {
       "properties": {
         "limits": {
@@ -437,6 +563,9 @@
       "anyOf": [
         {
           "$ref": "#/$defs/DockerConfig"
+        },
+        {
+          "$ref": "#/$defs/RemoteExecutionConfig"
         },
         {
           "$ref": "#/$defs/BaseConfig"

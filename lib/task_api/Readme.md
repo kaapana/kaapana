@@ -27,8 +27,13 @@ The task API must contain following functionalities
 
 ```bash
 python3 -m build
-python3 -m pip install dist/task_api-1.0.0.tar.gz
+python3 -m pip install dist/task_api-1.1.0.tar.gz
 ```
+
+`kaapana-containers` and, for the `remote` extra, `remote-compute-contract` are not on PyPI.
+Install them from `lib/` in the same command, e.g.
+`pip install lib/kaapana_containers lib/remote_compute_contract "lib/task_api[remote]"`;
+otherwise pip looks them up on PyPI by name and could install an unrelated package of the same name.
 
 ### Get a processing-container json file
 
@@ -41,6 +46,26 @@ python3 -m task_api.cli processing-container <image> --mode docker
 ```bash
 python3 -m task_api.cli run <path-to-task.json> --mode docker
 ```
+
+### Run a task on a remote compute backend
+
+`task_api.runners.RemoteRunner` sends a task to a remote-compute gateway instead of starting a container
+(contract in `lib/remote_compute_contract`, gateway in `services/remote-compute`). It uploads the input
+channels to the gateway, submits the job, follows its state and log, and downloads and verifies the outputs.
+It needs the `remote` extra.
+
+The task's `config` is a `RemoteExecutionConfig` that names a `backend_id`. The URL, token and CA of each
+backend's gateway come from the administrator's backends file, `/kaapana/mounted/remote-compute/backends.yaml`
+(the Secret `remote-compute-backends`), or the file named by `KAAPANA_REMOTE_COMPUTE_BACKENDS`.
+
+Unlike `DockerRunner` and `KubernetesRunner`, whose `run` takes only the task, `RemoteRunner.run` also needs the
+`KaapanaContext` (audit data for the gateway), a `ChannelStore` (access to the data of the channels) and an
+idempotency key. The Task API CLI therefore doesn't offer it; the `KaapanaTaskOperator` calls it. `logs`, `stop` and
+`dump` work as for the other runners, plus `fetch_outputs` and `cleanup`.
+
+In a workflow, give the `KaapanaTaskOperator` a `remote_config`. The step then runs remotely when the run
+form sets `KAAPANA_RUN_REMOTE` to `true` for it, and as a pod otherwise; see
+`data-processing/workflows/remote-hello-demo`.
 
 ### Testing
 

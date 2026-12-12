@@ -111,6 +111,11 @@ spec:
             value: "true"
           - name: KC_HEALTH_ENABLED
             value: "true"
+          # With brute force detection on, Keycloak's default refuses a login while another
+          # login of the same user is in progress (keycloak/keycloak#33527). Platform services
+          # log in as `system` in parallel and would get random 400s. Failures still count.
+          - name: KC_SPI_BRUTE_FORCE_PROTECTOR__DEFAULT_BRUTE_FORCE_DETECTOR__ALLOW_CONCURRENT_REQUESTS
+            value: "true"
           - name: USER_SYNC_CONFIG_PATH
             value: "/opt/keycloak/config/config.json"
           # Deployment-provided login-page branding (consumed by theme.properties ${env.*})

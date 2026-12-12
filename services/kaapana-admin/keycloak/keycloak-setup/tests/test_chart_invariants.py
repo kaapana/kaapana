@@ -215,6 +215,20 @@ def test_realm_object_values_are_defined():
             )
 
 
+def test_keycloak_allows_parallel_logins_of_one_user():
+    # Without it, brute force detection refuses a login while another login of the
+    # same user is in progress, and services sharing the system user get random 400s.
+    text = _read(
+        ROOT / "services/kaapana-admin/keycloak/keycloak-chart/templates/deployment.yaml"
+    )
+    container = text.split("- name: keycloak-container", 1)[1]
+    assert re.search(
+        r"- name: KC_SPI_BRUTE_FORCE_PROTECTOR__DEFAULT_BRUTE_FORCE_DETECTOR__"
+        r'ALLOW_CONCURRENT_REQUESTS\n\s*value: "true"',
+        container,
+    )
+
+
 # --- Secret persistence: only kaapana-admin-password is persisted -------------
 
 

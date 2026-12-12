@@ -196,6 +196,12 @@ users with wrong passwords and keep them locked as long as they go on; meanwhile
 workflows and other services that need them fail. Unlock them as above. A
 deployment also unlocks ``system``, as it sets its password anew.
 
+These services often log in as the same user at the same moment. By default,
+Keycloak refuses a login while another login of the same account is still being
+checked, so the platform's Keycloak allows parallel logins (option
+``allowConcurrentRequests`` of the brute force detector, set in the keycloak
+chart). Failed logins still count toward a lockout.
+
 To change the numbers, set the values under ``keycloak.brute_force`` in the
 keycloak-setup chart's
 ``services/kaapana-admin/keycloak/keycloak-setup/keycloak-setup-chart/values.yaml``

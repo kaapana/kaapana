@@ -276,5 +276,21 @@ You can find the build-logs and results at :code:`./kaapana/build`
    You can also set parameters as environment variables or store them in a :code:`.env` file in your working directory.
    For a full list of all options execute :code:`kaapana-build --help`
 
+Fresh base images for release builds
+------------------------------------
+
+By default, a build reuses what the build machine has cached: the base images named in the ``FROM`` lines and the layers of earlier builds, including their ``apt-get`` or ``pip`` installs.
+Images built this way can ship operating-system packages whose security fixes are long out.
+For a release, or any build you ship, add two options:
+
+.. code-block:: bash
+
+   kaapana-build --pull-base-images --no-cache <your other options>
+
+* ``--pull-base-images`` (or ``PULL_BASE_IMAGES=true``): before the first container build, pulls every external base image once, so the builds start from the registry's current version. Local-only base images are built in the same run and are not pulled. If a pull fails, the build stops, even with ``--no-exit-on-error``.
+* ``--no-cache`` (or ``NO_CACHE=true``): builds every image without the layer cache, so package installs run again and pick up current package versions. It makes the build take longer, and it ignores ``--cache-from-tag``.
+
+Both are off by default. A regular test or nightly build can use ``--pull-base-images`` alone, which costs little time.
+
 
 The next step will explain how to install the Kubernetes cluster via the :code:`kaapanactl.sh` script.

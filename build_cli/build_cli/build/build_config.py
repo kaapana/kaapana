@@ -40,6 +40,8 @@ class BuildConfig(BaseModel):
     )
     enable_inline_cache: bool = True
     cache_from_tag: Optional[str] = None
+    pull_base_images: bool = False
+    no_cache: bool = False
     parallel_processes: int
     max_build_rounds: int = 5
     max_push_retries: int = 30

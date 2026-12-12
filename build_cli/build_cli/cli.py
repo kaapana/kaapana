@@ -320,6 +320,26 @@ def build(
         envvar="CACHE_FROM_TAG",
         help="Version tag to use as cache source when building each image (e.g. 'latest'). Each image will pull <registry>/<image>:<cache-from-tag> and use it as --cache-from. Disabled by default.",
     ),
+    pull_base_images: bool = typer.Option(
+        False,
+        "--pull-base-images",
+        envvar="PULL_BASE_IMAGES",
+        help=(
+            "Pull every external base image (FROM line) once before the container "
+            "builds, so they start from the registry's current version instead of a "
+            "cached copy. A failed pull stops the build."
+        ),
+    ),
+    no_cache: bool = typer.Option(
+        False,
+        "--no-cache",
+        envvar="NO_CACHE",
+        help=(
+            "Build every image without the layer cache (docker build --no-cache), so "
+            "package installs run again and pick up current package versions. "
+            "Ignores --cache-from-tag."
+        ),
+    ),
 ):
     """
     Kaapana Platform Builder entry point.
@@ -379,6 +399,8 @@ def build(
         container_engine=container_engine,
         enable_inline_cache=enable_inline_cache,
         cache_from_tag=cache_from_tag,
+        pull_base_images=pull_base_images,
+        no_cache=no_cache,
     )
     run_build(build_config=config)
 
@@ -517,6 +539,8 @@ def run_build(build_config: BuildConfig):
                 )
                 logger.info("")
                 containers = ContainerHelper._build_state.selected_containers
+                if build_config.pull_base_images:
+                    ContainerHelper.pull_base_images(containers)
                 coordinator = BuildCoordinator(containers)
                 coordinator.start()
 

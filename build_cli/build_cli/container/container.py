@@ -294,6 +294,8 @@ class Container:
             return issue
 
         build_args = []
+        if config.no_cache:
+            build_args.append("--no-cache")
         if config.http_proxy is not None:
             build_args.extend(
                 [
@@ -312,7 +314,8 @@ class Container:
             build_args.extend(["--build-context", f"lib={lib_path}"])
 
         cache_from_args = []
-        if config.cache_from_tag:
+        # --no-cache ignores every cache source, so pulling them would only cost time.
+        if config.cache_from_tag and not config.no_cache:
             for cache_image in self.cache_from_images:
                 pull_result = run(
                     [config.container_engine, "pull", "--quiet", cache_image],

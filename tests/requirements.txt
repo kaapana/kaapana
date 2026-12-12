@@ -4,3 +4,11 @@ pytz==2024.1
 pytest==8.0.1
 pytest-xdist==3.5.0
 apache-airflow[cncf.kubernetes]==2.11.0
+# Third-party imports of build_cli (pinned as in build_cli/pyproject.toml) that the
+# packages above do not bring; tests/test_build_cli_*.py import build_cli from source.
+alive-progress==3.2.0
+GitPython==3.1.42
+inquirerpy==0.3.4
+networkx==3.5
+semver==3.0.4
+treelib==1.8.0

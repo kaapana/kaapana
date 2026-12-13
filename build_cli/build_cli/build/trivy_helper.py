@@ -160,15 +160,31 @@ class TrivyHelper:
 
     @classmethod
     def _ensure_db(cls) -> None:
-        """Download/update the Trivy vulnerability DB once before parallel scans.
-        Parallel workers all share the same cache dir, so concurrent DB updates
-        deadlock on Trivy's file lock — pre-fetching avoids this."""
+        """Download/update the Trivy vulnerability and Java DBs once before
+        parallel scans. Parallel workers all share the same cache dir, so
+        concurrent DB updates deadlock on Trivy's file lock — and without a
+        shared pre-fetch, every worker would instead pull the Java DB OCI
+        artifact from the mirror at once, racing its redirect-based blob
+        download into 404s."""
         cmd = [
             cls._build_config.trivy_executable,
             "image",
             "--cache-dir",
             str(cls._cache_path),
             "--download-db-only",
+        ]
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        if result.returncode != 0:
+            raise subprocess.CalledProcessError(
+                result.returncode, cmd, output=result.stdout, stderr=result.stderr
+            )
+
+        cmd = [
+            cls._build_config.trivy_executable,
+            "image",
+            "--cache-dir",
+            str(cls._cache_path),
+            "--download-java-db-only",
         ]
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
         if result.returncode != 0:
@@ -198,6 +214,7 @@ class TrivyHelper:
                 "--cache-dir",
                 str(worker_cache),
                 "--skip-db-update",
+                "--skip-java-db-update",
                 "--format",
                 "cyclonedx",
                 "--quiet",
@@ -275,6 +292,7 @@ class TrivyHelper:
                 "--cache-dir",
                 str(worker_cache),
                 "--skip-db-update",
+                "--skip-java-db-update",
                 "--timeout",
                 f"{cls._build_config.trivy_timeout}s",
                 "--severity",

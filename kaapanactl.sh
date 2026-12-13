@@ -1721,12 +1721,24 @@ function delete_deployment {
 
     stop_platform_installer
 
-    # Normal undeploy: uninstall all releases in parallel, hooks included unless --no-hooks is set.
-    for namespace in $ADMIN_NAMESPACE $HELM_NAMESPACE; do
-        if ! $HELM_EXECUTABLE -n "$namespace" ls $helm_status_flags | awk 'NR > 1 { print  "-n "$2, $1}' \
-            | xargs -r -P 0 -I % sh -c "$HELM_EXECUTABLE uninstall ${NO_HOOKS} ${ignore_not_found} --timeout ${HELM_UNINSTALL_TIMEOUT} % 2>&1"; then
-            failed=1
+    # Normal undeploy: uninstall releases in parallel, hooks included unless --no-hooks is set.
+    # Releases of custom-registry-chart ("New Registry") go in a second pass, after every other
+    # release: they hold the registry logins an extension's delete hook may need to pull its image.
+    # After a failure in the first pass they stay, for the re-run's hooks.
+    local registry_pass
+    for registry_pass in false true; do
+        if [ "$registry_pass" = true ] && [ "$failed" -ne 0 ]; then
+            echo -e "${YELLOW}Keeping the registry logins (custom-registry-chart) because other releases failed to uninstall.${NC}"
+            break
         fi
+        for namespace in $ADMIN_NAMESPACE $HELM_NAMESPACE; do
+            if ! $HELM_EXECUTABLE -n "$namespace" ls -o json $helm_status_flags \
+                | jq -r --argjson registry "$registry_pass" \
+                    '.[] | select((.chart | startswith("custom-registry-chart-")) == $registry) | "-n \(.namespace) \(.name)"' \
+                | xargs -r -P 0 -I % sh -c "$HELM_EXECUTABLE uninstall ${NO_HOOKS} ${ignore_not_found} --timeout ${HELM_UNINSTALL_TIMEOUT} % 2>&1"; then
+                failed=1
+            fi
+        done
     done
 
     # Helm has no controller: a release still in 'uninstalling' now stays that way until another

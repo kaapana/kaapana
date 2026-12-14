@@ -1,5 +1,6 @@
 # The unit tests run without a cluster: test_ttl_cache.py, test_executors.py,
-# test_helm_commands.py, test_routes.py and test_validation.py. Except for
+# test_helm_commands.py, test_routes.py, test_validation.py and
+# test_delete_namespace.py. Except for
 # test_ttl_cache.py, they also need the app requirements from
 # docker/files/requirements.txt. The four other test files are integration
 # tests that need a live kube-helm server on localhost:5000 and a cluster.

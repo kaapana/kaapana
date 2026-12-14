@@ -271,6 +271,7 @@ kube_helm_tests:
       $KAAPANA_DIR/services/kaapana-admin/kube-helm/docker/files/backend/app/tests/test_helm_commands.py
       $KAAPANA_DIR/services/kaapana-admin/kube-helm/docker/files/backend/app/tests/test_routes.py
       $KAAPANA_DIR/services/kaapana-admin/kube-helm/docker/files/backend/app/tests/test_validation.py
+      $KAAPANA_DIR/services/kaapana-admin/kube-helm/docker/files/backend/app/tests/test_delete_namespace.py
       --junitxml=kube_helm_report.xml
   artifacts:
     reports:
@@ -286,7 +287,9 @@ access_information_interface_tests:
   extends: .pytest_template
   script:
     - pip install -r $KAAPANA_DIR/services/data-separation/access-information-interface/docker/backend/files/tests/requirements.txt
-    - pytest $KAAPANA_DIR/services/data-separation/access-information-interface/docker/backend/files/tests/test_keycloak_helper.py --junitxml=aii_report.xml
+    - pytest $KAAPANA_DIR/services/data-separation/access-information-interface/docker/backend/files/tests/test_keycloak_helper.py
+      $KAAPANA_DIR/services/data-separation/access-information-interface/docker/backend/files/tests/test_delete_project_namespace.py
+      --junitxml=aii_report.xml
       --cov=services/data-separation/access-information-interface/docker/backend/files/app
       --cov-report=term --cov-report=xml:coverage.xml
   artifacts:

@@ -11,8 +11,11 @@ Project names have at most 13 characters. DICOM transfers can address a project 
 Users with the keycloak role *project-manager* or *admin* see all existing projects.
 They can add, edit, archive and delete projects, add users to existing projects or change the project role of a user.
 Archived projects are read-only, their data is preserved and these projects can be unarchived if needed at any time.
-Deleting a project tears down its MinIO bucket, OpenSearch index and roles.
+Deleting a project tears down its MinIO bucket, OpenSearch index, roles, and its Kubernetes namespace with its volumes (workflow data, models, TensorBoard logs and the storage of applications started in the project).
+Workflows and applications still running in the project are stopped.
+On Longhorn storage, application storage of the *slow* storage class stays on disk after the delete.
 Every series a project receives is also held by the admin project.
 Deleting the project permanently removes each series that no other project holds, including the admin project's copy.
 Series that other projects also hold stay with them.
+This cannot be undone; to keep a project's data, archive the project instead.
 Project managers and admins can also enable or disable workflows for a project.

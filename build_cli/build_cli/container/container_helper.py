@@ -6,13 +6,13 @@ from enum import Enum, auto
 from pathlib import Path
 from queue import Queue
 from shutil import which
-from subprocess import PIPE, run
+from subprocess import PIPE, CompletedProcess, run
 from typing import Any, Dict, Optional, Set, TypeVar
 
 from alive_progress import alive_bar
 
 from build_cli.build import BuildConfig, BuildState, Issue, IssueTracker
-from build_cli.container import BUILDX_BUILDER_NAME, Container
+from build_cli.container import BUILDX_BUILDER_NAME, BaseImage, Container
 from build_cli.utils import CommandUtils, get_logger, git_ignored, should_ignore_path
 
 BUILDKIT_IMAGE = "moby/buildkit:buildx-stable-1"
@@ -521,13 +521,16 @@ class ContainerHelper:
                         exit(1)
 
     @classmethod
-    def pull_container_image(cls, image_tag: str, platform: Optional[str] = None):
+    def pull_container_image(cls, image_tag: str, platform: Optional[str] = None) -> CompletedProcess:
         """
         Pull a container image from a remote registry.
 
         Args:
             image_tag (str): Tag of the container image to pull.
             platform (Optional[str]): Platform for the container image.
+
+        Returns:
+            CompletedProcess: Result of the pull command.
         """
 
         command = [cls._build_config.container_engine, "pull"]
@@ -536,12 +539,48 @@ class ContainerHelper:
         command.append(image_tag)
         logger.info(f"{image_tag}: Start pulling container image")
 
-        CommandUtils.run(
+        return CommandUtils.run(
             command,
             logger=logger,
             timeout=6000,
             env=dict(os.environ, DOCKER_BUILDKIT=f"{cls._build_config.enable_build_kit}"),
         )
+
+    @classmethod
+    def pull_base_images(cls, containers: Set[Container]):
+        """
+        Pull each external base image of the given containers once into the daemon's
+        image store, so builds with the default builder start from the registry's
+        current version, not a cached copy.
+
+        Local-only base images are built in this run and are not pulled.
+
+        Args:
+            containers (Set[Container]): Containers that are about to be built.
+        """
+        tags = sorted(
+            {
+                base.tag
+                for container in containers
+                if not container.build_ignore
+                for base in container.base_images
+                if isinstance(base, BaseImage) and not base.local_image
+            }
+        )
+        logger.info(f"-> Pulling {len(tags)} base images")
+        for tag in tags:
+            result = cls.pull_container_image(tag)
+            if result.returncode != 0:
+                # FATAL exits whatever exit_on_error says: a build that asked for
+                # fresh base images must not go on with a stale cached copy.
+                IssueTracker.generate_issue(
+                    component=cls.__name__,
+                    name=tag,
+                    msg="base image pull failed!",
+                    level="FATAL",
+                    output=result,
+                )
+        logger.info(f"-> Pulled {len(tags)} base images")
 
     @classmethod
     def resolve_base_images_into_container(cls):

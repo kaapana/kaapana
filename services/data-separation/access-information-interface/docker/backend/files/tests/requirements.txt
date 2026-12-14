@@ -1,3 +1,9 @@
 pytest==8.3.3
 requests==2.32.3
 pytest-cov==7.1.0
+# test_delete_project_namespace.py imports app.projects.routes; pins as in ../requirements.txt
+# and, for opensearch-py, as in lib/kaapana_client.
+fastapi==0.120.1
+SQLAlchemy==2.0.36
+httpx==0.27.0
+opensearch-py==2.7.1

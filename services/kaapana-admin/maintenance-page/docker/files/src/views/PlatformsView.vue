@@ -22,7 +22,7 @@ const headers = [
   { title: 'Version', key: 'version', sortable: false, width: 180 },
   { title: 'Description', key: 'description', sortable: false },
   { title: 'Status', key: 'state', sortable: false },
-  { title: 'Actions', key: 'actions', sortable: false, align: 'end' as const },
+  { title: 'Actions', key: 'actions', sortable: false, align: 'center' as const },
 ]
 
 const filtered = computed(() => {

@@ -28,6 +28,19 @@ test('shows status with text and Helm/Kubernetes detail', async ({ page }) => {
   )
 })
 
+test('an available platform offers only install, a deployed one only uninstall', async ({
+  page,
+}) => {
+  await openView(page)
+  const available = row(page, 'kaapana-platform-chart')
+  await expect(available.getByTestId('install')).toBeVisible()
+  await expect(available.getByTestId('install-custom')).toBeVisible()
+  await expect(available.getByTestId('remove')).toHaveCount(0)
+  const deployed = row(page, 'kaapana-legacy-platform')
+  await expect(deployed.getByTestId('remove')).toBeVisible()
+  await expect(deployed.getByTestId('install')).toHaveCount(0)
+})
+
 test('a deployed platform shows no links', async ({ page }) => {
   const data = defaultMockData()
   data.platforms = [
@@ -171,7 +184,9 @@ test('a stuck platform offers a force uninstall without hooks', async ({ page })
   const target = row(page, 'stuck-platform')
   await expect(target.getByTestId('status')).toContainText('Starting')
 
-  await target.getByTestId('force-remove').click()
+  await expect(target.getByTestId('remove')).toHaveCount(0)
+  await target.getByTestId('pending').click()
+  await page.getByTestId('force-remove').click()
   await expect(dialog(page)).toContainText('Helm hooks are skipped')
   await dialog(page).getByTestId('confirm').click()
   await expect.poll(() => recorded.deletes.length).toBe(1)

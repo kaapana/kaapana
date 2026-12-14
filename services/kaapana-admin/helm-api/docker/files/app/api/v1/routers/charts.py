@@ -1,0 +1,76 @@
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, File, Form, UploadFile, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.v1.services import chart_service
+from app.config import settings
+from app.dependencies import get_db, get_helm
+from app.helm import Helm
+from app.schemas import ErrorDetail, RegisteredChart
+
+router = APIRouter(tags=["Charts"])
+
+ChartId = Annotated[
+    str,
+    Form(
+        max_length=253,
+        pattern=r"^[a-z0-9][a-z0-9._-]*$",
+        description="Chosen by the caller. Lowercase letters, digits, dots, underscores and hyphens.",
+    ),
+]
+ChartFile = Annotated[UploadFile, File(description="The folder `helm-chart-content` as a tar.gz file.")]
+Database = Annotated[AsyncSession, Depends(get_db)]
+HelmClient = Annotated[Helm, Depends(get_helm)]
+
+CHART_NOT_FOUND = {"model": ErrorDetail, "description": "No chart with this id is registered."}
+
+
+@router.get("/charts")
+async def get_charts(db: Database) -> list[RegisteredChart]:
+    """Get all registered charts, ordered by id. The answer holds the content of each chart, not its file."""
+    return await chart_service.get_charts(db)
+
+
+@router.get("/charts/{chart_id}", responses={status.HTTP_404_NOT_FOUND: CHART_NOT_FOUND})
+async def get_chart(chart_id: str, db: Database) -> RegisteredChart:
+    """Get one registered chart. The answer holds the content of the chart, not its file."""
+    return await chart_service.get_chart(db, chart_id)
+
+
+@router.post(
+    "/charts",
+    status_code=status.HTTP_201_CREATED,
+    responses={
+        status.HTTP_400_BAD_REQUEST: {
+            "model": ErrorDetail,
+            "description": "The chart file is invalid. The detail says why.",
+        },
+        status.HTTP_409_CONFLICT: {"model": ErrorDetail, "description": "A chart with this id is already registered."},
+    },
+)
+async def register_chart(chart_id: ChartId, chart_file: ChartFile, db: Database, helm: HelmClient) -> RegisteredChart:
+    """Register a chart under an id. The Extension Manager calls this.
+
+    The tar.gz file holds exactly `helm-chart-content.json` and the folder `chart` at its root.
+    The Helm API checks the file in this order and answers 400 at the first check that fails:
+    size limits, entries at the root, schema of `helm-chart-content.json`, chart values of the
+    parameters, `helm lint`.
+
+    An id can be registered only once, also when the same file is sent again.
+    """
+    chart_bytes = await chart_file.read(settings.MAX_CHART_FILE_BYTES + 1)
+    return await chart_service.register_chart(db, helm, chart_id, chart_bytes)
+
+
+@router.delete(
+    "/charts/{chart_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={
+        status.HTTP_404_NOT_FOUND: CHART_NOT_FOUND,
+        status.HTTP_409_CONFLICT: {"model": ErrorDetail, "description": "Releases of the chart exist."},
+    },
+)
+async def unregister_chart(chart_id: str, db: Database) -> None:
+    """Unregister a chart. The Extension Manager calls this. It fails while releases of the chart exist."""
+    await chart_service.unregister_chart(db, chart_id)

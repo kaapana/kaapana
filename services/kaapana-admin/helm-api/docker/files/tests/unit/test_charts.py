@@ -1,0 +1,368 @@
+import io
+import json
+import shutil
+import tarfile
+from datetime import UTC, datetime
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+from app.config import settings
+from app.dependencies import get_helm
+from app.helm import HelmResult
+from app.main import app
+from app.models import Chart, Release
+from app.schemas import HelmChartContent
+from sqlalchemy.orm import undefer
+
+pytestmark = pytest.mark.asyncio
+
+EXAMPLE_DIR = Path(__file__).resolve().parent.parent / "examples/jupyterlab/helm-chart-content"
+
+
+class FakeHelm:
+    def __init__(self):
+        self.lint_result = HelmResult(ok=True, message="")
+        self.linted_files = []
+
+    async def lint(self, chart, *, values_file=None, timeout_s=60):
+        self.linted_files.append(sorted(path.relative_to(chart).as_posix() for path in chart.rglob("*")))
+        return self.lint_result
+
+
+@pytest.fixture
+def helm(client, monkeypatch):
+    fake_helm = FakeHelm()
+    monkeypatch.setitem(app.dependency_overrides, get_helm, lambda: fake_helm)
+    return fake_helm
+
+
+@pytest.fixture
+def example_dir(tmp_path):
+    return Path(shutil.copytree(EXAMPLE_DIR, tmp_path / "helm-chart-content"))
+
+
+def pack_folder(folder=EXAMPLE_DIR):
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+        for entry in sorted(folder.iterdir()):
+            tar.add(entry, arcname=entry.name)
+    return buffer.getvalue()
+
+
+def pack_entries(*entries):
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+        for entry, file_bytes in entries:
+            tar.addfile(entry, io.BytesIO(file_bytes) if file_bytes is not None else None)
+    return buffer.getvalue()
+
+
+def file_entry(name, file_bytes=b""):
+    entry = tarfile.TarInfo(name)
+    entry.size = len(file_bytes)
+    return entry, file_bytes
+
+
+async def register(client, chart_bytes, chart_id="jupyterlab"):
+    return await client.post(
+        "/v1/charts",
+        data={"chart_id": chart_id},
+        files={"chart_file": ("chart.tar.gz", chart_bytes, "application/gzip")},
+    )
+
+
+async def load_chart(database, chart_id="jupyterlab"):
+    async with database() as db:
+        return await db.get(Chart, chart_id, options=[undefer(Chart.chart_archive)])
+
+
+async def test_a_chart_is_registered(client, database, helm):
+    chart_bytes = pack_folder()
+
+    response = await register(client, chart_bytes)
+
+    assert response.status_code == 201
+    written_content = json.loads((EXAMPLE_DIR / "helm-chart-content.json").read_text())
+    full_content = HelmChartContent.model_validate(written_content).model_dump(mode="json")
+    assert response.json() == {"id": "jupyterlab", "version": "4.3.0", "content": full_content}
+    chart = await load_chart(database)
+    assert chart.version == "4.3.0"
+    assert chart.content == written_content
+    assert chart.chart_archive == chart_bytes
+
+
+async def test_helm_lint_checks_the_unpacked_chart(client, helm):
+    await register(client, pack_folder())
+
+    assert helm.linted_files == [["Chart.yaml", "templates", "templates/configmap.yaml", "values.yaml"]]
+
+
+async def test_the_caller_chooses_the_id(client, database, helm):
+    response = await register(client, pack_folder(), chart_id="jupyterlab-4.3.0")
+
+    assert response.status_code == 201
+    assert response.json()["id"] == "jupyterlab-4.3.0"
+    assert (await load_chart(database, "jupyterlab-4.3.0")).content["name"] == "jupyterlab"
+
+
+async def test_a_taken_id_answers_409_and_keeps_the_stored_chart(client, database, helm, example_dir):
+    first_chart_bytes = pack_folder()
+    await register(client, first_chart_bytes)
+    (example_dir / "chart/values.yaml").write_text(
+        "data:\n  projectFolder: /other\nresources:\n  limits:\n    memory: 4\n"
+    )
+
+    response = await register(client, pack_folder(example_dir))
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "A chart with the id 'jupyterlab' is already registered."}
+    assert (await load_chart(database)).chart_archive == first_chart_bytes
+
+
+async def test_repeating_the_same_registration_answers_409(client, helm):
+    await register(client, pack_folder())
+
+    response = await register(client, pack_folder())
+
+    assert response.status_code == 409
+
+
+@pytest.mark.parametrize("chart_id", ["", "Jupyterlab", "-jupyterlab", "jupyter/lab", "a" * 254])
+async def test_an_invalid_id_answers_422(client, helm, chart_id):
+    response = await register(client, pack_folder(), chart_id=chart_id)
+
+    assert response.status_code == 422
+
+
+async def test_a_file_that_is_no_tar_gz_answers_400(client, database, helm):
+    response = await register(client, b"not a tar.gz file")
+
+    assert response.status_code == 400
+    assert response.json()["detail"].startswith("The file is not a readable tar.gz file")
+    assert await load_chart(database) is None
+
+
+async def test_a_file_larger_than_the_limit_answers_400(client, helm, monkeypatch):
+    monkeypatch.setattr(settings, "MAX_CHART_FILE_BYTES", 1024 * 1024)
+
+    response = await register(client, b"\0" * (1024 * 1024 + 1))
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "The file is larger than 1 MiB."}
+
+
+async def test_a_file_that_unpacks_larger_than_the_limit_answers_400(client, helm, monkeypatch):
+    monkeypatch.setattr(settings, "MAX_UNPACKED_CHART_BYTES", 2 * 1024 * 1024)
+
+    response = await register(client, pack_entries(file_entry("big", b"\0" * 2 * 1024 * 1024)))
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "The file unpacks to more than 2 MiB."}
+
+
+async def test_a_file_with_too_many_entries_answers_400(client, helm, monkeypatch):
+    monkeypatch.setattr(settings, "MAX_CHART_FILE_ENTRIES", 3)
+
+    response = await register(client, pack_entries(*(file_entry(f"file-{number}") for number in range(4))))
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "The file holds more than 3 entries."}
+
+
+async def test_a_file_with_a_link_answers_400(client, helm):
+    link = tarfile.TarInfo("chart")
+    link.type = tarfile.SYMTYPE
+    link.linkname = "/etc"
+
+    response = await register(client, pack_entries((link, None)))
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "The file holds the link 'chart', and links are not allowed."}
+
+
+async def test_a_file_with_a_path_that_leads_out_of_it_answers_400(client, helm):
+    response = await register(client, pack_entries(file_entry("../escape", b"x")))
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "The file holds the path '../escape', which leads out of it."}
+
+
+async def test_a_file_without_the_content_file_answers_400(client, helm, example_dir):
+    (example_dir / "helm-chart-content.json").unlink()
+
+    response = await register(client, pack_folder(example_dir))
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "The file holds no 'helm-chart-content.json' at its root."}
+
+
+async def test_a_file_without_the_chart_folder_answers_400(client, helm, example_dir):
+    shutil.rmtree(example_dir / "chart")
+
+    response = await register(client, pack_folder(example_dir))
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "The file holds no folder 'chart' at its root."}
+
+
+async def test_a_file_with_other_entries_at_its_root_answers_400(client, helm, example_dir):
+    (example_dir / "README.md").write_text("readme")
+    (example_dir / "LICENSE").write_text("license")
+
+    response = await register(client, pack_folder(example_dir))
+
+    assert response.status_code == 400
+    assert response.json() == {
+        "detail": "Only 'helm-chart-content.json' and 'chart' are allowed at the root of the file, "
+        "but it also holds: LICENSE, README.md."
+    }
+
+
+async def test_a_content_file_that_does_not_fit_its_schema_answers_400(client, helm, example_dir):
+    content_file = example_dir / "helm-chart-content.json"
+    chart_content = json.loads(content_file.read_text())
+    chart_content["name"] = "Jupyter Lab"
+    del chart_content["display_name"]
+    content_file.write_text(json.dumps(chart_content))
+
+    response = await register(client, pack_folder(example_dir))
+
+    assert response.status_code == 400
+    detail = response.json()["detail"]
+    assert detail.startswith("'helm-chart-content.json' is not valid:")
+    assert "\n- name: " in detail
+    assert "\n- display_name: Field required" in detail
+
+
+async def test_a_parameter_that_points_nowhere_answers_400(client, helm, example_dir):
+    (example_dir / "chart/values.yaml").write_text("data:\n  projectFolder: /\n")
+
+    response = await register(client, pack_folder(example_dir))
+
+    assert response.status_code == 400
+    assert response.json() == {
+        "detail": "The parameter 'memory' sets the chart value 'resources.limits.memory', "
+        "which does not exist in the values.yaml of the chart."
+    }
+    assert helm.linted_files == []
+
+
+async def test_a_values_file_that_is_no_yaml_answers_400(client, helm, example_dir):
+    (example_dir / "chart/values.yaml").write_text("data: [unclosed")
+
+    response = await register(client, pack_folder(example_dir))
+
+    assert response.status_code == 400
+    assert response.json()["detail"].startswith("The values.yaml of the chart is not valid YAML")
+
+
+async def test_a_chart_that_helm_lint_rejects_answers_400(client, database, helm):
+    helm.lint_result = HelmResult(ok=False, message="[ERROR] Chart.yaml: version is required")
+
+    response = await register(client, pack_folder())
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "helm lint rejects the chart:\n[ERROR] Chart.yaml: version is required"}
+    assert await load_chart(database) is None
+
+
+async def test_a_chart_is_unregistered(client, database, helm):
+    await register(client, pack_folder())
+
+    response = await client.delete("/v1/charts/jupyterlab")
+
+    assert response.status_code == 204
+    assert await load_chart(database) is None
+
+
+async def test_unregistering_an_unknown_chart_answers_404(client):
+    response = await client.delete("/v1/charts/unknown")
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "No chart with the id 'unknown' is registered."}
+
+
+async def test_a_chart_with_releases_is_not_unregistered(client, database, helm):
+    await register(client, pack_folder())
+    async with database() as db:
+        db.add(
+            Release(
+                id=uuid4(),
+                chart_id="jupyterlab",
+                name="My notebook",
+                helm_release_name="jupyterlab-1",
+                namespace="project-a",
+                parameters={},
+                installed_at=datetime.now(UTC),
+                project_id=uuid4(),
+            )
+        )
+        await db.commit()
+
+    response = await client.delete("/v1/charts/jupyterlab")
+
+    assert response.status_code == 409
+    assert response.json() == {
+        "detail": "Releases of the chart 'jupyterlab' exist. Uninstall them before you unregister it."
+    }
+    assert await load_chart(database) is not None
+
+
+async def test_an_unregistered_id_can_be_registered_again(client, helm):
+    await register(client, pack_folder())
+    await client.delete("/v1/charts/jupyterlab")
+
+    response = await register(client, pack_folder())
+
+    assert response.status_code == 201
+
+
+async def test_no_registered_charts_give_an_empty_list(client):
+    response = await client.get("/v1/charts")
+
+    assert response.status_code == 200
+    assert response.json() == []
+
+
+async def test_all_registered_charts_are_listed_by_id(client, helm):
+    await register(client, pack_folder(), chart_id="jupyterlab-b")
+    await register(client, pack_folder(), chart_id="jupyterlab-a")
+
+    response = await client.get("/v1/charts")
+
+    assert response.status_code == 200
+    assert [chart["id"] for chart in response.json()] == ["jupyterlab-a", "jupyterlab-b"]
+
+
+async def test_a_listed_chart_holds_its_content_but_not_its_file(client, helm):
+    registered = (await register(client, pack_folder())).json()
+
+    response = await client.get("/v1/charts")
+
+    assert response.json() == [registered]
+    assert set(registered) == {"id", "version", "content"}
+
+
+async def test_a_chart_is_read_by_its_id(client, helm):
+    registered = (await register(client, pack_folder())).json()
+
+    response = await client.get("/v1/charts/jupyterlab")
+
+    assert response.status_code == 200
+    assert response.json() == registered
+
+
+async def test_reading_an_unknown_chart_answers_404(client):
+    response = await client.get("/v1/charts/unknown")
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "No chart with the id 'unknown' is registered."}
+
+
+async def test_an_unregistered_chart_is_no_longer_listed(client, helm):
+    await register(client, pack_folder())
+    await client.delete("/v1/charts/jupyterlab")
+
+    assert (await client.get("/v1/charts")).json() == []
+    assert (await client.get("/v1/charts/jupyterlab")).status_code == 404

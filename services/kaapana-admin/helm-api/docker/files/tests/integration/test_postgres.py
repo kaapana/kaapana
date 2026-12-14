@@ -1,6 +1,10 @@
 import asyncio
+import io
+import json
 import os
+import tarfile
 from datetime import UTC, datetime
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -9,12 +13,18 @@ from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from app.config import settings
+from app.dependencies import get_db, get_helm
+from app.helm import HelmResult
+from app.main import app
 from app.models import Base, Chart, Release
-from sqlalchemy import Engine, delete, event, text
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import Engine, delete, event, func, select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.orm import undefer
 
 DATABASE_URL = os.environ.get("HELM_API_TEST_DATABASE_URL")
+EXAMPLE = Path(__file__).resolve().parent.parent / "examples/jupyterlab/helm-chart-content"
 
 pytestmark = [
     pytest.mark.asyncio,
@@ -139,3 +149,100 @@ async def test_a_helm_release_name_longer_than_helm_allows_is_rejected(database)
 
     with pytest.raises(DBAPIError):
         await _store(database, _release(helm_release_name="a" * 54))
+
+
+class _PassingHelm:
+    async def lint(self, chart, *, values_file=None, timeout_s=60):
+        return HelmResult(ok=True, message="")
+
+
+@pytest_asyncio.fixture
+async def client(database):
+    async def _session_per_request():
+        async with database() as db:
+            yield db
+
+    app.dependency_overrides[get_db] = _session_per_request
+    app.dependency_overrides[get_helm] = _PassingHelm
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as test_client:
+        yield test_client
+    app.dependency_overrides.clear()
+
+
+def _pack_example():
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+        for entry in sorted(EXAMPLE.iterdir()):
+            tar.add(entry, arcname=entry.name)
+    return buffer.getvalue()
+
+
+async def _register(client, chart_bytes, chart_id="jupyterlab"):
+    return await client.post(
+        "/v1/charts",
+        data={"chart_id": chart_id},
+        files={"chart_file": ("chart.tar.gz", chart_bytes, "application/gzip")},
+    )
+
+
+async def test_a_registered_chart_is_stored_with_its_file(client, database):
+    chart_bytes = _pack_example()
+
+    response = await _register(client, chart_bytes)
+
+    assert response.status_code == 201
+    async with database() as db:
+        stored = await db.get(Chart, "jupyterlab", options=[undefer(Chart.chart_archive)])
+    assert stored.chart_archive == chart_bytes
+    assert stored.content == json.loads((EXAMPLE / "helm-chart-content.json").read_text())
+
+
+async def test_two_registrations_of_one_id_at_the_same_time_store_one_chart(client, database):
+    chart_bytes = _pack_example()
+
+    responses = await asyncio.gather(*(_register(client, chart_bytes) for _ in range(5)))
+
+    assert sorted(response.status_code for response in responses) == [201, 409, 409, 409, 409]
+    async with database() as db:
+        assert await db.scalar(select(func.count()).select_from(Chart)) == 1
+
+
+async def test_a_chart_is_unregistered(client, database):
+    await _register(client, _pack_example())
+
+    response = await client.delete("/v1/charts/jupyterlab")
+
+    assert response.status_code == 204
+    async with database() as db:
+        assert await db.get(Chart, "jupyterlab") is None
+
+
+async def test_a_chart_with_a_release_is_not_unregistered(client, database):
+    await _register(client, _pack_example())
+    await _store(database, _release())
+
+    response = await client.delete("/v1/charts/jupyterlab")
+
+    assert response.status_code == 409
+    async with database() as db:
+        assert await db.get(Chart, "jupyterlab") is not None
+
+
+async def test_registered_charts_are_listed_by_id(client):
+    await _register(client, _pack_example(), chart_id="jupyterlab-b")
+    await _register(client, _pack_example(), chart_id="jupyterlab-a")
+
+    response = await client.get("/v1/charts")
+
+    assert response.status_code == 200
+    assert [chart["id"] for chart in response.json()] == ["jupyterlab-a", "jupyterlab-b"]
+
+
+async def test_a_chart_is_read_by_its_id(client):
+    registered = (await _register(client, _pack_example())).json()
+
+    response = await client.get("/v1/charts/jupyterlab")
+
+    assert response.status_code == 200
+    assert response.json() == registered
+    assert (await client.get("/v1/charts/unknown")).status_code == 404

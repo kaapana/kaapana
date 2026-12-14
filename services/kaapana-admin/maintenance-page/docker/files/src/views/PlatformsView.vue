@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import { listPlatforms } from '@/api/kubeHelm'
 import { useCharts } from '@/composables/useCharts'
-import { hasParams, linkHref } from '@/utils/charts'
+import { hasParams } from '@/utils/charts'
 import { kaapanaIcons, maintenanceIcons } from '@/utils/icons'
 import ChartActions from '@/components/ChartActions.vue'
 import ChartParamsDialog from '@/components/ChartParamsDialog.vue'
@@ -111,18 +111,6 @@ function clearFilters() {
               color="warning"
               aria-label="Experimental"
               title="Experimental"
-            />
-            <v-btn
-              v-for="link in (item.deployment?.links ?? []).slice(0, 2)"
-              :key="link"
-              :href="linkHref(link)"
-              target="_blank"
-              rel="noopener"
-              :icon="kaapanaIcons.externalLink"
-              variant="text"
-              size="small"
-              density="comfortable"
-              :aria-label="`Open ${link}`"
             />
           </div>
         </template>

@@ -28,6 +28,19 @@ test('shows status with text and Helm/Kubernetes detail', async ({ page }) => {
   )
 })
 
+test('a deployed platform shows no links', async ({ page }) => {
+  const data = defaultMockData()
+  data.platforms = [
+    chart(
+      'linked-platform',
+      { keywords: ['kaapanaplatform'], links: ['/kaapana-backend', ':11112'] },
+      { '0.7.0': [deployment('linked-platform', { links: ['/kaapana-backend', ':11112'] })] },
+    ),
+  ]
+  await openView(page, 'platforms', data)
+  await expect(row(page, 'linked-platform').getByRole('link')).toHaveCount(0)
+})
+
 test("installing a platform by default uses the server's current settings", async ({ page }) => {
   const recorded = await openView(page)
   const target = row(page, 'kaapana-platform-chart')

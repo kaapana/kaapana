@@ -38,7 +38,7 @@ async def test_database_health_answers_503_when_the_database_does_not_answer(cli
 async def test_the_api_document_is_served(client):
     document = (await client.get("/openapi.json")).json()
 
-    assert list(document["paths"]) == ["/v1/health", "/v1/health/db", "/v1/charts"]
+    assert list(document["paths"]) == ["/v1/health", "/v1/health/db", "/v1/charts", "/v1/charts/{chart_id}"]
     assert (await client.get("/docs")).status_code == 200
 
 
@@ -71,6 +71,7 @@ async def test_the_error_answers_of_the_chart_routes_have_a_type(client):
 
     error_answers = {
         ("post", "/v1/charts"): ["400", "409", "503"],
+        ("delete", "/v1/charts/{chart_id}"): ["404", "409"],
     }
     for (method, path), status_codes in error_answers.items():
         for status_code in status_codes:

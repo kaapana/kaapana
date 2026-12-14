@@ -3,7 +3,9 @@ import io
 import json
 import shutil
 import tarfile
+from datetime import UTC, datetime
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from app import crud
@@ -11,7 +13,7 @@ from app.config import settings
 from app.dependencies import get_helm
 from app.helm import HelmError, HelmResult
 from app.main import app
-from app.models import Chart
+from app.models import Chart, Release
 from app.schemas import HelmChartContent
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import undefer
@@ -326,3 +328,54 @@ async def test_a_chart_that_helm_cannot_check_answers_503(client, database, helm
     assert response.status_code == 503
     assert response.json() == {"detail": "helm lint did not finish within 60 seconds."}
     assert await load_chart(database) is None
+
+
+async def test_a_chart_is_unregistered(client, database, helm):
+    await register(client, pack_folder())
+
+    response = await client.delete("/v1/charts/jupyterlab")
+
+    assert response.status_code == 204
+    assert await load_chart(database) is None
+
+
+async def test_unregistering_an_unknown_chart_answers_404(client):
+    response = await client.delete("/v1/charts/unknown")
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "No chart with the id 'unknown' is registered."}
+
+
+async def test_a_chart_with_releases_is_not_unregistered(client, database, helm):
+    await register(client, pack_folder())
+    async with database() as db:
+        db.add(
+            Release(
+                id=uuid4(),
+                chart_id="jupyterlab",
+                name="My notebook",
+                helm_release_name="jupyterlab-1",
+                namespace="project-a",
+                parameters={},
+                installed_at=datetime.now(UTC),
+                project_id=uuid4(),
+            )
+        )
+        await db.commit()
+
+    response = await client.delete("/v1/charts/jupyterlab")
+
+    assert response.status_code == 409
+    assert response.json() == {
+        "detail": "Releases of the chart 'jupyterlab' exist. Uninstall them before you unregister it."
+    }
+    assert await load_chart(database) is not None
+
+
+async def test_an_unregistered_id_can_be_registered_again(client, helm):
+    await register(client, pack_folder())
+    await client.delete("/v1/charts/jupyterlab")
+
+    response = await register(client, pack_folder())
+
+    assert response.status_code == 201

@@ -23,6 +23,8 @@ ChartFile = Annotated[UploadFile, File(description="The folder `helm-chart-conte
 Database = Annotated[AsyncSession, Depends(get_db)]
 HelmClient = Annotated[Helm, Depends(get_helm)]
 
+CHART_NOT_FOUND = {"model": ErrorDetail, "description": "No chart with this id is registered."}
+
 
 @router.post(
     "/charts",
@@ -48,3 +50,16 @@ async def register_chart(chart_id: ChartId, chart_file: ChartFile, db: Database,
     """
     chart_bytes = await chart_file.read(settings.MAX_CHART_FILE_BYTES + 1)
     return await chart_service.register_chart(db, helm, chart_id, chart_bytes)
+
+
+@router.delete(
+    "/charts/{chart_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={
+        status.HTTP_404_NOT_FOUND: CHART_NOT_FOUND,
+        status.HTTP_409_CONFLICT: {"model": ErrorDetail, "description": "Releases of the chart exist."},
+    },
+)
+async def unregister_chart(chart_id: str, db: Database) -> None:
+    """Unregister a chart. The Extension Manager calls this. It fails while releases of the chart exist."""
+    await chart_service.unregister_chart(db, chart_id)

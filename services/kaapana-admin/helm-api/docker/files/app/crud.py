@@ -8,6 +8,11 @@ async def get_chart(db: AsyncSession, chart_id: str) -> Chart | None:
     return await db.get(Chart, chart_id)
 
 
+async def get_charts(db: AsyncSession) -> list[Chart]:
+    charts = await db.scalars(select(Chart).order_by(Chart.id))
+    return list(charts)
+
+
 async def create_chart(db: AsyncSession, chart: Chart) -> None:
     db.add(chart)
     await db.commit()

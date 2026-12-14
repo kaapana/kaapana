@@ -243,3 +243,23 @@ async def test_a_release_stored_during_the_unregistration_keeps_the_chart(client
     assert response.status_code == 409
     async with database() as db:
         assert await db.get(Chart, "jupyterlab") is not None
+
+
+async def test_registered_charts_are_listed_by_id(client):
+    await _register(client, _pack_example(), chart_id="jupyterlab-b")
+    await _register(client, _pack_example(), chart_id="jupyterlab-a")
+
+    response = await client.get("/v1/charts")
+
+    assert response.status_code == 200
+    assert [chart["id"] for chart in response.json()] == ["jupyterlab-a", "jupyterlab-b"]
+
+
+async def test_a_chart_is_read_by_its_id(client):
+    registered = (await _register(client, _pack_example())).json()
+
+    response = await client.get("/v1/charts/jupyterlab")
+
+    assert response.status_code == 200
+    assert response.json() == registered
+    assert (await client.get("/v1/charts/unknown")).status_code == 404

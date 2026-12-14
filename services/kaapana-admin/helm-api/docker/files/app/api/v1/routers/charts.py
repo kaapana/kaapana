@@ -26,6 +26,18 @@ HelmClient = Annotated[Helm, Depends(get_helm)]
 CHART_NOT_FOUND = {"model": ErrorDetail, "description": "No chart with this id is registered."}
 
 
+@router.get("/charts")
+async def get_charts(db: Database) -> list[RegisteredChart]:
+    """Get all registered charts, ordered by id. The answer holds the content of each chart, not its file."""
+    return await chart_service.get_charts(db)
+
+
+@router.get("/charts/{chart_id}", responses={status.HTTP_404_NOT_FOUND: CHART_NOT_FOUND})
+async def get_chart(chart_id: str, db: Database) -> RegisteredChart:
+    """Get one registered chart. The answer holds the content of the chart, not its file."""
+    return await chart_service.get_chart(db, chart_id)
+
+
 @router.post(
     "/charts",
     status_code=status.HTTP_201_CREATED,

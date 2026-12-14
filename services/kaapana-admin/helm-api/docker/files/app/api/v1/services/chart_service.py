@@ -9,6 +9,18 @@ from app.models import Chart
 from app.schemas import HelmChartContent, RegisteredChart
 
 
+async def get_charts(db: AsyncSession) -> list[RegisteredChart]:
+    charts = await crud.get_charts(db)
+    return [_to_registered_chart(chart) for chart in charts]
+
+
+async def get_chart(db: AsyncSession, chart_id: str) -> RegisteredChart:
+    chart = await crud.get_chart(db, chart_id)
+    if chart is None:
+        raise ChartNotFoundError(chart_id)
+    return _to_registered_chart(chart)
+
+
 async def register_chart(db: AsyncSession, helm: Helm, chart_id: str, chart_bytes: bytes) -> RegisteredChart:
     if await crud.get_chart(db, chart_id) is not None:
         raise ChartAlreadyRegisteredError(chart_id)

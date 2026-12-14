@@ -379,3 +379,53 @@ async def test_an_unregistered_id_can_be_registered_again(client, helm):
     response = await register(client, pack_folder())
 
     assert response.status_code == 201
+
+
+async def test_no_registered_charts_give_an_empty_list(client):
+    response = await client.get("/v1/charts")
+
+    assert response.status_code == 200
+    assert response.json() == []
+
+
+async def test_all_registered_charts_are_listed_by_id(client, helm):
+    await register(client, pack_folder(), chart_id="jupyterlab-b")
+    await register(client, pack_folder(), chart_id="jupyterlab-a")
+
+    response = await client.get("/v1/charts")
+
+    assert response.status_code == 200
+    assert [chart["id"] for chart in response.json()] == ["jupyterlab-a", "jupyterlab-b"]
+
+
+async def test_a_listed_chart_holds_its_content_but_not_its_file(client, helm):
+    registered = (await register(client, pack_folder())).json()
+
+    response = await client.get("/v1/charts")
+
+    assert response.json() == [registered]
+    assert set(registered) == {"id", "version", "content"}
+
+
+async def test_a_chart_is_read_by_its_id(client, helm):
+    registered = (await register(client, pack_folder())).json()
+
+    response = await client.get("/v1/charts/jupyterlab")
+
+    assert response.status_code == 200
+    assert response.json() == registered
+
+
+async def test_reading_an_unknown_chart_answers_404(client):
+    response = await client.get("/v1/charts/unknown")
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "No chart with the id 'unknown' is registered."}
+
+
+async def test_an_unregistered_chart_is_no_longer_listed(client, helm):
+    await register(client, pack_folder())
+    await client.delete("/v1/charts/jupyterlab")
+
+    assert (await client.get("/v1/charts")).json() == []
+    assert (await client.get("/v1/charts/jupyterlab")).status_code == 404

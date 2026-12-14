@@ -653,8 +653,8 @@ async def available_platforms(
                 status_code=404,
                 detail="This platform has no registry configured yet. Enter one manually.",
             )
-        username = global_values.get("credentials_registry_username", "")
-        password = global_values.get("credentials_registry_password", "")
+        username = global_values.get("credentials_registry_username") or ""
+        password = global_values.get("credentials_registry_password") or ""
         encoded_auth = base64.b64encode(f"{username}:{password}".encode()).decode()
     elif container_registry_url is None or encoded_auth is None:
         raise HTTPException(status_code=400, detail="container_registry_url and encoded_auth must be given together.")

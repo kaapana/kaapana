@@ -13,3 +13,13 @@ loki:
       memory: "1Gi"
       cpu: "1000m"
   storage_size: 10Gi
+  # Periods are Loki durations (e.g. 7d, 90d); a stream rule's period must be at least 24h.
+  retention_period: 7d
+  # Login and access logs are kept longer: account misuse is often noticed after more than a week.
+  # Selects the streams of these apps (promtail's "app" label) in the admin namespace, and in
+  # global.helm_namespace when global.include_reverse_proxy is set.
+  auth_log_retention:
+    period: 90d
+    apps:
+      - keycloak
+      - oauth2-proxy

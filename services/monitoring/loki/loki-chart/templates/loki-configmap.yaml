@@ -38,4 +38,20 @@ data:
       delete_request_store: filesystem
 
     limits_config:
-      retention_period: 7d
+      retention_period: {{ .Values.loki.retention_period }}
+      # A search may span the whole retention (Loki's default limit is 30 days); the
+      # retention periods already bound the data a search reads.
+      max_query_length: 0
+      {{- with .Values.loki.auth_log_retention }}
+      {{- if .apps }}
+      {{- /* With include_reverse_proxy the platform runs its own oauth2-proxy in helm_namespace. */}}
+      {{- $namespaces := list (required "global.admin_namespace is required" $.Values.global.admin_namespace) }}
+      {{- if $.Values.global.include_reverse_proxy }}
+      {{- $namespaces = append $namespaces $.Values.global.helm_namespace }}
+      {{- end }}
+      retention_stream:
+        - selector: '{namespace=~"{{ join "|" $namespaces }}", app=~"{{ join "|" .apps }}"}'
+          priority: 1
+          period: {{ .period }}
+      {{- end }}
+      {{- end }}

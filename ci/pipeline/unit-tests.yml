@@ -271,6 +271,7 @@ kube_helm_tests:
       $KAAPANA_DIR/services/kaapana-admin/kube-helm/docker/files/backend/app/tests/test_helm_commands.py
       $KAAPANA_DIR/services/kaapana-admin/kube-helm/docker/files/backend/app/tests/test_routes.py
       $KAAPANA_DIR/services/kaapana-admin/kube-helm/docker/files/backend/app/tests/test_validation.py
+      $KAAPANA_DIR/services/kaapana-admin/kube-helm/docker/files/backend/app/tests/test_active_app_access.py
       --junitxml=kube_helm_report.xml
   artifacts:
     reports:

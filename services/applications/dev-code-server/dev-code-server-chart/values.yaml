@@ -8,6 +8,9 @@ global:
       host_path: "/applications/dev-code-server"
       storage: "10Gi"
       s3_mirror: true
+    - name: code-server-user
+      mount_path: /root/.local/share/code-server/User/
+      storage: "50Mi"
   envVars:
     - name: WORKSPACE
       value: "/kaapana"

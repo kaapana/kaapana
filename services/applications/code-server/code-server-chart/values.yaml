@@ -13,6 +13,9 @@ global:
     - name: dags
       mount_path: /kaapana/mounted/workflows/dags
       use_existing_pvc: true
+    - name: code-server-user
+      mount_path: /root/.local/share/code-server/User/
+      storage: "50Mi"
 
   envVars:
     - name: WORKSPACE

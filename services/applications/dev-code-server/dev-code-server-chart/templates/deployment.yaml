@@ -60,7 +60,7 @@ spec:
         - |
           [ -f /root/.local/share/code-server/User/keybindings.json ] || cp /etc/kaapana/code-server/keybindings.json /root/.local/share/code-server/User/keybindings.json
           [ -f /root/.local/share/code-server/User/settings.json ] || cp /etc/kaapana/code-server/settings.json /root/.local/share/code-server/User/settings.json
-          code-server --disable-workspace-trust --auth none --bind-addr 0.0.0.0:8080 ${WORKSPACE}
+          exec code-server --disable-workspace-trust --auth none --bind-addr 0.0.0.0:8080 ${WORKSPACE}
         env:
 {{ include "dynamicEnvs" $ | indent 8 }}
         - name: no_proxy

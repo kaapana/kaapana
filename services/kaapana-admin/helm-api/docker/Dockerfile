@@ -4,6 +4,10 @@ LABEL IMAGE="helm-api"
 LABEL VERSION="0.0.1"
 LABEL BUILD_IGNORE="False"
 
+# renovate: datasource=github-releases depName=helm/helm
+ENV HELM_VERSION="v4.3.3"
+RUN curl -fsSL https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz | tar -xzO linux-amd64/helm > /usr/local/bin/helm && chmod +x /usr/local/bin/helm
+
 WORKDIR /app
 
 COPY files/requirements.txt /app/

@@ -26,10 +26,15 @@ spec:
         - sh
         - -c
         - |
-          mkdir -p /root/.local/share/code-server/User
-          cp /etc/kaapana/code-server/keybindings.json /root/.local/share/code-server/User/keybindings.json
-          cp /etc/kaapana/code-server/settings.json /root/.local/share/code-server/User/settings.json
-          code-server --auth none --bind-addr 0.0.0.0:8080 ${WORKSPACE}
+          U=/root/.local/share/code-server/User
+          mkdir -p $U/.kaapana-defaults
+          for f in keybindings.json settings.json; do
+            if [ ! -f $U/$f ] || [ "$(cat /etc/kaapana/code-server/$f)" != "$(cat $U/.kaapana-defaults/$f 2>/dev/null)" ]; then
+              cp /etc/kaapana/code-server/$f $U/$f
+              cp /etc/kaapana/code-server/$f $U/.kaapana-defaults/$f
+            fi
+          done
+          exec code-server --auth none --bind-addr 0.0.0.0:8080 ${WORKSPACE}
         env:
 {{ include "dynamicEnvs" $ | indent 8 }}
         - name: no_proxy

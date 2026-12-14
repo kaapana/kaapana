@@ -90,9 +90,15 @@ spec:
         - sh
         - -c
         - |
-          mkdir -p /root/.local/share/code-server/User
-          cp /etc/kaapana/code-server/settings.json /root/.local/share/code-server/User/settings.json
-          code-server --auth none --bind-addr 0.0.0.0:8080 ${WORKSPACE}
+          U=/root/.local/share/code-server/User
+          mkdir -p $U/.kaapana-defaults
+          for f in settings.json; do
+            if [ ! -f $U/$f ] || [ "$(cat /etc/kaapana/code-server/$f)" != "$(cat $U/.kaapana-defaults/$f 2>/dev/null)" ]; then
+              cp /etc/kaapana/code-server/$f $U/$f
+              cp /etc/kaapana/code-server/$f $U/.kaapana-defaults/$f
+            fi
+          done
+          exec code-server --auth none --bind-addr 0.0.0.0:8080 ${WORKSPACE}
         env:
 {{ include "dynamicEnvs" $ | indent 8 }}
         - name: KAAPANA_BUILD_VERSION
@@ -127,6 +133,8 @@ spec:
             mountPath: /etc/kaapana/code-server/
           - name: edk-volume
             mountPath: /kaapana/minio/
+          - name: edk-code-server-user
+            mountPath: /root/.local/share/code-server/User/
           - name: dshm
             mountPath: /dev/shm
       volumes:
@@ -139,6 +147,9 @@ spec:
       - name: edk-volume
         persistentVolumeClaim:
           claimName: edk-pv-claim
+      - name: edk-code-server-user
+        persistentVolumeClaim:
+          claimName: edk-code-server-user-pv-claim
       - name: dshm
         emptyDir:
           medium: Memory

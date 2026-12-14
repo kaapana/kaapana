@@ -16,6 +16,7 @@ from build_cli.utils import GitUtils, get_logger
 logger = get_logger()
 
 BUILDX_BUILDER_NAME = "kaapana-buildx"
+GITHUB_TOKEN_SECRET_ID = "GIT_AUTH_TOKEN.github.com"
 
 
 class Status(Enum):
@@ -275,6 +276,14 @@ class Container:
         version, *_ = GitUtils.get_repo_info(dockerfile.parent)
         return version
 
+    @staticmethod
+    def _proxy_env(config: BuildConfig) -> dict:
+        if not config.http_proxy or config.container_engine != "podman":
+            return {}
+        return {
+            proxy_var: config.http_proxy for proxy_var in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY")
+        }
+
     def build(self, config: BuildConfig) -> Optional[Issue]:
         logger.debug(f"{self.tag}: start building ...")
         issue = None
@@ -304,6 +313,9 @@ class Container:
                 f"lib={config.kaapana_dir / 'lib'}",
             ]
         )
+        github_token = (config.github_token or "").strip()
+        if github_token:
+            build_args.extend(["--secret", f"id={GITHUB_TOKEN_SECRET_ID}"])
         if self.image_name == "kaapana-extension-collection":
             build_args.extend(
                 [
@@ -381,6 +393,8 @@ class Container:
                 env=dict(
                     os.environ,
                     DOCKER_BUILDKIT=f"{config.enable_build_kit}",
+                    **({GITHUB_TOKEN_SECRET_ID: github_token} if github_token else {}),
+                    **self._proxy_env(config),
                 ),
             )
         end_time = time.time()

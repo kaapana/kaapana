@@ -71,6 +71,7 @@ async def test_the_error_answers_of_the_chart_routes_have_a_type(client):
 
     error_answers = {
         ("post", "/v1/charts"): ["400", "409", "503"],
+        ("get", "/v1/charts/{chart_id}"): ["404"],
         ("delete", "/v1/charts/{chart_id}"): ["404", "409"],
     }
     for (method, path), status_codes in error_answers.items():

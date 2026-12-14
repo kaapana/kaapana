@@ -397,6 +397,23 @@ def build(
         help="Keep the dedicated kaapana-buildx builder after the build completes "
         "instead of removing it. Only relevant with --cache-from/--cache-to.",
     ),
+    pull_base_images: bool = typer.Option(
+        False,
+        "--pull-base-images",
+        envvar="PULL_BASE_IMAGES",
+        help="Pull every external base image (FROM line) once before the container "
+        "builds, so they start from the registry's current version instead of a "
+        "cached copy. A failed pull stops the build. With --cache-from/--cache-to, "
+        "every build gets --pull instead.",
+    ),
+    no_cache: bool = typer.Option(
+        False,
+        "--no-cache",
+        envvar="NO_CACHE",
+        help="Build every image without the layer cache (docker build --no-cache), so "
+        "package installs run again and pick up current package versions. "
+        "Ignores --cache-from.",
+    ),
     github_token: str | None = typer.Option(
         None,
         "--github-token",
@@ -475,6 +492,8 @@ def build(
         cache_from_password=cache_from_password,
         cache_tag=cache_tag,
         keep_buildx_builder=keep_buildx_builder,
+        pull_base_images=pull_base_images,
+        no_cache=no_cache,
         github_token=github_token,
     )
     run_build(build_config=config)
@@ -592,6 +611,9 @@ def run_build(build_config: BuildConfig):
             logger.info("-----------------------------------------------------------")
             logger.info("")
             containers = ContainerHelper._build_state.selected_containers
+            # In cache mode, each build gets --pull instead (Container.build).
+            if build_config.pull_base_images and not build_config.cache_enabled:
+                ContainerHelper.pull_base_images(containers)
             coordinator = BuildCoordinator(containers)
             coordinator.start()
 

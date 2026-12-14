@@ -10,6 +10,9 @@ class Settings(BaseSettings):
     HELM_CHANGE_TIMEOUT_S: PositiveInt = CHANGE_TIMEOUT_S
     HELM_CHECK_TIMEOUT_S: PositiveInt = CHECK_TIMEOUT_S
     HELM_GRACE_S: NonNegativeInt = GRACE_S
+    MAX_CHART_FILE_BYTES: int = 2 * 1024 * 1024
+    MAX_UNPACKED_CHART_BYTES: int = 32 * 1024 * 1024
+    MAX_CHART_FILE_ENTRIES: int = 2000
 
 
 settings = Settings()

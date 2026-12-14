@@ -65,3 +65,13 @@ class HelmChartContent(Strict):
     description: str
     multi_deployable: bool = False
     parameters: list[ParameterDeclaration] = []
+
+
+class RegisteredChart(Strict):
+    id: str
+    version: str
+    content: HelmChartContent
+
+
+class ErrorDetail(Strict):
+    detail: str

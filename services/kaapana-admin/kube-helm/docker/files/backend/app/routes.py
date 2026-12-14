@@ -696,12 +696,12 @@ async def available_platforms(
                 "scope": scope,
             }
             logger.info(f"Fetching token from: {auth_url} with params: {params}")
-            token_response = await client.get(
-                auth_url,
-                params=params,
-                auth=(container_registry_username, container_registry_password),
-                timeout=10.0,
+            credentials = (
+                (container_registry_username, container_registry_password)
+                if container_registry_username or container_registry_password
+                else None
             )
+            token_response = await client.get(auth_url, params=params, auth=credentials, timeout=10.0)
             token_response.raise_for_status()
             token = token_response.json().get("token")
 

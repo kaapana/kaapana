@@ -8,8 +8,14 @@ spec:
   selector:
     matchLabels:
       app.kubernetes.io/name: auth-backend
+  # Traefik's forward auth sends every HTTPS request, the login included, to this one
+  # pod, so a restart keeps the old pod until the new one is ready. The dev_files claim
+  # is ReadWriteOnce, which still lets both pods mount it on a single node.
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
   template:
     metadata:
       labels:
@@ -42,6 +48,22 @@ spec:
           {{- end }}
         ports:
           - containerPort: 5000
+        # Ready once it serves the OPA bundle (/auth-check answers per request headers).
+        # /auth-check blocks the event loop while it asks OPA, so a busy pod answers
+        # late: the lenient timeout keeps it in the Service.
+        readinessProbe:
+          httpGet:
+            path: /opa-bundles/authz/endpoints.tar.gz
+            port: 5000
+          periodSeconds: 2
+          timeoutSeconds: 5
+          failureThreshold: 6
+        lifecycle:
+          # Requests still reach a stopping pod for a few seconds after it left the
+          # Service: node routing rules lag, and Traefik keeps connections open.
+          preStop:
+            exec:
+              command: ["/bin/sh", "-c", "sleep 5"]
         resources:
           limits:
             memory: "100Mi"

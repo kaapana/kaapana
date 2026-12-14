@@ -1,8 +1,13 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useTheme } from 'vuetify'
-import { KAAPANA_THEME_DARK, KAAPANA_THEME_LIGHT, useAuthStore } from '@kaapana/base-ui'
+import {
+  KAAPANA_THEME_DARK,
+  KAAPANA_THEME_LIGHT,
+  useAuthStore,
+  useShellSettings,
+} from '@kaapana/base-ui'
 import { loadCommonData, type CommonData } from '@/api/commonData'
 import { sessionExpired } from '@/api/http'
 import { kaapanaIcons, maintenanceIcons } from '@/utils/icons'
@@ -41,16 +46,7 @@ function readSettings(): Record<string, unknown> {
   }
 }
 
-function applySettings() {
-  theme.global.name.value =
-    readSettings().darkMode === true ? KAAPANA_THEME_DARK : KAAPANA_THEME_LIGHT
-}
-
-function onStorage(event: StorageEvent) {
-  if (event.key === 'settings') applySettings()
-}
-
-applySettings()
+useShellSettings()
 
 watch(
   () => route.meta.title,
@@ -61,7 +57,6 @@ watch(
 )
 
 onMounted(async () => {
-  window.addEventListener('storage', onStorage)
   auth.checkAuth().catch(() => {})
   try {
     commonData.value = await loadCommonData()
@@ -69,7 +64,6 @@ onMounted(async () => {
     commonData.value = {}
   }
 })
-onBeforeUnmount(() => window.removeEventListener('storage', onStorage))
 
 function reload() {
   window.location.reload()

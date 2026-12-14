@@ -44,11 +44,13 @@ global_recently_updated: Set[str] = set()  # list of keys for recently updated (
 global_extensions_release_names: Set[str] = set()
 
 
-def helm_get_values(release_name, helm_namespace=settings.helm_namespace):
+def helm_get_values(release_name, helm_namespace=settings.helm_namespace, raise_on_error=False):
     logger.debug(f"in function: helm_get_values {release_name=}, {helm_namespace=}")
     success, stdout = run_command(
         [settings.helm_path, "-n", helm_namespace, "get", "values", "--all", "-o", "json", "--", release_name]
     )
+    if not success and raise_on_error:
+        raise RuntimeError(f"helm get values {release_name} failed: {stdout}")
     if success and stdout != b"null\n":
         return json.loads(stdout)
     else:

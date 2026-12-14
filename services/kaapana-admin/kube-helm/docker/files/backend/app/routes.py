@@ -634,7 +634,19 @@ async def available_platforms(
     auth_url: Optional[str] = None,
 ) -> List[str]:
     if container_registry_url is None and encoded_auth is None:
-        global_values = helm_helper.helm_get_values(settings.release_name, helm_namespace="default").get("global", {})
+        if auth_url is not None:
+            raise HTTPException(
+                status_code=400,
+                detail="auth_url can only be given together with container_registry_url and encoded_auth.",
+            )
+        try:
+            release_values = helm_helper.helm_get_values(
+                settings.release_name, helm_namespace="default", raise_on_error=True
+            )
+        except RuntimeError:
+            logger.error("Could not read the platform's registry settings", exc_info=True)
+            raise HTTPException(status_code=500, detail="Could not read this platform's registry settings.")
+        global_values = (release_values or {}).get("global") or {}
         container_registry_url = global_values.get("registry_url") or ""
         if not container_registry_url:
             raise HTTPException(

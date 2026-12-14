@@ -140,6 +140,8 @@ export interface Recorded {
   deletes: unknown[]
   registryQueries: URLSearchParams[]
   updates: number
+  uploads: number
+  imports: string[]
 }
 
 function json(route: Route, body: unknown, status = 200) {
@@ -150,7 +152,14 @@ export async function installMockBackend(
   page: Page,
   data: MockData = defaultMockData(),
 ): Promise<Recorded> {
-  const recorded: Recorded = { installs: [], deletes: [], registryQueries: [], updates: 0 }
+  const recorded: Recorded = {
+    installs: [],
+    deletes: [],
+    registryQueries: [],
+    updates: 0,
+    uploads: 0,
+    imports: [],
+  }
   await page.route('**/oauth2/userinfo', (route) =>
     data.user ? json(route, data.user) : route.fulfill({ status: 401, body: '' }),
   )
@@ -166,6 +175,17 @@ export async function installMockBackend(
   await page.route('**/kube-helm-api/update-extensions', (route) => {
     recorded.updates++
     return route.fulfill({ status: 202, body: 'Successfully updated the extensions' })
+  })
+  await page.route('**/kube-helm-api/filepond-upload**', (route) => {
+    if (route.request().method() === 'POST') {
+      recorded.uploads++
+      return route.fulfill({ status: 200, contentType: 'text/plain', body: 'upload-1' })
+    }
+    return route.fulfill({ status: 204, body: '' })
+  })
+  await page.route('**/kube-helm-api/import-container?**', (route) => {
+    recorded.imports.push(new URL(route.request().url()).searchParams.get('filename') ?? '')
+    return route.fulfill({ status: 200, body: 'imported' })
   })
   await page.route('**/kube-helm-api/helm-install-chart', (route) => {
     recorded.installs.push(route.request().postDataJSON())

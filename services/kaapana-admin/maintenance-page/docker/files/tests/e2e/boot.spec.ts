@@ -44,7 +44,7 @@ test('the nav drawer switches between platforms and extensions', async ({ page }
 
   await page.getByRole('link', { name: 'Extensions' }).click()
   await expect(page).toHaveURL(/#\/extensions$/)
-  await expect(page.getByRole('heading', { name: 'Extensions' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Applications and workflows' })).toBeVisible()
 
   await page.getByRole('link', { name: 'Platforms' }).click()
   await expect(page.getByRole('heading', { name: 'Platforms' })).toBeVisible()

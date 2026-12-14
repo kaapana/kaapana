@@ -14,5 +14,8 @@ export const maintenanceIcons = {
   // promoted into base-ui's kaapanaIcons, since that would mean editing those
   // two other apps too.
   application: 'mdi-application-outline',
+  workflow: 'mdi-gamepad-variant',
   experimental: 'mdi-test-tube',
+  stable: 'mdi-check-decagram',
+  filter: 'mdi-filter',
 } as const

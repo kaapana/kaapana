@@ -1,14 +1,48 @@
 import { test, expect } from '@playwright/test'
-import { choose, dialog, notifications, openView, row, rows } from './fixtures/helpers'
+import { dialog, notifications, openView, row, rows } from './fixtures/helpers'
 
-test('lists applications and workflows with all filters on', async ({ page }) => {
+test('lists stable extensions by default and filters from the column headers', async ({ page }) => {
   await openView(page, 'extensions')
-  await expect(rows(page)).toHaveCount(5)
+  await expect(page.getByRole('heading', { name: 'Applications and workflows' })).toBeVisible()
+  await expect(rows(page)).toHaveCount(4)
+  await expect(row(page, 'radiomics-workflow')).toHaveCount(0)
+  await expect(page.getByTestId('summary')).toHaveText(
+    '4 of 5 extensions match the current filters',
+  )
 
-  await choose(page, page.getByRole('combobox', { name: 'Hardware' }), 'CPU')
+  await page.getByTestId('filter-maturity').click()
+  await page.getByRole('checkbox', { name: 'Experimental' }).check()
   await page.keyboard.press('Escape')
-  await expect(rows(page)).toHaveCount(1)
-  await expect(row(page, 'total-segmentator-workflow')).toHaveCount(1)
+  await expect(rows(page)).toHaveCount(5)
+  await expect(page.getByTestId('summary')).toHaveText('5 extensions available')
+
+  await page.getByTestId('filter-hardware').click()
+  await page.getByRole('checkbox', { name: 'GPU' }).uncheck()
+  await page.keyboard.press('Escape')
+  await expect(rows(page)).toHaveCount(4)
+  await expect(row(page, 'total-segmentator-workflow')).toHaveCount(0)
+
+  await page.getByRole('textbox', { name: 'Search' }).fill('nothing-matches')
+  await expect(page.getByTestId('empty-state')).toContainText('No extension matches')
+  await page.getByRole('button', { name: 'Clear filters' }).click()
+  await expect(rows(page)).toHaveCount(4)
+})
+
+test('shows the same columns as the platform extensions view', async ({ page }) => {
+  await openView(page, 'extensions')
+  const headers = page.locator('thead th')
+  for (const title of [
+    'Type',
+    'Name',
+    'Version',
+    'Maturity',
+    'Hardware requirement',
+    'Action',
+    'Ready',
+    'Links',
+  ]) {
+    await expect(headers.filter({ hasText: title }).first()).toBeVisible()
+  }
 })
 
 test('a launched instance shows its display name, link and a delete action', async ({ page }) => {
@@ -18,6 +52,7 @@ test('a launched instance shows its display name, link and a delete action', asy
   await expect(instance.getByRole('link', { name: /Open my-notebook/ })).toBeVisible()
   await expect(instance.getByTestId('remove')).toHaveText('Delete')
   await expect(row(page, 'jupyterlab-chart').getByTestId('install')).toHaveText('Launch')
+  await expect(row(page, 'jupyterlab-chart').getByTestId('remove')).toHaveCount(0)
 })
 
 test('launching with parameters requires every field', async ({ page }) => {
@@ -67,16 +102,46 @@ test('uninstalling an extension confirms and does not send platform fields', asy
   })
 })
 
-test('failed and starting extensions are labelled', async ({ page }) => {
+test('failed and pending extensions show their state and a pending menu', async ({ page }) => {
   await openView(page, 'extensions')
-  await expect(row(page, 'broken-workflow').getByTestId('status')).toContainText('Failed')
-  await expect(row(page, 'radiomics-workflow').getByTestId('status')).toContainText('Starting')
-  await expect(row(page, 'radiomics-workflow').getByTestId('force-remove')).toBeVisible()
+  await expect(row(page, 'broken-workflow').getByTestId('status')).toContainText('Not ready')
+  await expect(row(page, 'jupyterlab-chart-abcde').getByTestId('status')).toContainText('Ready')
+  await expect(row(page, 'total-segmentator-workflow').getByTestId('status')).toContainText(
+    'Not installed',
+  )
+
+  await page.getByTestId('filter-maturity').click()
+  await page.getByRole('checkbox', { name: 'Experimental' }).check()
+  await page.keyboard.press('Escape')
+  const pending = row(page, 'radiomics-workflow')
+  await expect(pending.getByRole('progressbar', { name: 'Installation in progress' })).toBeVisible()
+  await pending.getByTestId('pending').click()
+  await expect(page.getByText('Stuck in Pending?')).toBeVisible()
+  await expect(page.getByTestId('force-remove')).toHaveText('Force uninstall')
 })
 
-test('update from registry starts the download and reports it', async ({ page }) => {
+test('download latest extensions asks first, then starts the download', async ({ page }) => {
   const recorded = await openView(page, 'extensions')
   await page.getByTestId('update-extensions').click()
-  await expect(notifications(page).first()).toContainText('Extension update started')
+  const confirm = dialog(page)
+  await expect(confirm).toContainText('Download the latest extensions?')
+  await confirm.getByRole('button', { name: 'Download' }).click()
+  await expect(notifications(page).first()).toContainText('Download started')
   expect(recorded.updates).toBe(1)
+})
+
+test('uploading a container image imports it', async ({ page }) => {
+  const recorded = await openView(page, 'extensions')
+  await expect(page.getByText('Upload an extension')).toBeVisible()
+  await page
+    .getByTestId('extension-upload')
+    .locator('input[type="file"]')
+    .setInputFiles({
+      name: 'my-image.tar',
+      mimeType: 'application/x-tar',
+      buffer: Buffer.from('image'),
+    })
+  await expect.poll(() => recorded.imports).toEqual(['my-image.tar'])
+  await expect(notifications(page).first()).toContainText('Container imported')
+  expect(recorded.uploads).toBeGreaterThan(0)
 })

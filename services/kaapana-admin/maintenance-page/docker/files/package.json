@@ -19,8 +19,11 @@
     "@kyvg/vue3-notification": "^3.4.1",
     "@mdi/font": "^7.4.47",
     "axios": "^1.12.2",
+    "filepond": "^4.32.16",
+    "filepond-plugin-file-validate-type": "^1.2.9",
     "pinia": "^2.2.6",
     "vue": "^3.5.18",
+    "vue-filepond": "^8.0.0",
     "vue-router": "^4.5.1",
     "vuetify": "^3.10.5"
   },

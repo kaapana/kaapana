@@ -58,10 +58,9 @@ export function stateLabel(state: ChartState): string {
 }
 
 export function chartLabel(chart: KaapanaChart): string {
-  if (isMultiInstallable(chart) && !isLaunchTemplate(chart) && chart.display_name) {
-    return chart.display_name
-  }
-  return chart.releaseName
+  const displayName = (chart.display_name ?? '').trim()
+  if (displayName !== '' && displayName !== '-') return displayName
+  return chart.annotations?.['ui-visible-name'] ?? chart.releaseName
 }
 
 export function linkHref(link: string): string {

@@ -77,6 +77,14 @@ export async function updateExtensions(): Promise<void> {
   await http.get(`${BASE}/update-extensions`, { timeout: 0, responseType: 'text' })
 }
 
+export async function importContainer(filename: string): Promise<void> {
+  await http.get(`${BASE}/import-container`, {
+    params: { filename },
+    timeout: 120_000,
+    responseType: 'text',
+  })
+}
+
 export async function installChart(payload: InstallPayload): Promise<string> {
   return (
     await http.post<string>(`${BASE}/helm-install-chart`, payload, {

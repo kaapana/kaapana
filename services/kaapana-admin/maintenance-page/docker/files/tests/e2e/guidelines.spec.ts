@@ -79,6 +79,8 @@ test('icon-only controls have accessible names', async ({ page }) => {
   await openView(page, 'extensions')
   await expect(page.getByRole('button', { name: 'Account' })).toBeVisible()
   await expect(
-    row(page, 'jupyterlab-chart').getByRole('link', { name: 'Documentation of jupyterlab-chart' }),
+    row(page, 'jupyterlab-chart').getByRole('link', {
+      name: 'Documentation for jupyterlab-chart (opens in a new tab)',
+    }),
   ).toBeVisible()
 })

@@ -70,7 +70,7 @@ async function submit() {
         ? {
             container_registry_url: fields.container_registry_url.trim(),
             platform_name: fields.platform_name.trim() || 'kaapana-admin-chart',
-            encoded_auth: btoa(
+            encoded_auth: base64Utf8(
               `${fields.container_registry_username}:${fields.container_registry_password}`,
             ),
             auth_url: fields.auth_url.trim() || undefined,
@@ -89,6 +89,12 @@ async function submit() {
   } finally {
     loading.value = false
   }
+}
+
+function base64Utf8(text: string): string {
+  return btoa(
+    Array.from(new TextEncoder().encode(text), (byte) => String.fromCharCode(byte)).join(''),
+  )
 }
 </script>
 

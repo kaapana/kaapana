@@ -217,14 +217,14 @@ test('checking a different registry lists the versions and sends the credentials
 
   await form.getByRole('textbox', { name: 'Registry address' }).fill('registry.example.com/kaapana')
   await form.getByRole('textbox', { name: 'Username' }).fill('user')
-  await form.getByRole('textbox', { name: 'Password or token' }).fill('secret')
+  await form.getByRole('textbox', { name: 'Password or token' }).fill('sécret€')
   await form.getByTestId('registry-submit').click()
 
   await expect(form.getByTestId('registry-versions')).toContainText('2 versions found')
   const query = recorded.registryQueries[0]
   expect(query.get('container_registry_url')).toBe('registry.example.com/kaapana')
   expect(query.get('platform_name')).toBe('kaapana-admin-chart')
-  expect(atob(query.get('encoded_auth')!)).toBe('user:secret')
+  expect(Buffer.from(query.get('encoded_auth')!, 'base64').toString('utf8')).toBe('user:sécret€')
   expect(query.has('auth_url')).toBe(false)
 })
 

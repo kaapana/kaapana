@@ -72,6 +72,33 @@ class ContainerHelper:
                 exit(1)
 
     @classmethod
+    def verify_daemon_proxy(cls):
+        config = cls._build_config
+        if not config.http_proxy or config.container_engine != "docker" or config.cache_enabled:
+            return
+
+        result = CommandUtils.run(
+            ["docker", "info", "--format", "{{.HTTPSProxy}}"],
+            logger=logger,
+            timeout=30,
+            context="docker-info-proxy",
+            quiet=True,
+        )
+        if result.returncode != 0 or result.stdout.strip():
+            return
+
+        logger.error("--http-proxy is set, but the Docker daemon has no HTTPS proxy.")
+        logger.error(
+            "BuildKit fetches the GitHub sources of ADD instructions through the daemon, not the build container."
+        )
+        logger.error(
+            "Configure the proxy for the Docker daemon (https://docs.docker.com/engine/daemon/proxy/), "
+            "or build with --cache-from/--cache-to, which pass --http-proxy to the kaapana-buildx builder."
+        )
+        if config.exit_on_error:
+            exit(1)
+
+    @classmethod
     def ensure_buildx_builder(cls):
         """
         Ensure the dedicated docker-container buildx builder exists, but only

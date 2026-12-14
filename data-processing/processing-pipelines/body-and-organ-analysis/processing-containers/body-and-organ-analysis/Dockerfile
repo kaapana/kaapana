@@ -1,9 +1,8 @@
 FROM local-only/base-python-cpu-3.10:latest AS poetry2requirements
 
 
-RUN git clone https://github.com/UMEssen/Body-and-Organ-Analysis.git /Body-and-Organ-Analysis
+ADD --keep-git-dir=true https://github.com/UMEssen/Body-and-Organ-Analysis.git#e80a6d79466f64edb35373ff7647b40d3d17824d /Body-and-Organ-Analysis
 WORKDIR /Body-and-Organ-Analysis
-RUN git checkout e80a6d7
 RUN ./scripts/generate_version.sh
 
 ENV POETRY_HOME=/etc/poetry

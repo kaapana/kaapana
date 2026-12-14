@@ -12,6 +12,7 @@ import pytest_asyncio
 from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
+from app import crud
 from app.config import settings
 from app.dependencies import get_db, get_helm
 from app.helm import HelmResult
@@ -205,3 +206,40 @@ async def test_two_registrations_of_one_id_at_the_same_time_store_one_chart(clie
     assert sorted(response.status_code for response in responses) == [201, 409, 409, 409, 409]
     async with database() as db:
         assert await db.scalar(select(func.count()).select_from(Chart)) == 1
+
+
+async def test_a_chart_is_unregistered(client, database):
+    await _register(client, _pack_example())
+
+    response = await client.delete("/v1/charts/jupyterlab")
+
+    assert response.status_code == 204
+    async with database() as db:
+        assert await db.get(Chart, "jupyterlab") is None
+
+
+async def test_a_chart_with_a_release_is_not_unregistered(client, database):
+    await _register(client, _pack_example())
+    await _store(database, _release())
+
+    response = await client.delete("/v1/charts/jupyterlab")
+
+    assert response.status_code == 409
+    async with database() as db:
+        assert await db.get(Chart, "jupyterlab") is not None
+
+
+async def test_a_release_stored_during_the_unregistration_keeps_the_chart(client, database, monkeypatch):
+    await _register(client, _pack_example())
+    await _store(database, _release())
+
+    async def no_releases_yet(db, chart_id):
+        return False
+
+    monkeypatch.setattr(crud, "chart_has_releases", no_releases_yet)
+
+    response = await client.delete("/v1/charts/jupyterlab")
+
+    assert response.status_code == 409
+    async with database() as db:
+        assert await db.get(Chart, "jupyterlab") is not None

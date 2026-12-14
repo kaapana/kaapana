@@ -1,0 +1,50 @@
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, File, Form, UploadFile, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.v1.services import chart_service
+from app.config import settings
+from app.dependencies import get_db, get_helm
+from app.helm import Helm
+from app.schemas import ErrorDetail, RegisteredChart
+
+router = APIRouter(tags=["Charts"])
+
+ChartId = Annotated[
+    str,
+    Form(
+        max_length=253,
+        pattern=r"^[a-z0-9][a-z0-9._-]*$",
+        description="Chosen by the caller. Lowercase letters, digits, dots, underscores and hyphens.",
+    ),
+]
+ChartFile = Annotated[UploadFile, File(description="The folder `helm-chart-content` as a tar.gz file.")]
+Database = Annotated[AsyncSession, Depends(get_db)]
+HelmClient = Annotated[Helm, Depends(get_helm)]
+
+
+@router.post(
+    "/charts",
+    status_code=status.HTTP_201_CREATED,
+    responses={
+        status.HTTP_400_BAD_REQUEST: {
+            "model": ErrorDetail,
+            "description": "The chart file is invalid. The detail says why.",
+        },
+        status.HTTP_409_CONFLICT: {"model": ErrorDetail, "description": "A chart with this id is already registered."},
+        status.HTTP_503_SERVICE_UNAVAILABLE: {"model": ErrorDetail, "description": "Helm could not check the chart."},
+    },
+)
+async def register_chart(chart_id: ChartId, chart_file: ChartFile, db: Database, helm: HelmClient) -> RegisteredChart:
+    """Register a chart under an id. The Extension Manager calls this.
+
+    The tar.gz file holds exactly `helm-chart-content.json` and the folder `chart` at its root.
+    The Helm API checks the file in this order and answers 400 at the first check that fails:
+    size limits, entries at the root, schema of `helm-chart-content.json`, chart values of the
+    parameters, `helm lint`.
+
+    An id can be registered only once, also when the same file is sent again.
+    """
+    chart_bytes = await chart_file.read(settings.MAX_CHART_FILE_BYTES + 1)
+    return await chart_service.register_chart(db, helm, chart_id, chart_bytes)

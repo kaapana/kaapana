@@ -8,9 +8,13 @@ It has two sections:
 
 - **Platforms**: install and uninstall platform charts (for example
   `kaapana-platform-chart`), and list the versions of a platform chart in a
-  container registry.
-- **Extensions**: install, launch, uninstall and delete applications and
-  workflows, and start the download of new extensions.
+  container registry. Platform rows have no links: kube-helm reports every
+  ingress and NodePort of the whole platform as a link, and the platform's
+  own UI is the site root.
+- **Extensions**: the same view as `extensions-ui`'s "Applications and
+  workflows": upload a chart or container, install, launch, uninstall and
+  delete applications and workflows, and download the latest extensions. It
+  differs only in what it talks to (see below).
 
 Vue 3, Vuetify 3 and Vite, like the other Kaapana UIs. The app lives in
 `docker/files/`.
@@ -32,12 +36,15 @@ dependency every other Kaapana UI uses) for:
   platform (`src/utils/icons.ts`, re-exported alongside the page's own
   `maintenanceIcons`).
 - `useAuthStore` for sign-in state — see Auth below.
+- `useShellSettings` to follow the portal's `settings` key (dark mode). The
+  page only adds its own write of `darkMode` for its switch.
 
 What the page still talks to directly:
 
 | Needs                          | Uses                                                                      |
 | ------------------------------ | ------------------------------------------------------------------------- |
 | Chart list, install, uninstall | `kube-helm` (`/kube-helm-api/...`)                                        |
+| Extension upload               | `kube-helm` (`filepond-upload`, then `import-container` for a `.tar`)     |
 | User name, logout              | `oauth2-proxy` (`/oauth2/userinfo`, `/oauth2/sign_out`)                   |
 | Name and version               | `commonData.json` from its own ConfigMap, served at `/maintenance/jsons/` |
 
@@ -55,10 +62,10 @@ An e2e test checks that the page calls nothing else.
   reachable while the platform runs.
 - Chart parameter texts of type `doc` and `help` are HTML from the chart and
   are rendered as HTML.
-- `application` and `experimental` in `src/utils/icons.ts` repeat values
-  already duplicated in `extensions-ui`'s and `project-management-ui`'s own
-  icon maps. A fourth copy, not promoted into `base-ui`, since that would mean
-  changing those two other apps too.
+- `application`, `workflow`, `experimental`, `stable` and `filter` in
+  `src/utils/icons.ts` repeat values already duplicated in `extensions-ui`'s
+  and `project-management-ui`'s own icon maps. A third copy, not promoted into
+  `base-ui`, since that would mean changing those two other apps too.
 
 ## Auth
 
@@ -113,19 +120,25 @@ nor `project-manager` is granted `/maintenance` or the unscoped
 signed-in non-admin gets a 403 at the ingress before reaching this page or
 kube-helm at all — the frontend does not need its own role check.
 
-The page has no entry in the portal's menu: its Ingress carries no
-`kaapana.ai/ui.*` annotations (`maintenance-page-chart/templates/service.yaml`),
-the only thing `portal-api`'s menu discovery looks for. Adding them would
-need no backend change — the menu's own `checkAuthR` visibility check reads
-the same policy data, so an entry would already come out admin-only.
+The portal's system menu has a "Maintenance" entry: the Ingress carries
+`kaapana.ai/ui.*` annotations (`maintenance-page-chart/templates/service.yaml`)
+with `kaapana.ai/ui.target: "tab"`, so it opens in a new tab instead of the
+portal's iframe. The page can uninstall `portal-ui` and the rest of the
+platform, which would take an embedding page down with it. The menu's own
+`checkAuthR` visibility check reads the same policy data, so the entry is
+admin-only.
+
+"Custom…" on a platform opens the chart's parameters with the chart's
+defaults. kube-helm has no way to return the current values without the
+registry credentials, so the form sends only the fields the user changed. All
+other settings keep their current values on the server.
 
 ## Known backend issues
 
 Found during the UI check, not fixed here:
 
 - `GET /kube-helm-api/available-platforms` takes the registry password
-  (base64) in the query string, so it can end up in access logs. kube-helm also
-  logs the registry token response.
+  (base64) in the query string, so it can end up in access logs.
 - `POST /kube-helm-api/helm-install-chart` with `blocking: true` keeps the
   request open for the whole platform install. The page waits without a
   timeout.

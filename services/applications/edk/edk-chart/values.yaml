@@ -13,6 +13,8 @@ global:
       storage: 10Gi
     - name: local-registry
       storage: 100Gi
+    - name: edk-code-server-user
+      storage: 50Mi
   envVars:
     - name: WORKSPACE
       value: "/kaapana/app"

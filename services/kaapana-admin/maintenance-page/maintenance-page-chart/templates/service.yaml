@@ -36,7 +36,7 @@ metadata:
     kaapana.ai/ui.name: "Maintenance"
     kaapana.ai/ui.icon: "mdi-wrench"
     kaapana.ai/ui.section: "system"
-    kaapana.ai/ui.order: "25"
+    kaapana.ai/ui.order: "95"
     kaapana.ai/ui.path: "/maintenance/"
     kaapana.ai/ui.target: "tab"
 spec:

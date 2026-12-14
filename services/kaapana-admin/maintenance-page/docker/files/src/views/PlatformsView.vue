@@ -179,6 +179,7 @@ function clearFilters() {
       :chart="c.paramsChart.value"
       :version="c.paramsVersion.value"
       action-label="Install"
+      changed-only
       @submit="c.submitParams"
     />
     <ConfirmDialog

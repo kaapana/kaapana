@@ -12,6 +12,7 @@ const props = defineProps<{
   version: string
   actionLabel: string
   requireAll?: boolean
+  changedOnly?: boolean
 }>()
 const emit = defineEmits<{
   'update:modelValue': [boolean]
@@ -35,6 +36,15 @@ watch(open, (isOpen) => {
   values.value = initialParamValues(params.value)
   initial.value = JSON.stringify(values.value)
 })
+
+function changedValues(): Record<string, unknown> {
+  const start = JSON.parse(initial.value) as Record<string, unknown>
+  return Object.fromEntries(
+    Object.entries(values.value).filter(
+      ([key, value]) => JSON.stringify(value ?? null) !== JSON.stringify(start[key] ?? null),
+    ),
+  )
+}
 
 const dirty = computed(() => JSON.stringify(values.value) !== initial.value)
 
@@ -72,7 +82,7 @@ async function submit() {
   const result = await form.value?.validate()
   if (!result?.valid) return
   open.value = false
-  emit('submit', { ...values.value })
+  emit('submit', props.changedOnly ? changedValues() : { ...values.value })
 }
 </script>
 
@@ -90,6 +100,17 @@ async function submit() {
         {{ actionLabel }} {{ chart?.name }} {{ version }}
       </v-card-title>
       <v-card-text>
+        <v-alert
+          v-if="changedOnly"
+          type="info"
+          variant="tonal"
+          density="compact"
+          class="mb-4"
+          data-testid="changed-only-note"
+        >
+          The fields start with the chart's defaults. Only the fields you change are sent, all other
+          settings keep their current values on this server.
+        </v-alert>
         <v-form ref="form" @submit.prevent="submit">
           <template v-for="(param, key) in params" :key="key">
             <div v-if="param.type === 'group_name'" class="text-subtitle-1 mt-2 mb-2">

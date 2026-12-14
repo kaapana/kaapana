@@ -84,6 +84,25 @@ test('installing a platform with custom settings sends them with the chosen vers
   )
 })
 
+test('custom settings send only the fields that were changed', async ({ page }) => {
+  const recorded = await openView(page)
+  await row(page, 'kaapana-platform-chart').getByTestId('install-custom').click()
+
+  const form = dialog(page)
+  await expect(form.getByTestId('changed-only-note')).toContainText(
+    'Only the fields you change are sent',
+  )
+  await form
+    .getByRole('textbox', { name: 'FQDN of the server (hostname)' })
+    .fill('kaapana.example.com')
+  await form.getByTestId('params-submit').click()
+
+  await expect.poll(() => recorded.installs.length).toBe(1)
+  expect((recorded.installs[0] as { extension_params: unknown }).extension_params).toEqual({
+    hostname: 'kaapana.example.com',
+  })
+})
+
 test('the chosen version survives the 5 second refresh', async ({ page }) => {
   await openView(page)
   const target = row(page, 'kaapana-platform-chart')

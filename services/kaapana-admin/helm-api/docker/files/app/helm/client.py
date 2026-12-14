@@ -1,6 +1,31 @@
 from pathlib import Path
 
-from app.helm.models import HelmReleaseState, HelmResult
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+from app.helm.exceptions import HelmError
+from app.helm.models import HelmReleaseState, HelmReleaseStatus, HelmResult
+from app.helm.runner import run
+
+# Helm enforces the time limit of an install, an upgrade and an uninstall itself. The process gets these extra
+# seconds before it is killed, so that helm can report the timeout itself. For the other calls, helm has no
+# time limit of its own, and the process is killed at the time limit.
+GRACE_S = 30
+
+
+# These models describe the JSON output of helm, which also has many fields that the module does not use.
+class _HelmInfo(BaseModel):
+    model_config = ConfigDict(strict=True, frozen=True)
+
+    status: HelmReleaseStatus
+
+
+class _HelmRelease(BaseModel):
+    model_config = ConfigDict(strict=True, frozen=True)
+
+    info: _HelmInfo
+    version: int
+    # Helm leaves out the manifest when the chart renders no objects.
+    manifest: str = ""
 
 
 class Helm:
@@ -11,35 +36,91 @@ class Helm:
     The options of each method are keyword-only, so that a new option does not change the existing calls.
     """
 
+    def __init__(self, binary: str = "helm") -> None:
+        self._binary = binary
+
     async def install(
         self, release: str, chart: Path, namespace: str, *, values_file: Path | None = None, timeout_s: int = 300
     ) -> HelmResult:
         """Install a chart as a new release. It does not wait until the objects of the release are ready."""
-        raise NotImplementedError
+        return await self._apply(
+            "install", release, chart, namespace, values_file, timeout_s + GRACE_S, "--timeout", f"{timeout_s}s"
+        )
 
     async def upgrade(
         self, release: str, chart: Path, namespace: str, *, values_file: Path | None = None, timeout_s: int = 300
     ) -> HelmResult:
         """Upgrade a release to the given chart and values. The earlier values of the release are not kept."""
-        raise NotImplementedError
+        # Without `--reset-values`, helm keeps the earlier values when no values file is given.
+        options = ("--timeout", f"{timeout_s}s", "--reset-values")
+        return await self._apply("upgrade", release, chart, namespace, values_file, timeout_s + GRACE_S, *options)
 
     async def dry_run(
         self, release: str, chart: Path, namespace: str, *, values_file: Path | None = None, timeout_s: int = 60
     ) -> HelmResult:
         """Check an install against the cluster without creating anything."""
-        raise NotImplementedError
+        return await self._apply("install", release, chart, namespace, values_file, timeout_s, "--dry-run=server")
 
     async def lint(self, chart: Path, *, values_file: Path | None = None, timeout_s: int = 60) -> HelmResult:
         """Check a chart. A dependency that is missing in the chart counts as a failure."""
-        raise NotImplementedError
+        arguments = ["lint", "--quiet"]
+        if values_file is not None:
+            arguments += ["--values", str(values_file)]
+        arguments += ["--", str(chart)]
+        returncode, stdout, stderr = await run(self._binary, *arguments, timeout_s=timeout_s)
+        if returncode == 0:
+            # Helm only warns about a dependency that is missing in the chart, but it refuses to install such a chart.
+            missing = [line for line in stdout.splitlines() if "missing these dependencies" in line]
+            return HelmResult(ok=not missing, message="\n".join(missing))
+        # Helm prints a heading before the findings. The heading is not a finding.
+        findings = "\n".join(line for line in stdout.splitlines() if not line.startswith("==> Linting")).strip()
+        return HelmResult(ok=False, message=findings or stderr)
 
     async def uninstall(self, release: str, namespace: str, *, timeout_s: int = 300) -> HelmResult:
         """Remove a release. A release that helm does not know is not a failure."""
-        raise NotImplementedError
+        arguments = ["uninstall", "--namespace", namespace, "--ignore-not-found", "--timeout", f"{timeout_s}s"]
+        arguments += ["--", release]
+        returncode, _, stderr = await run(self._binary, *arguments, timeout_s=timeout_s + GRACE_S)
+        return HelmResult(ok=returncode == 0, message=stderr if returncode != 0 else "")
 
     async def status(self, release: str, namespace: str, *, timeout_s: int = 60) -> HelmReleaseState | None:
         """Read the status of a release. The result is None when helm does not know the release.
 
         It raises HelmError when helm cannot read the status.
         """
-        raise NotImplementedError
+        arguments = ["status", "--namespace", namespace, "--output", "json", "--", release]
+        returncode, stdout, stderr = await run(self._binary, *arguments, timeout_s=timeout_s)
+        if returncode != 0:
+            if "release: not found" in stderr:
+                return None
+            raise HelmError(stderr)
+        try:
+            output = _HelmRelease.model_validate_json(stdout)
+        except ValidationError as error:
+            raise HelmError("helm status succeeded, but its output could not be read.") from error
+        return HelmReleaseState(status=output.info.status, revision=output.version, manifest=output.manifest)
+
+    async def _apply(
+        self,
+        command: str,
+        release: str,
+        chart: Path,
+        namespace: str,
+        values_file: Path | None,
+        timeout_s: float,
+        *options: str,
+    ) -> HelmResult:
+        arguments = [command, "--namespace", namespace, "--output", "json", *options]
+        # The values go in as a file, because `--set` splits its argument at commas and guesses the types.
+        if values_file is not None:
+            arguments += ["--values", str(values_file)]
+        # Helm never reads an argument after `--` as a flag, so a release or chart name that starts with a dash stays a name.
+        arguments += ["--", release, str(chart)]
+        returncode, stdout, stderr = await run(self._binary, *arguments, timeout_s=timeout_s)
+        if returncode != 0:
+            return HelmResult(ok=False, message=stderr)
+        try:
+            output = _HelmRelease.model_validate_json(stdout)
+        except ValidationError:
+            return HelmResult(ok=False, message=f"helm {command} succeeded, but its output could not be read.")
+        return HelmResult(ok=True, message="", manifest=output.manifest or None)

@@ -1,14 +1,7 @@
 """
 Every password the charts generate for a Keycloak user meets the kaapana realm's
-password policy (kaapana#2537). Without dev_mode the policy is active, and Keycloak
-refuses a password that misses one of its character classes, which fails
-keycloak-setup or create-project-user.
-
-kaapana-service-password.yaml draws its value the same way, but it is a client secret,
-which the policy does not cover.
-
-Renders each template's own generator lines many times with helm; skipped without the
-helm binary.
+password policy. Each template's generator lines are rendered many times with helm;
+skipped without the helm binary.
 """
 
 import re

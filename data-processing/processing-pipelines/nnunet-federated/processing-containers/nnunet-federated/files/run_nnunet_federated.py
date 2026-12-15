@@ -164,6 +164,12 @@ class nnUNetFederatedTraining(KaapanaFederatedTrainingBase):
                 / self.remote_conf_data["federated_form"]["federated_total_rounds"]
             )
 
+        # the aggregation reads one checkpoint per site, so several folds would mix up
+        if self.remote_conf_data["workflow_form"].get("train_fold", "all") != "all":
+            raise ValueError(
+                "Federated training does not support cross-validation: train_fold has to be 'all'"
+            )
+
         # set to 'to_dataset_properties' to start training with generation of dataset_properties at clients
         print(f"Overwriting prep_increment_step to to_dataset_properties!")
         self.remote_conf_data["workflow_form"][

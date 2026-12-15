@@ -219,9 +219,23 @@ elif [ "$MODE" = "training" ]; then
     echo "# TRAIN_NPZ:                  $TRAIN_NPZ"
     echo "# PRETRAINED_WEIGHTS:         $PRETRAINED_WEIGHTS"
     echo "#"
-    echo "# COMMAND: nnUNetv2_train $TASK_NUM $MODEL $TRAIN_FOLD -p $plans -tr $TRAIN_NETWORK_TRAINER $pretrained_plan $pretrain $fp32 $npz $continue"
-    nnUNetv2_train $TASK_NUM $MODEL $TRAIN_FOLD -p $plans -tr $TRAIN_NETWORK_TRAINER $pretrained_plan $pretrain $fp32 $npz $continue
-    
+
+    if [ -z "$TRAIN_FOLD" ]; then
+        echo "Error: TRAIN_FOLD must be 'all', a fold number or a comma-separated list of fold numbers."
+        exit 1
+    fi
+
+    IFS=',' read -ra folds <<< "$TRAIN_FOLD"
+    for fold in "${folds[@]}"; do
+        echo "# COMMAND: nnUNetv2_train $TASK_NUM $MODEL $fold -p $plans -tr $TRAIN_NETWORK_TRAINER $pretrained_plan $pretrain $fp32 $npz $continue"
+        nnUNetv2_train $TASK_NUM $MODEL $fold -p $plans -tr $TRAIN_NETWORK_TRAINER $pretrained_plan $pretrain $fp32 $npz $continue
+    done
+
+    if [ "${#folds[@]}" -gt 1 ]; then
+        echo "# COMMAND: nnUNetv2_accumulate_crossval_results $TASK_NUM -c $MODEL -p $plans -tr $TRAIN_NETWORK_TRAINER -f ${folds[*]}"
+        nnUNetv2_accumulate_crossval_results $TASK_NUM -c $MODEL -p $plans -tr $TRAIN_NETWORK_TRAINER -f "${folds[@]}"
+    fi
+
     echo "#"
     echo "# DONE"
     

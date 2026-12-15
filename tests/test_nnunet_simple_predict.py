@@ -129,3 +129,72 @@ def test_an_element_without_nifti_does_not_stop_the_others(tmp_path, predict_ins
         ["image1_0000.nii.gz"],
         ["image3_0000.nii.gz"],
     ]
+
+
+FIVE_FOLDS = [f"fold_{fold}" for fold in range(5)]
+
+
+@pytest.mark.parametrize(
+    "folders, folds",
+    [
+        (["fold_all"], ["all"]),
+        (["fold_0"], ["0"]),
+        (FIVE_FOLDS, ["0", "1", "2", "3", "4"]),
+        (FIVE_FOLDS + ["fold_all"], ["0", "1", "2", "3", "4"]),
+    ],
+)
+@pytest.mark.parametrize(
+    "checkpoint", ["checkpoint_final.pth", "checkpoint_latest.pth"]
+)
+def test_all_trained_folds_are_used(
+    tmp_path, predict_installed, folders, folds, checkpoint
+):
+    model = make_model(tmp_path / "models", "Dataset001_test", folders, checkpoint)
+    (model / "crossval_results_folds_0_1_2_3_4").mkdir()
+    result, calls = predict_installed()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert [(c["folds"], c["checkpoint"]) for c in calls] == [(folds, checkpoint)]
+
+
+def test_final_and_latest_checkpoints_are_not_mixed(tmp_path, predict_installed):
+    model = make_model(tmp_path / "models", "Dataset001_test", ["fold_0", "fold_1"])
+    (model / "fold_2").mkdir()
+    (model / "fold_2/checkpoint_latest.pth").touch()
+    result, calls = predict_installed()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert [(c["folds"], c["checkpoint"]) for c in calls] == [
+        (["0", "1"], "checkpoint_final.pth")
+    ]
+
+
+def test_train_fold_selects_the_folds(tmp_path, predict_installed):
+    make_model(tmp_path / "models", "Dataset001_test", FIVE_FOLDS)
+    result, calls = predict_installed(TRAIN_FOLD="1,3")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert [call["folds"] for call in calls] == [["1", "3"]]
+
+
+@pytest.mark.parametrize("train_fold", ["None", "0,1"])
+def test_a_missing_checkpoint_stops_with_a_message(
+    tmp_path, predict_installed, train_fold
+):
+    folds = [] if train_fold == "None" else ["fold_0"]
+    make_model(tmp_path / "models", "Dataset001_test", folds)
+    result, calls = predict_installed(TRAIN_FOLD=train_fold)
+    assert result.returncode == 1
+    assert "# Could not find a" in result.stdout
+    assert calls == []
+
+
+def test_ensemble_predicts_each_model_with_its_own_folds(tmp_path, predict):
+    workflow = tmp_path / "workflow"
+    make_images(workflow / "nnunet-dataset", ["image1", "image2"])
+    first = make_model(workflow / "batch/a/model-exports", "Dataset001_a", ["fold_all"])
+    second = make_model(workflow / "batch/b/model-exports", "Dataset002_b", FIVE_FOLDS)
+    result, calls = predict(MODELS_DIR="model-exports", INF_BATCH_DATASET="True")
+    assert result.returncode == 0, result.stdout + result.stderr
+    images = ["image1_0000.nii.gz", "image2_0000.nii.gz"]
+    assert [(c["model"], c["folds"], c["images"]) for c in calls] == [
+        (str(first), ["all"], images),
+        (str(second), ["0", "1", "2", "3", "4"], images),
+    ]

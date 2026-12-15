@@ -66,3 +66,45 @@ def test_preprocessing_gets_a_process_count_for_every_model(run, model, processe
     result, calls = run(MODE="preprocess", MODEL=model)
     assert result.returncode == 0, result.stdout + result.stderr
     assert calls[0][calls[0].index("-np") + 1] == processes
+
+
+def trained_folds(calls):
+    return [call[3] for call in calls if call[0] == "nnUNetv2_train"]
+
+
+@pytest.mark.parametrize("fold", ["all", "0"])
+def test_a_single_fold_is_trained_once_and_not_combined(run, fold):
+    result, calls = run(MODE="training", MODEL="2d", TRAIN_FOLD=fold)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert trained_folds(calls) == [fold]
+    assert len(calls) == 1
+
+
+def test_cross_validation_trains_every_fold_then_combines_them(run):
+    result, calls = run(MODE="training", MODEL="3d_fullres", TRAIN_FOLD="0,1,2,3,4")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert trained_folds(calls) == ["0", "1", "2", "3", "4"]
+    # the combining step only finds the folds under the same plans, trainer and model
+    train, combine = calls[0], calls[-1]
+    assert " ".join(combine) == (
+        "nnUNetv2_accumulate_crossval_results 007 -c 3d_fullres "
+        "-p nnUNetResEncUNetMPlans -tr nnUNetTrainer -f 0 1 2 3 4"
+    )
+    assert train[1:3] == ["007", "3d_fullres"]
+    for option in ["-p", "-tr"]:
+        assert train[train.index(option) + 1] == combine[combine.index(option) + 1]
+
+
+def test_a_failing_fold_stops_the_cross_validation(run):
+    result, calls = run(
+        MODE="training", MODEL="3d_fullres", TRAIN_FOLD="0,1,2,3,4", FAIL_FOLD="2"
+    )
+    assert result.returncode != 0
+    assert trained_folds(calls) == ["0", "1", "2"]
+    assert len(calls) == 3
+
+
+def test_training_without_a_fold_fails(run):
+    result, calls = run(MODE="training", MODEL="3d_fullres", TRAIN_FOLD="")
+    assert result.returncode != 0
+    assert calls == []

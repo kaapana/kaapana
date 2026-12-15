@@ -1,5 +1,5 @@
 diff --git a/nnunetv2/training/nnUNetTrainer/nnUNetTrainer.py b/nnunetv2/training/nnUNetTrainer/nnUNetTrainer.py
-index fb3aa5d..b08eab2 100644
+index fb3aa5d..7b441e4 100644
 --- a/nnunetv2/training/nnUNetTrainer/nnUNetTrainer.py
 +++ b/nnunetv2/training/nnUNetTrainer/nnUNetTrainer.py
 @@ -65,7 +65,33 @@ from nnunetv2.utilities.get_network_from_plans import get_network_from_plans
@@ -72,7 +72,7 @@ index fb3aa5d..b08eab2 100644
  
          self.was_initialized = False
  
-@@ -196,6 +225,87 @@ class nnUNetTrainer(object):
+@@ -196,6 +225,90 @@ class nnUNetTrainer(object):
                                 "Nature methods, 18(2), 203-211.\n"
                                 "#######################################################################\n",
                                 also_print_to_console=True, add_timestamp=False)
@@ -129,6 +129,9 @@ index fb3aa5d..b08eab2 100644
 +                shutil.rmtree(before_previous_tensorboard_log_dir)
 +
 +        if os.getenv("MODE") == "training":
++            if self.fold != "all":
++                # one TensorBoard run per fold, otherwise the folds form one zigzag curve
++                tensorboard_log_dir = tensorboard_log_dir / f"fold_{self.fold}"
 +            self.tensorboard_writer = SummaryWriter(log_dir=tensorboard_log_dir)
 +            dataset_info_preprocessing_path = os.path.join(
 +                "/",
@@ -160,7 +163,7 @@ index fb3aa5d..b08eab2 100644
  
      def initialize(self):
          if not self.was_initialized:
-@@ -904,7 +1014,7 @@ class nnUNetTrainer(object):
+@@ -904,7 +1017,7 @@ class nnUNetTrainer(object):
          # make sure deep supervision is on in the network
          self.set_deep_supervision_enabled(self.enable_deep_supervision)
  
@@ -169,7 +172,7 @@ index fb3aa5d..b08eab2 100644
          empty_cache(self.device)
  
          # maybe unpack
-@@ -957,6 +1067,8 @@ class nnUNetTrainer(object):
+@@ -957,6 +1070,8 @@ class nnUNetTrainer(object):
                  self.dataloader_val._finish()
              sys.stdout = old_stdout
  
@@ -178,7 +181,7 @@ index fb3aa5d..b08eab2 100644
          empty_cache(self.device)
          self.print_to_log_file("Training done.")
  
-@@ -1111,10 +1223,10 @@ class nnUNetTrainer(object):
+@@ -1111,10 +1226,10 @@ class nnUNetTrainer(object):
          else:
              loss_here = np.mean(outputs_collated['loss'])
  
@@ -192,7 +195,7 @@ index fb3aa5d..b08eab2 100644
          self.logger.log('val_losses', loss_here, self.current_epoch)
  
      def on_epoch_start(self):
-@@ -1123,12 +1235,35 @@ class nnUNetTrainer(object):
+@@ -1123,12 +1238,35 @@ class nnUNetTrainer(object):
      def on_epoch_end(self):
          self.logger.log('epoch_end_timestamps', time(), self.current_epoch)
  
@@ -234,7 +237,7 @@ index fb3aa5d..b08eab2 100644
  
          # handling periodic checkpointing
          current_epoch = self.current_epoch
-@@ -1148,7 +1283,8 @@ class nnUNetTrainer(object):
+@@ -1148,7 +1286,8 @@ class nnUNetTrainer(object):
  
      def save_checkpoint(self, filename: str) -> None:
          if self.local_rank == 0:
@@ -244,7 +247,19 @@ index fb3aa5d..b08eab2 100644
                  if self.is_ddp:
                      mod = self.network.module
                  else:
-@@ -1342,7 +1478,7 @@ class nnUNetTrainer(object):
+@@ -1251,6 +1390,11 @@ class nnUNetTrainer(object):
+             next_stages = self.configuration_manager.next_stage_names
+ 
+             if next_stages is not None:
++                # only the trained configuration is preprocessed; without the data of the next stage there is
++                # nothing to export for it, and looking for it would end the training with an error
++                next_stages = [n for n in next_stages if os.path.isdir(
++                    join(nnUNet_preprocessed, self.plans_manager.dataset_name,
++                         self.plans_manager.get_configuration(n).data_identifier))]
+                 _ = [maybe_mkdir_p(join(self.output_folder_base, 'predicted_next_stage', n)) for n in next_stages]
+ 
+             results = []
+@@ -1342,7 +1486,7 @@ class nnUNetTrainer(object):
              dist.barrier()
  
          if self.local_rank == 0:
@@ -253,7 +268,7 @@ index fb3aa5d..b08eab2 100644
                                                  validation_output_folder,
                                                  join(validation_output_folder, 'summary.json'),
                                                  self.plans_manager.image_reader_writer_class(),
-@@ -1353,7 +1489,7 @@ class nnUNetTrainer(object):
+@@ -1353,7 +1497,7 @@ class nnUNetTrainer(object):
                                                  num_processes=default_num_processes * dist.get_world_size() if
                                                  self.is_ddp else default_num_processes)
              self.print_to_log_file("Validation complete", also_print_to_console=True)
@@ -262,7 +277,7 @@ index fb3aa5d..b08eab2 100644
                                     also_print_to_console=True)
  
          self.set_deep_supervision_enabled(True)
-@@ -1362,6 +1498,13 @@ class nnUNetTrainer(object):
+@@ -1362,6 +1506,13 @@ class nnUNetTrainer(object):
      def run_training(self):
          self.on_train_start()
  
@@ -276,7 +291,7 @@ index fb3aa5d..b08eab2 100644
          for epoch in range(self.current_epoch, self.num_epochs):
              self.on_epoch_start()
  
-@@ -1380,4 +1523,17 @@ class nnUNetTrainer(object):
+@@ -1380,4 +1531,17 @@ class nnUNetTrainer(object):
  
              self.on_epoch_end()
  

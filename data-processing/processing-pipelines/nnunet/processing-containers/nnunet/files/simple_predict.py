@@ -120,6 +120,40 @@ def create_dataset(search_dir):
     return input_data_dir, input_count
 
 
+def find_folds(model_path):
+    """
+    Finds the folds of a trained model to predict with, and the checkpoint to load from them.
+
+    nnU-Net averages the prediction of several folds. `TRAIN_FOLD` selects the folds if it is set. Otherwise all numbered
+    folds are used, or `all` if there are none. Other subfolders, e.g. `crossval_results_folds_*`, are no folds.
+
+    Parameters:
+    -----------
+    model_path : str
+        Path to the trained model directory, which contains the `fold_*` directories.
+
+    Returns:
+    --------
+    tuple : (list of str, str)
+        - list of str : Folds that have the checkpoint, e.g. ['0', '1'] or ['all']; empty if there is no checkpoint.
+        - str : Checkpoint name, 'checkpoint_final' or 'checkpoint_latest'.
+    """
+    for checkpoint_name in ["checkpoint_final", "checkpoint_latest"]:
+        available = sorted(
+            basename(dirname(checkpoint)).replace("fold_", "")
+            for checkpoint in glob(join(model_path, "fold_*", f"{checkpoint_name}.pth"))
+        )
+        if folds != None:
+            selected = folds if set(folds).issubset(available) else []
+        else:
+            selected = [fold for fold in available if fold.isdigit()]
+            if not selected and "all" in available:
+                selected = ["all"]
+        if selected:
+            break
+    return selected, checkpoint_name
+
+
 def get_model_paths(batch_element_dir):
     """
     Identifies and verifies model paths and checkpoint files for nnUNet models, depending on the Kaapana workflow in which the function
@@ -133,10 +167,11 @@ def get_model_paths(batch_element_dir):
 
     Returns:
     --------
-    list of tuples : [(str, str)]
+    list of tuples : [(str, list of str, str)]
         A list of tuples, each containing:
         - str : Valid model path identified for the specified task and model.
-        - str : Checkpoint name (e.g., 'checkpoint_final' or 'checkpoint_latest') found within the model path.
+        - list of str : Folds of the model to predict with, see `find_folds`.
+        - str : Checkpoint name (e.g., 'checkpoint_final' or 'checkpoint_latest') found in these folds.
 
     Global Variables:
     -----------------
@@ -242,49 +277,17 @@ def get_model_paths(batch_element_dir):
             print(f"# Final model_path: {model_path}")
 
         assert exists(model_path)
-        fold = [f.name for f in os.scandir(model_path) if f.is_dir()]
-        if len(fold) == 1:
-            model_path = join(model_path, fold[0])
-            print(f"# Fold indenified: {fold[0]}")
-        else:
-            print("# Fold could not be identified...")
-            print("# ABORT !")
-            exit(1)
-
-        if not exists(model_path):
-            print("#")
-            print("##################################################")
-            print("#")
-            print(f"# Error - model_path: {model_path} does not exist!")
-            print("#")
-            print("# ABORT")
-            print("#")
-            print("##################################################")
-            print("#")
-            exit(1)
-
-        if (
-            len(
-                glob(
-                    join(model_path, "**", "checkpoint_final.pth"),
-                    recursive=True,
-                )
-            )
-            > 0
-        ):
-            checkpoint_name = "checkpoint_final"
-        elif (
-            len(glob(join(model_path, "**", "checkpoint_latest.pth"), recursive=True))
-            > 0
-        ):
-            checkpoint_name = "checkpoint_latest"
-        else:
+        model_folds, checkpoint_name = find_folds(model_path)
+        if not model_folds:
             print("#")
             print("##################################################")
             print("#")
             print(f"# Error - model_path: {model_path}")
             print("#")
-            print(f"# Could not find any checkpoint!")
+            if folds != None:
+                print(f"# Could not find a checkpoint in each of the folds {folds}!")
+            else:
+                print(f"# Could not find any checkpoint!")
             print("#")
             print("# ABORT")
             print("#")
@@ -293,9 +296,10 @@ def get_model_paths(batch_element_dir):
             exit(1)
 
         print(f"# Found model_path:      {model_path}")
+        print(f"# Found folds:           {model_folds}")
         print(f"# Found checkpoint_name: {checkpoint_name}")
 
-        result_model_paths.append((model_path, checkpoint_name))
+        result_model_paths.append((model_path, model_folds, checkpoint_name))
     return result_model_paths
 
 
@@ -579,12 +583,9 @@ if __name__ == "__main__":
         # element_input_dir = join(batch_element_dir, operator_in_dir)
         element_output_dir = join(batch_element_dir, operator_out_dir)
 
-        # e.g.: /models/nnUNet/Dataset579_10.135.76.130_010824-0934/nnUNetTrainer__nnUNetResEncUNetMPlans__3d_lowres/fold_all
+        # e.g.: /models/nnUNet/Dataset579_10.135.76.130_010824-0934/nnUNetTrainer__nnUNetResEncUNetMPlans__3d_lowres
         model_paths = get_model_paths(batch_element_dir=batch_element_dir)
-        for model, checkpoint_name in model_paths:
-            if folds == None and "fold_all" in model or folds == "all":
-                folds = "all"
-                model = Path(model).parent
+        for model, model_folds, checkpoint_name in model_paths:
             print("#")
             print("##################################################")
             print("#                                                #")
@@ -593,6 +594,7 @@ if __name__ == "__main__":
             print("##################################################")
             print("#")
             print(f"# model: {model}")
+            print(f"# folds: {model_folds}")
             print("#")
 
             # predict via nnU-Net's predict function
@@ -600,7 +602,7 @@ if __name__ == "__main__":
                 input_data_dir,
                 element_output_dir,
                 model,
-                folds,
+                model_folds,
                 checkpoint_name,
                 enable_softmax,
             )
@@ -637,16 +639,9 @@ if __name__ == "__main__":
             # element_input_dir = join(batch_element_dir, operator_in_dir)
             output_dir = join(workflow_dir, operator_out_dir)
 
-            # models/nnUNet/3d_lowres/Task003_Liver/nnUNetTrainerV2__nnUNetPlansv2.1/fold_1
             model_paths = get_model_paths(batch_element_dir=workflow_dir)
-            if folds == None and exists(join(model_paths, "all")):
-                folds = "all"
 
-            for model, checkpoint_name in model_paths:
-                if folds == None and "fold_all" in model:
-                    folds = "all"
-                    model = Path(model).parent
-
+            for model, model_folds, checkpoint_name in model_paths:
                 print("#")
                 print("##################################################")
                 print("#                                                #")
@@ -655,7 +650,7 @@ if __name__ == "__main__":
                 print("##################################################")
                 print("#")
                 print(f"# model: {model}")
-                print(f"# folds: {folds}")
+                print(f"# folds: {model_folds}")
                 print("#")
 
                 # predict via nnU-Net's predict function
@@ -663,7 +658,7 @@ if __name__ == "__main__":
                     input_data_dir,
                     output_dir,
                     model,
-                    folds,
+                    model_folds,
                     checkpoint_name,
                     enable_softmax,
                 )

@@ -57,12 +57,21 @@ get_input = GetInputOperator(
     dag=dag, name="get-models", check_modality=True, parallel_downloads=5
 )
 
+# a model with 5 folds has about 4 GB
 dcm2bin = Bin2DcmOperator(
-    dag=dag, input_operator=get_input, name="extract-binary", file_extensions="*.dcm"
+    dag=dag,
+    input_operator=get_input,
+    name="extract-binary",
+    file_extensions="*.dcm",
+    execution_timeout=timedelta(hours=1),
 )
 
 model_management = NnUnetModelOperator(
-    dag=dag, name="install-model", input_operator=dcm2bin, action="install"
+    dag=dag,
+    name="install-model",
+    input_operator=dcm2bin,
+    action="install",
+    execution_timeout=timedelta(hours=1),
 )
 
 clean = LocalWorkflowCleanerOperator(

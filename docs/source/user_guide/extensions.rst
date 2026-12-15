@@ -208,13 +208,34 @@ nnunet-training
 | 12) The zipped model is converted to a DICOM object
 | 13) The DICOM object is sent to the internal platform PACS
 | 14) A training report is generated
-| 15) The model and training logs are uploaded to Minio
+| 15) The training logs and results, without the model files, are uploaded to Minio
 | 16) The training report is uploaded to a location, where it can be rendered by a static website
 | 17) The training report is converted to a DICOM object 
 | 18) The DICOM object is sent to the internal platform PACS
 
 | **Input data:**  
 | Segmentation objects. Please avoid overlapping segmentations and specify the segmentation labels that you want to use for the training in the *SEG* field.
+
+**Training and validation data:**
+
+The form offers two choices:
+
+* **All data** (default): One model is trained on all series. There is no validation on unseen data: the Dice values in the report come from series that were also used for training.
+* **5-fold cross-validation**: The series are split into five parts. Five models are trained one after another, each without one of the parts, and each is then validated on the part it has not seen. This shows how well the model works on unseen data.
+
+Cross-validation gives these results:
+
+* The report shows one curve per fold and a table with the mean Dice per label over all series.
+* The predicted segmentations and nnU-Net's full evaluation (*crossval_results_folds_0_1_2_3_4/summary.json*) are part of the training results in MinIO.
+* The five models are stored and installed as one model. *nnunet-predict* runs all five and averages their predictions.
+
+Before you choose cross-validation, note:
+
+* It takes five times as long as a training on all data, because every fold runs the full number of epochs. A failed training starts over with the first fold when you restart it.
+* It needs at least 5 series.
+* The split is by series, not by patient. If a patient has several series in the dataset, the same patient can be in training and validation, and the results look better than they are.
+* The model is five times as large, about 4 GB with the default network planner, and prediction takes longer.
+* It is not available in *nnunet-federated*.
 
 
 nnunet-install-model

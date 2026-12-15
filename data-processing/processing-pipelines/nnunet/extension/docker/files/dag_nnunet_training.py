@@ -113,8 +113,20 @@ ui_forms = {
             "model": {
                 "title": "Network",
                 "default": default_model,
-                "description": "2d, 3d_lowres, 3d_fullres or 3d_cascade_fullres",
-                "enum": ["2d", "3d_lowres", "3d_fullres", "3d_cascade_fullres"],
+                "description": "2d, 3d_lowres or 3d_fullres",
+                "enum": ["2d", "3d_lowres", "3d_fullres"],
+                "type": "string",
+                "readOnly": False,
+                "required": True,
+            },
+            "train_fold": {
+                "title": "Training and validation data",
+                "default": "all",
+                "description": "All data: trains one model on all series, without validation. 5-fold cross-validation: trains five models and validates each on the series it has not seen; takes five times as long and needs at least 5 series. The split is by series, so series of one patient can land in both training and validation. Federated training supports only 'All data'.",
+                "oneOf": [
+                    {"const": "all", "title": "All data"},
+                    {"const": "0,1,2,3,4", "title": "5-fold cross-validation"},
+                ],
                 "type": "string",
                 "readOnly": False,
                 "required": True,
@@ -407,6 +419,7 @@ nnunet_train = NnUnetOperator(
     plan_network_planner=plan_network_planner,
     train_network_trainer=train_network_trainer,
     train_fold="all",
+    execution_timeout=timedelta(days=25),  # 5 days for each of up to 5 folds
     dev_server=None,  # None,  # "code-server"
     retries=0,
 )
@@ -469,6 +482,7 @@ zip_model = ZipUnzipOperator(
     mode="zip",
     batch_level=True,
     input_operator=nnunet_train,
+    execution_timeout=timedelta(hours=1),  # a model with 5 folds has about 4 GB
 )
 
 bin2dcm = Bin2DcmOperator(
@@ -489,6 +503,7 @@ bin2dcm = Bin2DcmOperator(
     size_limit=dicom_model_slice_size_limit,
     input_operator=zip_model,
     file_extensions="*.zip",
+    execution_timeout=timedelta(hours=1),
 )
 
 dcm_send_int = DcmSendOperator(

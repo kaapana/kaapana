@@ -39,7 +39,8 @@ def combine_split_files(split_files_dir, delete_parts=True):
 
 def split_file(file_path, size_limit):
     command = ["split", "-b", f"{size_limit}M", file_path, f"{file_path}.part"]
-    output = run(command, stdout=PIPE, stderr=PIPE, universal_newlines=True, timeout=60)
+    # no timeout here: the duration grows with the file, and the operator limits the whole task
+    output = run(command, stdout=PIPE, stderr=PIPE, universal_newlines=True)
 
     if output.returncode != 0:
         print("# Could not convert dicom to xml!")

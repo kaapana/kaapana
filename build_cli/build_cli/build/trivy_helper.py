@@ -57,8 +57,35 @@ class TrivyHelper:
         return targets
 
     @classmethod
+    def _ensure_checks_bundle(cls) -> None:
+        """Download/update the Trivy checks bundle once before parallel config
+        scans. The workers share the cache dir, so with each fetching the bundle
+        itself, one can load checks another is still unpacking and abort with
+        "undefined function". `trivy config` has no download-only mode; scanning
+        an empty dir fetches the bundle as a side effect."""
+        with tempfile.TemporaryDirectory(
+            prefix=".trivy_empty_", dir=cls._reports_path
+        ) as empty_dir:
+            cmd = [
+                cls._build_config.trivy_executable,
+                "config",
+                "--cache-dir",
+                str(cls._cache_path),
+                "--format",
+                "json",
+                empty_dir,
+            ]
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        if result.returncode != 0:
+            logger.error(f"Trivy checks bundle download failed:\n{result.stderr}")
+            raise subprocess.CalledProcessError(
+                result.returncode, cmd, output=result.stdout, stderr=result.stderr
+            )
+
+    @classmethod
     def misconfiguration_check(cls) -> None:
         """Run Trivy misconfiguration scans on selected charts and containers."""
+        cls._ensure_checks_bundle()
         with alive_bar(
             len(cls._build_state.selected_charts),
             dual_line=True,
@@ -106,6 +133,7 @@ class TrivyHelper:
             "config",
             "--cache-dir",
             str(cls._cache_path),
+            "--skip-check-update",
             "--severity",
             ",".join(cls._build_config.configuration_check_severity_level),
             str(chart.chartfile.parent),
@@ -138,6 +166,7 @@ class TrivyHelper:
             "config",
             "--cache-dir",
             str(cls._cache_path),
+            "--skip-check-update",
             "--severity",
             ",".join(cls._build_config.configuration_check_severity_level),
             str(container.dockerfile.parent),

@@ -1,0 +1,26 @@
+{
+  "name": "jupyterlab",
+  "version": "4.3.0",
+  "display_name": "JupyterLab",
+  "description": "Notebooks and a terminal for analysing the data of your project in Python.",
+  "multi_deployable": true,
+  "parameters": [
+    {
+      "key": "dataFolder",
+      "label": "Project data folder",
+      "type": "string",
+      "default": "/",
+      "required": true,
+      "chart_value": "data.projectFolder"
+    },
+    {
+      "key": "memory",
+      "label": "Memory (GiB)",
+      "type": "integer",
+      "default": 8,
+      "minimum": 2,
+      "maximum": 64,
+      "chart_value": "resources.limits.memory"
+    }
+  ]
+}

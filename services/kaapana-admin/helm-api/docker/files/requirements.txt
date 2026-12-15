@@ -7,3 +7,4 @@ alembic==1.16.4
 python-multipart==0.0.33
 PyYAML==6.0.2
 typer==0.20.0
+httpx==0.28.1

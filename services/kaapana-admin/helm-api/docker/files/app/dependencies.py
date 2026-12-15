@@ -2,6 +2,7 @@ from collections.abc import AsyncGenerator
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.aii import Aii
 from app.config import settings
 from app.database import async_session
 from app.helm import Helm
@@ -22,3 +23,8 @@ def get_helm() -> Helm:
         check_timeout_s=settings.HELM_CHECK_TIMEOUT_S,
         grace_s=settings.HELM_GRACE_S,
     )
+
+
+def get_aii() -> Aii:
+    """The routes receive AII through this dependency, so that a test can replace it."""
+    return Aii()

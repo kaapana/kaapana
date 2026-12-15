@@ -93,11 +93,6 @@ extension_params:
     definition: "Namespace for Kubernetes resources with admin access, such as reverse proxy and authentication"
     type: string
     value: ""
-  base_namespace:
-    default: base
-    definition: ""
-    type: string
-    value: ""
   extensions_namespace:
     default: extensions
     definition: Namespace for extensions installed in this platform
@@ -141,11 +136,6 @@ extension_params:
   fast_data_dir:
     default: /home/kaapana-data
     definition: Data directory path
-    type: string
-    value: ""
-  home_dir:
-    default: /home/ubuntu
-    definition: ""
     type: string
     value: ""
   slow_data_dir:

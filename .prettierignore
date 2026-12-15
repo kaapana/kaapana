@@ -26,7 +26,6 @@ lib/task_api/task_api/processing_container/*.schema.json
 services/kaapana-admin/extension-manager-service/docker/files/app/v1/mock_data/
 services/flow/airflow/docker/files/scripts/dicom_tag_dict.json
 services/kaapana-admin/keycloak/keycloak-setup/keycloak-setup-chart/realm_objects/
-services/kaapana-admin/maintenance-page/
 services/kaapana-admin/traefik/traefik-chart/crds/
 services/meta/os-dashboards/
 services/monitoring/grafana/grafana-chart/files/*.json

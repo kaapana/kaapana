@@ -33,6 +33,12 @@ metadata:
     traefik.ingress.kubernetes.io/router.entrypoints: websecure
     traefik.ingress.kubernetes.io/preserve-host: "true"
     traefik.ingress.kubernetes.io/router.middlewares: {{ .Values.global.admin_namespace }}-maintn-redirect@kubernetescrd
+    kaapana.ai/ui.name: "Maintenance"
+    kaapana.ai/ui.icon: "mdi-wrench"
+    kaapana.ai/ui.section: "system"
+    kaapana.ai/ui.order: "95"
+    kaapana.ai/ui.path: "/maintenance/"
+    kaapana.ai/ui.target: "tab"
 spec:
   rules:
   - host: 

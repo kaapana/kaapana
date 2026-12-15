@@ -14,11 +14,15 @@ class Chart(Base):
 
     The caller chooses the id at registration. A chart has one version, so a new version of the
     same chart is registered under another id.
+
+    The name and the version are copies of the same fields in the content, so that a query can
+    filter on them without reading the JSON.
     """
 
     __tablename__ = "charts"
 
     id: Mapped[str] = mapped_column(primary_key=True)
+    name: Mapped[str]
     version: Mapped[str]
     content: Mapped[dict] = mapped_column(JSON)
     chart_archive: Mapped[bytes] = mapped_column(deferred=True)

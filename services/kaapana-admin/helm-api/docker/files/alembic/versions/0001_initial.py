@@ -17,6 +17,7 @@ def upgrade() -> None:
     op.create_table(
         "charts",
         sa.Column("id", sa.String(), nullable=False),
+        sa.Column("name", sa.String(), nullable=False),
         sa.Column("version", sa.String(), nullable=False),
         sa.Column("content", sa.JSON(), nullable=False),
         sa.Column("chart_archive", sa.LargeBinary(), nullable=False),

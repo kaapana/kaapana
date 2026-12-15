@@ -4,6 +4,7 @@ import re
 import time
 from enum import Enum
 from kubernetes import client, config
+from urllib3.exceptions import HTTPError
 from task_api.processing_container import task_models, pc_models
 from task_api.processing_container.resources import compute_memory_resources
 from task_api.processing_container.common import (
@@ -12,7 +13,7 @@ from task_api.processing_container.common import (
 )
 from task_api.runners.base import BaseRunner
 
-from typing import Tuple, List
+from typing import Optional, Tuple, List
 
 
 def generate_pod_name(base_name: str) -> str:
@@ -221,7 +222,8 @@ class KubernetesRunner(BaseRunner):
         """
         Log stdout and stderr of the container corresponding to task_run.
 
-        Log stdout and stderr of the container corresponding to task_run.
+        With follow, return once the pod has ended. If the log connection ends earlier,
+        connect again; a few log lines may then be repeated.
 
         Args:
             task_run: TaskRun object containing pod metadata.
@@ -238,36 +240,99 @@ class KubernetesRunner(BaseRunner):
             timeout=startup_timeout,
         )
 
-        start_time = time.time()
+        deadline = time.monotonic() + log_timeout
+        timeout_message = f"Log streaming exceeded timeout of {log_timeout}s"
+        last_line_time = None
 
         cls._logger.debug("Streaming logs from the pod container...")
         try:
-            logs = cls.api.read_namespaced_pod_log(
-                name=task_run.id,
-                namespace=task_run.config.namespace,
-                container="main",
-                follow=follow,
-                _preload_content=False,
-                _return_http_data_only=True,
-                pretty=True,
-            )
+            while True:
+                connection_broke = False
+                logs = cls._read_log(task_run, follow, last_line_time)
+                try:
+                    for line in logs:
+                        now = time.monotonic()
+                        if now > deadline:
+                            cls._logger.error(
+                                f"{timeout_message} for pod {task_run.id}"
+                            )
+                            raise TimeoutError(timeout_message)
 
-            for line in logs:
-                if abs(time.time() - start_time) > log_timeout:
-                    cls._logger.error(
-                        f"Log streaming exceeded timeout of {log_timeout}s for pod {task_run.id}"
-                    )
-                    raise TimeoutError(
-                        f"Log streaming exceeded timeout of {log_timeout}s"
-                    )
+                        # A line without a line break arrives only when the connection
+                        # ends, which can be long after it was written.
+                        if line.endswith(b"\n"):
+                            last_line_time = now
+                        cls._log_line(line)
+                except HTTPError as e:
+                    if not follow:
+                        raise
+                    connection_broke = True
+                    cls._logger.warning(f"Log connection broke: {e}")
 
-                cls._logger.info(line.decode("utf-8").rstrip())
+                if not follow:
+                    return
+
+                # The end of the log is not the end of the container: the kubelet closes
+                # every connection after 4 hours (fixed in its HTTP server).
+                log_end = time.monotonic()
+                try:
+                    cls.wait_for_task_status(
+                        task_run=task_run,
+                        states=[PodPhase.SUCCEEDED, PodPhase.FAILED],
+                        timeout=min(30, deadline - log_end),
+                    )
+                except TimeoutError:
+                    if time.monotonic() >= deadline:
+                        cls._logger.error(f"{timeout_message} for pod {task_run.id}")
+                        raise TimeoutError(timeout_message)
+                    cls._logger.info("Log ended before the pod, connecting again...")
+                    continue
+
+                # A pod's phase follows the end of its container within a few seconds.
+                # After a longer wait the container went on after the connection ended.
+                if connection_broke or time.monotonic() - log_end > 5:
+                    try:
+                        for line in cls._read_log(task_run, False, last_line_time):
+                            cls._log_line(line)
+                    except (HTTPError, client.ApiException) as e:
+                        # The task is done, a missing rest of its log must not fail it.
+                        cls._logger.warning(f"Could not read the end of the log: {e}")
+                return
 
         except TimeoutError:
             raise
         except Exception as e:
             cls._logger.error(f"Error while streaming logs: {e}")
             raise e
+
+    @classmethod
+    def _read_log(
+        cls,
+        task_run: task_models.TaskRun,
+        follow: bool,
+        last_line_time: Optional[float],
+    ):
+        """
+        Open the container's log, from shortly before last_line_time (monotonic) on.
+        """
+        since_seconds = None
+        if last_line_time is not None:
+            since_seconds = int(time.monotonic() - last_line_time) + 2
+        return cls.api.read_namespaced_pod_log(
+            name=task_run.id,
+            namespace=task_run.config.namespace,
+            container="main",
+            follow=follow,
+            since_seconds=since_seconds,
+            _preload_content=False,
+            _return_http_data_only=True,
+            pretty=True,
+        )
+
+    @classmethod
+    def _log_line(cls, line: bytes):
+        # A connection can end within a character.
+        cls._logger.info(line.decode("utf-8", errors="replace").rstrip())
 
     @classmethod
     def stop(cls, task_run: task_models.TaskRun):

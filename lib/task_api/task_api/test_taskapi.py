@@ -7,6 +7,7 @@ from task_api.runners.DockerRunner import DockerRunner
 from task_api.processing_container import common
 import re
 from types import SimpleNamespace
+from urllib3.exceptions import ProtocolError
 
 from conftest import LOCAL_REGISTRY, TASK_DIR, MODULE_PATH, k8s_cluster_available
 
@@ -90,6 +91,166 @@ def test_wait_for_task_status_polls_named_pod(monkeypatch):
 
     assert phase == runner.PodPhase.RUNNING
     assert calls == [("task-pod", "default")] * 2
+
+
+class FakeKubernetes:
+    """Serves one log stream after the other, on a clock that only moves when told to.
+
+    A stream is a list of log chunks; a number in it lets that many seconds pass, an
+    exception breaks the connection. The pod is in final_phase from pod_end on, by
+    default once all streams are served.
+    """
+
+    START = 1000.0
+
+    def __init__(
+        self, monkeypatch, streams, final_phase="Succeeded", pod_end=None
+    ):
+        from kubernetes import config
+
+        monkeypatch.setattr(config, "load_config", lambda: None)
+        from task_api.runners import KubernetesRunner as runner
+
+        self.now = self.START
+        self.streams = list(streams)
+        self.final_phase = final_phase
+        self.pod_end = pod_end
+        self.requests = []
+        self.lines = []
+        clock = SimpleNamespace(
+            time=lambda: self.now, monotonic=lambda: self.now, sleep=self.sleep
+        )
+        monkeypatch.setattr(runner, "time", clock)
+        monkeypatch.setattr(runner.KubernetesRunner, "api", self)
+        self.logger = SimpleNamespace(
+            debug=lambda _: None,
+            info=self.lines.append,
+            warning=lambda _: None,
+            error=lambda _: None,
+        )
+        monkeypatch.setattr(runner.KubernetesRunner, "_logger", self.logger)
+        self.runner = runner.KubernetesRunner
+        self.task_run = SimpleNamespace(
+            id="task-pod", config=SimpleNamespace(namespace="default")
+        )
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def read_namespaced_pod(self, name, namespace):
+        if self.pod_end is None:
+            ended = not self.streams
+        else:
+            ended = self.now >= self.START + self.pod_end
+        phase = self.final_phase if ended else "Running"
+        return SimpleNamespace(status=SimpleNamespace(phase=phase))
+
+    def read_namespaced_pod_log(self, **kwargs):
+        from kubernetes import client
+
+        self.requests.append((self.now, kwargs))
+        if not self.streams:
+            raise client.ApiException(status=404)
+        return self._stream(self.streams.pop(0))
+
+    def _stream(self, items):
+        for item in items:
+            if isinstance(item, Exception):
+                raise item
+            if isinstance(item, bytes):
+                yield item
+            else:
+                self.sleep(item)
+
+
+BROKEN = ProtocolError("Response ended prematurely")
+
+
+@pytest.mark.parametrize("silence", [0, 600])
+# The client returns a line without a line break only when the connection ends; the cut
+# can be within a character.
+@pytest.mark.parametrize("end", [b"50%|\xe2\x96", BROKEN])
+def test_logs_reconnects_while_pod_is_running(monkeypatch, silence, end):
+    first = [4 * 3600, b"epoch 1\n", silence, end]
+    k8s = FakeKubernetes(monkeypatch, [first, [b"epoch 2\n", b"done\n"]])
+
+    k8s.runner.logs(k8s.task_run, log_timeout=5 * 3600)
+
+    lines = [line for line in k8s.lines if line in ("epoch 1", "epoch 2", "done")]
+    assert lines == ["epoch 1", "epoch 2", "done"]
+    (_, first_request), (second_start, second_request) = k8s.requests
+    assert first_request.get("since_seconds") is None
+    # Reaches back to the last whole line, not only to the end of the connection.
+    since_last_line = second_start - (k8s.START + 4 * 3600)
+    assert since_last_line < second_request["since_seconds"] <= since_last_line + 3
+
+
+@pytest.mark.parametrize(
+    "first, pod_end", [([b"epoch 1\n"], 20), ([b"epoch 1\n", BROKEN], 0)]
+)
+def test_logs_reads_what_container_wrote_after_the_cut(monkeypatch, first, pod_end):
+    k8s = FakeKubernetes(
+        monkeypatch, [first, [b"Traceback\n"]], final_phase="Failed", pod_end=pod_end
+    )
+
+    k8s.runner.logs(k8s.task_run)
+
+    assert k8s.lines == ["epoch 1", "Traceback"]
+    assert len(k8s.requests) == 2
+
+
+def test_logs_of_finished_pod_may_be_gone(monkeypatch):
+    k8s = FakeKubernetes(monkeypatch, [[b"epoch 1\n"]], pod_end=20)
+
+    k8s.runner.logs(k8s.task_run)
+
+    assert k8s.lines == ["epoch 1"]
+    assert len(k8s.requests) == 2
+
+
+# Kubernetes reports the end of a pod a few seconds after the end of its container.
+@pytest.mark.parametrize("pod_end", [0, 3])
+def test_logs_requests_finished_container_once(monkeypatch, pod_end):
+    k8s = FakeKubernetes(
+        monkeypatch, [[b"done\n"]], final_phase="Failed", pod_end=pod_end
+    )
+
+    k8s.runner.logs(k8s.task_run)
+
+    assert k8s.lines == ["done"]
+    assert len(k8s.requests) == 1
+    assert k8s.requests[0][1].get("since_seconds") is None
+
+
+def test_logs_keeps_time_limit_over_connections(monkeypatch):
+    k8s = FakeKubernetes(monkeypatch, [[]] * 1000)
+
+    with pytest.raises(TimeoutError, match="Log streaming exceeded timeout of 100s"):
+        k8s.runner.logs(k8s.task_run, log_timeout=100)
+
+    assert 100 <= k8s.now - k8s.START <= 101
+    assert len(k8s.requests) > 1
+
+
+def test_logs_ends_when_pod_was_deleted(monkeypatch):
+    from kubernetes import client
+
+    k8s = FakeKubernetes(monkeypatch, [[b"line\n"]], final_phase=None)
+
+    with pytest.raises(client.ApiException):
+        k8s.runner.logs(k8s.task_run)
+
+    assert len(k8s.requests) == 2
+
+
+def test_logs_without_follow_requests_once(monkeypatch):
+    k8s = FakeKubernetes(monkeypatch, [[b"line\n"], [b"never read\n"]])
+
+    k8s.runner.logs(k8s.task_run, follow=False)
+
+    assert k8s.lines == ["line"]
+    assert len(k8s.requests) == 1
+    assert k8s.now == k8s.START
 
 
 def test_merge_env():

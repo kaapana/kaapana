@@ -20,7 +20,7 @@ async def validate_chart_file(chart_bytes: bytes, helm: Helm) -> HelmChartConten
         unpack_dir = Path(temp_dir)
         chart_dir = unpack_dir / CHART_FOLDER_NAME
 
-        _unpack(chart_bytes, unpack_dir)
+        unpack_chart_file(chart_bytes, unpack_dir)
         _check_root_entries(unpack_dir)
         chart_content = _read_content_file(unpack_dir / CONTENT_FILE_NAME)
         _check_parameters(chart_content, chart_dir)
@@ -29,7 +29,7 @@ async def validate_chart_file(chart_bytes: bytes, helm: Helm) -> HelmChartConten
     return chart_content
 
 
-def _unpack(chart_bytes: bytes, unpack_dir: Path) -> None:
+def unpack_chart_file(chart_bytes: bytes, unpack_dir: Path) -> None:
     try:
         unpack_tar_gz(
             chart_bytes,

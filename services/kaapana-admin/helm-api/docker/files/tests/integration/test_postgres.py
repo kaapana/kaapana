@@ -68,16 +68,16 @@ def _chart(chart_id="jupyterlab"):
     return Chart(id=chart_id, name="jupyterlab", version="4.3.0", content={}, chart_archive=b"archive")
 
 
-def _release(chart_id="jupyterlab", helm_release_name="jupyterlab-1"):
+def _release(chart_id="jupyterlab", helm_release_name="jupyterlab-1", name="My notebook", project_id=None):
     return Release(
         id=uuid4(),
         chart_id=chart_id,
-        name="My notebook",
+        name=name,
         helm_release_name=helm_release_name,
         namespace="project-a",
         parameters={},
         installed_at=datetime.now(UTC),
-        project_id=uuid4(),
+        project_id=project_id or uuid4(),
     )
 
 
@@ -142,6 +142,28 @@ async def test_two_releases_cannot_share_a_helm_release_name(database):
 
     with pytest.raises(IntegrityError):
         await _store(database, _release())
+
+
+async def test_two_releases_of_a_project_cannot_share_a_name(database):
+    project_id = uuid4()
+    await _store(database, _chart())
+    await _store(database, _release(helm_release_name="jupyterlab-1", project_id=project_id))
+
+    with pytest.raises(IntegrityError):
+        await _store(database, _release(helm_release_name="jupyterlab-2", project_id=project_id))
+
+    await _store(database, _release(helm_release_name="jupyterlab-3"))
+
+
+async def test_a_release_keeps_the_reason_of_a_failure(database):
+    release = _release()
+    release.failure_reason = "helm cannot install the release"
+    await _store(database, _chart())
+    await _store(database, release)
+
+    async with database() as db:
+        stored = await db.get(Release, release.id)
+    assert stored.failure_reason == "helm cannot install the release"
 
 
 async def test_a_helm_release_name_longer_than_helm_allows_is_rejected(database):

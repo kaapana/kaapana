@@ -1,7 +1,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import JSON, DateTime, ForeignKey, String
+from sqlalchemy import JSON, DateTime, ForeignKey, String, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -35,6 +35,7 @@ class Release(Base):
     """
 
     __tablename__ = "releases"
+    __table_args__ = (UniqueConstraint("project_id", "name", name="uq_releases_project_id_name"),)
 
     id: Mapped[UUID] = mapped_column(primary_key=True)
     chart_id: Mapped[str] = mapped_column(ForeignKey("charts.id"))
@@ -46,3 +47,4 @@ class Release(Base):
     parameters: Mapped[dict] = mapped_column(JSON)
     installed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     project_id: Mapped[UUID]
+    failure_reason: Mapped[str | None] = mapped_column(default=None)

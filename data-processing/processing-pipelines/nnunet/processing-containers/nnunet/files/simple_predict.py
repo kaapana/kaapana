@@ -165,20 +165,16 @@ def get_model_paths(batch_element_dir):
     >>> model_paths = get_model_paths('/path/to/batch_element_dir')
     """
 
-    global workflow_dir, task, models_dir, model_arch, batch_name
-
     if task and "---" in task:
         # format if called from nnunet-predict
-        task_n_modelname = task.split("---")
-        task = task_n_modelname[0]
-        modelname = task_n_modelname[1]
+        task_name, modelname = task.split("---")[:2]
     else:
         # retrieve infromation if called from nnunet-ensemble
         checkpoint_file = glob(
             f"{batch_element_dir}/**/checkpoint_final.pth", recursive=True
         )[0]
         checkpoint_file_substring = checkpoint_file.split("/")
-        task = next(
+        task_name = next(
             (
                 element
                 for element in checkpoint_file_substring
@@ -198,13 +194,13 @@ def get_model_paths(batch_element_dir):
     model_paths = []
     if models_dir == "/models":
         # that's the case if called from nnunet-predict workflow
-        model_path = join(models_dir, "nnUNet", task, modelname)
+        model_path = join(models_dir, "nnUNet", task_name, modelname)
         print(f"# Default models dir: {model_path} -> continue")
         model_paths.append(model_path)
     else:
         # that's the case if called from nnunet-ensemble workflow
-        model_path = join(batch_element_dir, models_dir, task, modelname)
-        batch_models_dir = join("/", workflow_dir, models_dir, task, modelname)
+        model_path = join(batch_element_dir, models_dir, task_name, modelname)
+        batch_models_dir = join("/", workflow_dir, models_dir, task_name, modelname)
         print(f"# Batch-element models dir: {model_path}")
         print(f"# Batch models dir: {batch_models_dir}")
         if exists(model_path):
@@ -227,7 +223,7 @@ def get_model_paths(batch_element_dir):
 
     result_model_paths = []
     for model_path in model_paths:
-        if task == None:
+        if task_name == None:
             print("# Task not set!")
             tasks = [f.name for f in os.scandir(model_path) if f.is_dir()]
             if len(tasks) == 1:
@@ -241,7 +237,7 @@ def get_model_paths(batch_element_dir):
                 exit(1)
             model_path = join(model_path, task_idenified)
         else:
-            print(f"# Task: {task}")
+            print(f"# Task: {task_name}")
             # model_path = join(model_path, modelname)
             print(f"# Final model_path: {model_path}")
 
@@ -578,7 +574,7 @@ if __name__ == "__main__":
             print("#")
             print("##################################################")
             print("#")
-            break
+            continue
 
         # element_input_dir = join(batch_element_dir, operator_in_dir)
         element_output_dir = join(batch_element_dir, operator_out_dir)

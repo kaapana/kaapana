@@ -69,14 +69,10 @@ if [ "$MODE" = "preprocess" ]; then
         python3 -u ./create_dataset.py
     fi
 
-    if [ ! -z "$MODEL" ]; then
-        if [ "$MODEL" == "3d_fullres" ]; then
-            number_processes=$PREP_TF
-        elif [ "$MODEL" == "3d_lowres" ]; then
-            number_processes=$PREP_TL
-        fi
+    if [ "$MODEL" == "2d" ] || [ "$MODEL" == "3d_lowres" ]; then
+        number_processes=$PREP_TL
     else
-        number_processes=""
+        number_processes=$PREP_TF
     fi
 
     if [ "$PREP_CHECK_INTEGRITY" = "True" ] || [ "$PREP_CHECK_INTEGRITY" = "true" ]; then

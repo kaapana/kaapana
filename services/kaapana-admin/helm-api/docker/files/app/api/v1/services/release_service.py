@@ -1,0 +1,165 @@
+import asyncio
+import tempfile
+from datetime import UTC, datetime
+from pathlib import Path
+from uuid import UUID, uuid4
+
+import yaml
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app import crud
+from app.aii import Aii, AiiError, AiiProject
+from app.api.v1.services import release_validation
+from app.api.v1.services.chart_validation import CHART_FOLDER_NAME, unpack_chart_file
+from app.api.v1.services.errors import (
+    ChartNotRegisteredError,
+    InvalidReleaseError,
+    ProjectArchivedError,
+    ProjectNotFoundError,
+    ReleaseLimitReachedError,
+    ReleaseNameTakenError,
+    UpstreamError,
+)
+from app.helm import Helm, HelmError
+from app.models import Release as ReleaseRow
+from app.schemas import HelmChartContent, ParameterValue, Release, ReleaseCreate
+
+VALUES_FILE_NAME = "release-values.yaml"
+MAX_CHART_NAME_LENGTH = 44
+
+
+async def install_release(db: AsyncSession, helm: Helm, aii: Aii, request: ReleaseCreate) -> Release:
+    chart = await crud.get_chart_with_archive(db, request.chart_id)
+    if chart is None:
+        raise ChartNotRegisteredError(request.chart_id)
+    content = HelmChartContent.model_validate(chart.content)
+    chart_archive = chart.chart_archive
+
+    await _check_limits(db, content, request.project_id, request.name)
+    chart_values = release_validation.validate_parameters(content, request.parameters)
+    await _release_connection(db)
+
+    namespace = await _get_namespace(aii, request)
+    release_id = uuid4()
+    helm_release_name = _helm_release_name(content.name, release_id)
+    values = _build_values(chart_values, release_id, request, namespace)
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        unpack_dir = Path(temp_dir)
+        await asyncio.to_thread(unpack_chart_file, chart_archive, unpack_dir)
+        chart_dir = unpack_dir / CHART_FOLDER_NAME
+        values_file = unpack_dir / VALUES_FILE_NAME
+        values_file.write_text(yaml.safe_dump(values))
+
+        try:
+            dry_run = await helm.dry_run(helm_release_name, chart_dir, namespace, values_file=values_file)
+        except HelmError as error:
+            raise UpstreamError(f"helm cannot run the dry run: {error}") from None
+        if not dry_run.ok:
+            raise InvalidReleaseError(f"helm rejects the release:\n{_without_path(dry_run.message, unpack_dir)}")
+
+        release = ReleaseRow(
+            id=release_id,
+            chart_id=request.chart_id,
+            name=request.name,
+            helm_release_name=helm_release_name,
+            namespace=namespace,
+            parameters=request.parameters,
+            installed_at=datetime.now(UTC),
+            project_id=request.project_id,
+        )
+        await _store(db, content, release)
+
+        try:
+            install = await helm.install(helm_release_name, chart_dir, namespace, values_file=values_file)
+        except HelmError as error:
+            await crud.set_release_failure(db, release, str(error))
+        else:
+            if not install.ok:
+                await crud.set_release_failure(db, release, _without_path(install.message, unpack_dir))
+
+    return _to_release(release)
+
+
+async def _release_connection(db: AsyncSession) -> None:
+    await db.rollback()
+
+
+async def _check_limits(db: AsyncSession, content: HelmChartContent, project_id: UUID, name: str) -> None:
+    if not content.multi_deployable and await crud.count_releases_of_content(db, project_id, content.name):
+        raise ReleaseLimitReachedError(content.name)
+    if await crud.release_name_exists(db, project_id, name):
+        raise ReleaseNameTakenError(name)
+
+
+async def _get_namespace(aii: Aii, request: ReleaseCreate) -> str:
+    try:
+        project: AiiProject | None = await aii.get_project(request.project_id)
+    except AiiError as error:
+        raise UpstreamError(str(error)) from None
+    if project is None:
+        raise ProjectNotFoundError(request.project_id)
+    if project.is_archived:
+        raise ProjectArchivedError(request.project_id)
+    return project.namespace
+
+
+def _helm_release_name(content_name: str, release_id: UUID) -> str:
+    return f"{content_name[:MAX_CHART_NAME_LENGTH].rstrip('-')}-{release_id.hex[:8]}"
+
+
+def _build_values(
+    chart_values: dict[str, ParameterValue], release_id: UUID, request: ReleaseCreate, namespace: str
+) -> dict:
+    values: dict = {}
+    for dotted_path, value in chart_values.items():
+        *parents, key = dotted_path.split(".")
+        node = values
+        for parent in parents:
+            if not isinstance(node.get(parent), dict):
+                node[parent] = {}
+            node = node[parent]
+        node[key] = value
+
+    platform_values = {
+        "release": {"id": str(release_id), "name": request.name},
+        "project": {"id": str(request.project_id), "namespace": namespace},
+    }
+    values["global"] = {
+        **(values["global"] if isinstance(values.get("global"), dict) else {}),
+        "kaapana": platform_values,
+    }
+    return values
+
+
+async def _store(db: AsyncSession, content: HelmChartContent, release: ReleaseRow) -> None:
+    await crud.lock_project_content(db, release.project_id, content.name)
+    try:
+        await _check_limits(db, content, release.project_id, release.name)
+        await crud.create_release(db, release)
+    except IntegrityError:
+        await db.rollback()
+        if await crud.release_name_exists(db, release.project_id, release.name):
+            raise ReleaseNameTakenError(release.name) from None
+        if await crud.get_chart(db, release.chart_id) is None:
+            raise ChartNotRegisteredError(release.chart_id) from None
+        raise
+
+
+def _without_path(message: str, unpack_dir: Path) -> str:
+    return message.replace(f"{unpack_dir}/", "")
+
+
+def _to_release(release: ReleaseRow) -> Release:
+    return Release(
+        id=release.id,
+        chart_id=release.chart_id,
+        name=release.name,
+        helm_release_name=release.helm_release_name,
+        namespace=release.namespace,
+        parameters=release.parameters,
+        installed_at=release.installed_at,
+        project_id=release.project_id,
+        failure_reason=release.failure_reason,
+    )

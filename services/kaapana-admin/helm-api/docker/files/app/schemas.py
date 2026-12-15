@@ -1,4 +1,6 @@
+from datetime import datetime
 from typing import Annotated, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -75,3 +77,32 @@ class RegisteredChart(Strict):
 
 class ErrorDetail(Strict):
     detail: str
+
+
+ParameterValue = str | int | bool
+
+
+class ReleaseCreate(Strict):
+    chart_id: str
+    name: str = Field(
+        min_length=3,
+        max_length=30,
+        pattern=r"^[a-z]([a-z0-9-]*[a-z0-9])?$",
+        description="Unique in the project. Lowercase letters, digits and hyphens, starting with a letter.",
+    )
+    project_id: UUID = Field(strict=False, description="The project that gets the release.")
+    parameters: dict[str, ParameterValue] = Field(
+        {}, description="The values of the parameters that the chart declares, by their key."
+    )
+
+
+class Release(Strict):
+    id: UUID
+    chart_id: str
+    name: str
+    helm_release_name: str = Field(description="The name of the release in the cluster.")
+    namespace: str
+    parameters: dict[str, ParameterValue]
+    installed_at: datetime = Field(description="The time of the install request.")
+    project_id: UUID
+    failure_reason: str | None = Field(None, description="The message of helm if it did not install the release.")

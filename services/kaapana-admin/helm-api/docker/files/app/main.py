@@ -1,8 +1,15 @@
 from fastapi import FastAPI, Request, status
 from fastapi.responses import JSONResponse
 
-from app.api.v1.routers import charts, health
-from app.api.v1.services.errors import ConflictError, InvalidChartError, NotFoundError, ServiceError
+from app.api.v1.routers import charts, health, releases
+from app.api.v1.services.errors import (
+    ConflictError,
+    InvalidChartError,
+    InvalidReleaseError,
+    NotFoundError,
+    ServiceError,
+    UpstreamError,
+)
 from app.logging_config import setup_logging
 
 setup_logging()
@@ -10,7 +17,7 @@ setup_logging()
 DESCRIPTION = """\
 The Helm API registers helm charts and installs them as helm releases in a project.
 
-The service has no routes for releases yet.
+A release is installed with `POST /v1/releases`. The service has no other routes for releases yet.
 """
 
 app = FastAPI(
@@ -23,11 +30,14 @@ app = FastAPI(
 
 app.include_router(health.router, prefix="/v1")
 app.include_router(charts.router, prefix="/v1")
+app.include_router(releases.router, prefix="/v1")
 
 STATUS_CODES = {
     InvalidChartError: status.HTTP_400_BAD_REQUEST,
+    InvalidReleaseError: status.HTTP_400_BAD_REQUEST,
     NotFoundError: status.HTTP_404_NOT_FOUND,
     ConflictError: status.HTTP_409_CONFLICT,
+    UpstreamError: status.HTTP_502_BAD_GATEWAY,
 }
 
 

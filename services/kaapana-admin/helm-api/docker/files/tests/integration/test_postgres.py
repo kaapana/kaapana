@@ -12,8 +12,10 @@ import pytest_asyncio
 from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
+from app import crud
+from app.aii import AiiProject
 from app.config import settings
-from app.dependencies import get_db, get_helm
+from app.dependencies import get_aii, get_db, get_helm
 from app.helm import HelmResult
 from app.main import app
 from app.models import Base, Chart, Release
@@ -177,6 +179,17 @@ class _PassingHelm:
     async def lint(self, chart, *, values_file=None, timeout_s=60):
         return HelmResult(ok=True, message="")
 
+    async def dry_run(self, release, chart, namespace, *, values_file=None, timeout_s=60):
+        return HelmResult(ok=True, message="")
+
+    async def install(self, release, chart, namespace, *, values_file=None, timeout_s=300):
+        return HelmResult(ok=True, message="")
+
+
+class _FixedAii:
+    async def get_project(self, project_id):
+        return AiiProject(namespace="site-a-project-12345678", is_archived=False)
+
 
 @pytest_asyncio.fixture
 async def client(database):
@@ -186,6 +199,7 @@ async def client(database):
 
     app.dependency_overrides[get_db] = _session_per_request
     app.dependency_overrides[get_helm] = _PassingHelm
+    app.dependency_overrides[get_aii] = _FixedAii
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as test_client:
         yield test_client
     app.dependency_overrides.clear()
@@ -268,3 +282,70 @@ async def test_a_chart_is_read_by_its_id(client):
     assert response.status_code == 200
     assert response.json() == registered
     assert (await client.get("/v1/charts/unknown")).status_code == 404
+
+
+async def _install(client, name="my-notebook", project_id=None, chart_id="jupyterlab"):
+    return await client.post(
+        "/v1/releases",
+        json={"chart_id": chart_id, "name": name, "project_id": str(project_id or uuid4()), "parameters": {}},
+    )
+
+
+async def test_a_release_is_installed_and_stored(client, database):
+    await _register(client, _pack_example())
+
+    response = await _install(client)
+
+    assert response.status_code == 201
+    async with database() as db:
+        stored = await db.scalar(select(Release))
+    assert str(stored.id) == response.json()["id"]
+    assert stored.namespace == "site-a-project-12345678"
+    assert stored.failure_reason is None
+
+
+async def test_installs_with_one_name_at_the_same_time_store_one_release(client, database):
+    await _register(client, _pack_example())
+    project_id = uuid4()
+
+    responses = await asyncio.gather(*(_install(client, project_id=project_id) for _ in range(5)))
+
+    assert sorted(response.status_code for response in responses) == [201, 409, 409, 409, 409]
+    async with database() as db:
+        assert await db.scalar(select(func.count()).select_from(Release)) == 1
+
+
+async def test_a_chart_that_is_not_multi_deployable_is_installed_once_in_a_project(client, database):
+    content = json.loads((EXAMPLE / "helm-chart-content.json").read_text()) | {"multi_deployable": False}
+    for chart_id in ("jupyterlab-a", "jupyterlab-b"):
+        await _store(database, Chart(id=chart_id, version="4.3.0", content=content, chart_archive=_pack_example()))
+    project_id = uuid4()
+
+    first = await _install(client, chart_id="jupyterlab-a", project_id=project_id)
+    second = await _install(client, name="second-notebook", chart_id="jupyterlab-b", project_id=project_id)
+    other_project = await _install(client, chart_id="jupyterlab-b")
+
+    assert [first.status_code, second.status_code, other_project.status_code] == [201, 409, 201]
+
+
+async def test_installs_of_a_chart_that_is_not_multi_deployable_at_the_same_time_store_one_release(
+    client, database, monkeypatch
+):
+    create_release = crud.create_release
+
+    async def slow_create_release(db, release):
+        await asyncio.sleep(0.2)
+        await create_release(db, release)
+
+    monkeypatch.setattr(crud, "create_release", slow_create_release)
+    content = json.loads((EXAMPLE / "helm-chart-content.json").read_text()) | {"multi_deployable": False}
+    await _store(database, Chart(id="jupyterlab", version="4.3.0", content=content, chart_archive=_pack_example()))
+    project_id = uuid4()
+
+    responses = await asyncio.gather(
+        *(_install(client, name=f"notebook-{number}", project_id=project_id) for number in range(5))
+    )
+
+    assert sorted(response.status_code for response in responses) == [201, 409, 409, 409, 409]
+    async with database() as db:
+        assert await db.scalar(select(func.count()).select_from(Release)) == 1

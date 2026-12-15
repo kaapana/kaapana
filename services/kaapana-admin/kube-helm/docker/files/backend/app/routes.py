@@ -7,7 +7,7 @@ from os.path import dirname, join
 from typing import List, Optional
 
 import httpx
-from fastapi import APIRouter, HTTPException, Query, Request, Response, UploadFile
+from fastapi import APIRouter, HTTPException, Request, Response, UploadFile
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from kaapanapy.logger import get_logger
@@ -628,11 +628,37 @@ async def get_platforms():
 
 @router.get("/available-platforms")
 async def available_platforms(
-    container_registry_url: str,
-    encoded_auth: str = Query(...),
+    container_registry_url: Optional[str] = None,
+    encoded_auth: Optional[str] = None,
     platform_name: str = "kaapana-admin-chart",
-    auth_url: str = "https://codebase.helmholtz.cloud/jwt/auth",
+    auth_url: Optional[str] = None,
 ) -> List[str]:
+    if container_registry_url is None and encoded_auth is None:
+        if auth_url is not None:
+            raise HTTPException(
+                status_code=400,
+                detail="auth_url can only be given together with container_registry_url and encoded_auth.",
+            )
+        try:
+            release_values = helm_helper.helm_get_values(
+                settings.release_name, helm_namespace="default", raise_on_error=True
+            )
+        except RuntimeError:
+            logger.error("Could not read the platform's registry settings", exc_info=True)
+            raise HTTPException(status_code=500, detail="Could not read this platform's registry settings.")
+        global_values = (release_values or {}).get("global") or {}
+        container_registry_url = global_values.get("registry_url") or ""
+        if not container_registry_url:
+            raise HTTPException(
+                status_code=404,
+                detail="This platform has no registry configured yet. Enter one manually.",
+            )
+        username = global_values.get("credentials_registry_username") or ""
+        password = global_values.get("credentials_registry_password") or ""
+        encoded_auth = base64.b64encode(f"{username}:{password}".encode()).decode()
+    elif container_registry_url is None or encoded_auth is None:
+        raise HTTPException(status_code=400, detail="container_registry_url and encoded_auth must be given together.")
+
     try:
         decoded = base64.b64decode(encoded_auth).decode()
         container_registry_username, container_registry_password = decoded.split(":", 1)
@@ -648,26 +674,36 @@ async def available_platforms(
         scope = f"repository:{registry_path}/{platform_name}:pull"
         logger.info(f"Using scope: {scope}")
 
-        # Get JWT token
-        params = {
-            "client_id": "docker",
-            "offline_token": "true",
-            "service": "container_registry",
-            "scope": scope,
-        }
-        logger.info(f"Fetching token from: {auth_url} with params: {params}")
-
         async with httpx.AsyncClient() as client:
-            token_response = await client.get(
-                auth_url,
-                params=params,
-                auth=(container_registry_username, container_registry_password),
-                timeout=10.0,
+            service = "container_registry"
+            if auth_url is None:
+                challenge = (await client.get(f"https://{registry_host}/v2/", timeout=10.0)).headers.get(
+                    "www-authenticate", ""
+                )
+                fields = dict(re.findall(r'(\w+)="([^"]*)"', challenge))
+                if "realm" not in fields:
+                    raise HTTPException(
+                        status_code=502,
+                        detail=f"{registry_host} did not name a token service. Enter the token service URL.",
+                    )
+                auth_url = fields["realm"]
+                service = fields.get("service", service)
+
+            params = {
+                "client_id": "docker",
+                "offline_token": "true",
+                "service": service,
+                "scope": scope,
+            }
+            logger.info(f"Fetching token from: {auth_url} with params: {params}")
+            credentials = (
+                (container_registry_username, container_registry_password)
+                if container_registry_username or container_registry_password
+                else None
             )
+            token_response = await client.get(auth_url, params=params, auth=credentials, timeout=10.0)
             token_response.raise_for_status()
-            token_json = token_response.json()
-            logger.info(f"Token response: {token_json}")
-            token = token_json.get("token")
+            token = token_response.json().get("token")
 
             if not token:
                 raise HTTPException(status_code=401, detail="Authentication failed, token not received")
@@ -688,6 +724,8 @@ async def available_platforms(
 
         return sorted(tags, reverse=True)
 
+    except HTTPException:
+        raise
     except httpx.TimeoutException:
         logger.error("Request timed out")
         raise HTTPException(

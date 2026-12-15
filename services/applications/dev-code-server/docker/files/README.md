@@ -19,16 +19,14 @@ The environment includes:
 
 ### Python Environment
 
-- Python version: 3.x (installed via Ubuntu python3-full)
+- Python version: 3.12 (installed via Ubuntu python3.12)
 - Virtual environment path: /opt/venv
 
 Default packages:
 
 - numpy
 - pandas
-- scipy
-- matplotlib
-- jupyterlab
+- matplotlib, seaborn, plotly
 - torch, torchvision, torchaudio
 
 ### R Environment

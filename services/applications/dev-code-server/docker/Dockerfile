@@ -10,6 +10,9 @@ COPY --from=code_server /usr/lib/code-server /usr/lib/code-server
 COPY --from=code_server /usr/bin/code-server /usr/bin/code-server
 COPY --from=code_server /root/.local/share/code-server /root/.local/share/code-server
 
+# For the users' own plots; the base images carry no plotting libraries.
+RUN pip3 install -c https://codebase.helmholtz.cloud/kaapana/constraints/-/raw/0.7.0/constraints.txt plotly==5.24.1 seaborn==0.13.2
+
 RUN apt-get update && apt-get install -y --no-install-recommends \
     gnupg \
     libssl-dev \

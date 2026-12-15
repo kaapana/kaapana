@@ -8,6 +8,8 @@ COPY files/requirements.txt /app/
 COPY --from=constraints 0.7.0.txt /constraints.txt
 RUN python -m pip install --upgrade setuptools pip && pip3 install --force-reinstall -c /constraints.txt -r /app/requirements.txt
 
+RUN pip3 install -c /constraints.txt plotly==5.24.1 seaborn==0.13.2
+
 RUN jupyter-lab --generate-config && \
     mkdir -m 777 -p /kaapana/app/.jupyter/ && \
     cp /root/.jupyter/jupyter_lab_config.py /kaapana/app/.jupyter/

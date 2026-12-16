@@ -34,6 +34,11 @@ class Helm:
     The module does not download charts, so the caller provides each chart as a file.
 
     The options of each method are keyword-only, so that a new option does not change the existing calls.
+
+    A result that is not ok means that helm answered and refused the call. Every method raises HelmError when
+    helm gives no answer. Helm then could not be started, did not finish in time, was ended by a signal, or
+    printed output that cannot be read. After such an error from install, upgrade or uninstall, the state of the
+    release is unknown. A call of status reads it.
     """
 
     def __init__(self, binary: str = "helm") -> None:
@@ -121,6 +126,6 @@ class Helm:
             return HelmResult(ok=False, message=stderr)
         try:
             output = _HelmRelease.model_validate_json(stdout)
-        except ValidationError:
-            return HelmResult(ok=False, message=f"helm {command} succeeded, but its output could not be read.")
+        except ValidationError as error:
+            raise HelmError(f"helm {command} succeeded, but its output could not be read.") from error
         return HelmResult(ok=True, message="", manifest=output.manifest or None)

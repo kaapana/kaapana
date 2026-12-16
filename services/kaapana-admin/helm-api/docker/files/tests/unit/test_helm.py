@@ -129,14 +129,34 @@ async def test_a_failed_uninstall_reports_the_error_of_helm(helm, monkeypatch):
     assert "cluster unreachable" in result.message
 
 
-async def test_a_command_that_hangs_is_stopped_and_reported_as_failed(helm, pid_file):
+async def test_a_command_that_hangs_is_stopped_and_raises(helm, pid_file):
     # Unlike install, upgrade and uninstall, dry_run gets no extra seconds on top of timeout_s, so this test takes
     # one second.
-    result = await helm.dry_run("demo", CHART, "project-1", timeout_s=1)
+    with pytest.raises(HelmError, match="helm install did not finish within 1 seconds."):
+        await helm.dry_run("demo", CHART, "project-1", timeout_s=1)
 
-    assert not result.ok
-    assert result.message == "helm install did not finish within 1 seconds."
     assert_stopped(pid_file)
+
+
+async def test_lint_raises_when_helm_hangs(helm, pid_file):
+    with pytest.raises(HelmError, match="helm lint did not finish within 1 seconds."):
+        await helm.lint(CHART, timeout_s=1)
+
+    assert_stopped(pid_file)
+
+
+async def test_a_call_raises_when_helm_cannot_be_started(tmp_path):
+    helm = Helm(binary=str(tmp_path / "helm-that-does-not-exist"))
+
+    with pytest.raises(HelmError, match="helm cannot be started"):
+        await helm.install("demo", CHART, "project-1")
+
+
+async def test_a_call_raises_when_a_signal_ends_helm(helm, monkeypatch):
+    monkeypatch.setenv("FAKE_HELM_SIGNAL", "1")
+
+    with pytest.raises(HelmError, match="helm uninstall was ended by signal 9."):
+        await helm.uninstall("demo", "project-1")
 
 
 async def test_a_cancelled_call_stops_helm(helm, pid_file):
@@ -162,13 +182,11 @@ async def test_a_cancelled_call_stops_helm(helm, pid_file):
     ],
     ids=["not JSON", "empty", "version as text", "unknown status"],
 )
-async def test_install_reports_output_that_it_cannot_read(helm, monkeypatch, output):
+async def test_install_raises_on_output_that_it_cannot_read(helm, monkeypatch, output):
     monkeypatch.setenv("FAKE_HELM_OUTPUT", output)
 
-    result = await helm.install("demo", CHART, "project-1")
-
-    assert not result.ok
-    assert result.message == "helm install succeeded, but its output could not be read."
+    with pytest.raises(HelmError, match="helm install succeeded, but its output could not be read."):
+        await helm.install("demo", CHART, "project-1")
 
 
 async def test_status_raises_on_output_that_it_cannot_read(helm, monkeypatch):

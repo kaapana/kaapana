@@ -85,10 +85,8 @@ async def test_a_lint_that_takes_too_long_is_stopped(chart):
     loops = "{{ range until 10000 }}{{ range until 10000 }}{{ range until 10000 }}x{{ end }}{{ end }}{{ end }}"
     template.write_text(template.read_text() + f"  slow: {loops}\n")
 
-    result = await Helm().lint(chart, timeout_s=2)
-
-    assert not result.ok
-    assert "did not finish" in result.message
+    with pytest.raises(HelmError, match="did not finish"):
+        await Helm().lint(chart, timeout_s=2)
 
 
 # Helm checks its flags before it contacts the cluster. A call that reaches the cluster therefore proves that

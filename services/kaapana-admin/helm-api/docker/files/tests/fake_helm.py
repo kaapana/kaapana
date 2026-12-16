@@ -6,10 +6,12 @@ release. It also refuses install, upgrade and status without `--output json`, be
 Its error texts are shorter than those of helm 4. They keep the words that the tests check for.
 
 FAKE_HELM_HANGS names a file. The script writes its process id there and then does not finish.
+FAKE_HELM_SIGNAL makes the script end itself with a signal, as if the system had killed it.
 """
 
 import json
 import os
+import signal
 import sys
 import time
 from pathlib import Path
@@ -34,6 +36,8 @@ def main() -> None:
     release = positional[0]
     if os.environ.get("FAKE_HELM_UNREACHABLE"):
         fail("Kubernetes cluster unreachable")
+    if os.environ.get("FAKE_HELM_SIGNAL"):
+        os.kill(os.getpid(), signal.SIGKILL)
     if "FAKE_HELM_HANGS" in os.environ:
         pid_file = Path(os.environ["FAKE_HELM_HANGS"])
         # Rename the finished file into place, so that a test never reads a half-written process id.

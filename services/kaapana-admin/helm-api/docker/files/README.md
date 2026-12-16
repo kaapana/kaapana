@@ -37,7 +37,7 @@ Out of the box, the test suite runs without Postgres, Helm, or a cluster. Four i
   ```bash
   HELM_API_TEST_DATABASE_URL=postgresql+asyncpg://helmapi:helmapi@127.0.0.1:5432/helmapi python -m pytest tests
   ```
-- **Cluster** (`tests/integration/test_helm_on_a_cluster.py` and `tests/integration/test_helm_failure_reasons.py`): needs `helm`, a kubeconfig, and `HELM_API_TEST_NAMESPACE` pointing to an existing namespace. The second file checks that the module recognises why helm refuses a call. For it, the account also needs the right to act as another user and to create quotas, jobs and pods in the namespace. The tests uninstall their own releases; create a temporary namespace and delete it afterwards:
+- **Cluster** (`tests/integration/test_helm_on_a_cluster.py` and `tests/integration/test_helm_failure_reasons.py`): needs `helm`, a kubeconfig, and `HELM_API_TEST_NAMESPACE` pointing to an existing namespace. The second file checks that the module recognises why helm refuses a call. For both files, the account also needs the right to act as another user. For the second file, it also needs the right to create quotas, jobs and pods in the namespace. The tests uninstall their own releases; create a temporary namespace and delete it afterwards:
   ```bash
   kubectl create namespace helm-api-test
   HELM_API_TEST_NAMESPACE=helm-api-test python -m pytest tests

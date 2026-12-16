@@ -1,7 +1,7 @@
 """These tests run the real helm binary against a real cluster and remove their releases again.
 
 They need a kubeconfig and a namespace in which the caller may create objects. The environment variable
-HELM_API_TEST_NAMESPACE names it.
+HELM_API_TEST_NAMESPACE names it. The account also needs the right to act as another user.
 """
 
 import os
@@ -10,7 +10,7 @@ import uuid
 
 import pytest
 import pytest_asyncio
-from app.helm import Helm, HelmReleaseStatus, HelmResult
+from app.helm import Helm, HelmFailureReason, HelmReleaseStatus, HelmResult
 
 from tests.helpers import CHART, TRICKY_VALUE
 
@@ -101,6 +101,18 @@ async def test_uninstall_removes_the_release(release):
 
 async def test_uninstall_of_a_release_that_does_not_exist_is_not_a_failure(release):
     assert (await helm.uninstall(release, NAMESPACE)).ok
+
+
+async def test_uninstall_by_an_account_without_rights_is_refused(release, monkeypatch):
+    await helm.install(release, CHART, NAMESPACE)
+    monkeypatch.setenv("HELM_KUBEASUSER", "helm-api-test-account-without-rights")
+
+    result = await helm.uninstall(release, NAMESPACE)
+
+    monkeypatch.delenv("HELM_KUBEASUSER")
+    assert not result.ok
+    assert result.reason is HelmFailureReason.NO_PERMISSION
+    assert (await helm.status(release, NAMESPACE)).status is HelmReleaseStatus.DEPLOYED
 
 
 async def test_install_of_a_chart_that_renders_nothing_succeeds(release, tmp_path):

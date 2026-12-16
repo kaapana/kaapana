@@ -73,7 +73,7 @@ def main() -> None:
             releases[key] = result
         print(json.dumps(result))
     elif command == "uninstall":
-        if key not in releases and "--ignore-not-found" not in rest:
+        if key not in releases:
             fail(f"uninstall: Release not loaded: {release}: release: not found")
         releases.pop(key, None)
     elif command == "status":

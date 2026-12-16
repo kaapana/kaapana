@@ -105,10 +105,13 @@ class Helm:
 
     async def uninstall(self, release: str, namespace: str, *, timeout_s: int = 300) -> HelmResult:
         """Remove a release. A release that helm does not know is not a failure."""
-        arguments = ["uninstall", "--namespace", namespace, "--ignore-not-found", "--timeout", f"{timeout_s}s"]
-        arguments += ["--", release]
+        arguments = ["uninstall", "--namespace", namespace, "--timeout", f"{timeout_s}s", "--", release]
         returncode, _, stderr = await run(self._binary, *arguments, timeout_s=timeout_s + GRACE_S)
-        return HelmResult(ok=True, message="") if returncode == 0 else _refused(stderr)
+        # The module recognises a missing release itself. With `--ignore-not-found`, helm also reports success
+        # when it may not read the release, although the release then stays installed.
+        if returncode == 0 or "release: not found" in stderr:
+            return HelmResult(ok=True, message="")
+        return _refused(stderr)
 
     async def status(self, release: str, namespace: str, *, timeout_s: int = 60) -> HelmReleaseState | None:
         """Read the status of a release. The result is None when helm does not know the release.

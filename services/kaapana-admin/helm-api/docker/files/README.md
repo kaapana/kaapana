@@ -30,14 +30,14 @@ source ~/.venvs/helm-api-tests/bin/activate
 python -m pytest tests
 ```
 
-Out of the box, the test suite runs without Postgres, Helm, or a cluster. Three integration test files opt in when their prerequisites are available:
+Out of the box, the test suite runs without Postgres, Helm, or a cluster. Four integration test files opt in when their prerequisites are available:
 
 - **Helm binary** (`tests/integration/test_helm_binary.py`): runs automatically when `helm` is on `PATH` (no cluster needed).
 - **PostgreSQL** (`tests/integration/test_postgres.py`): runs when `HELM_API_TEST_DATABASE_URL` is set. Each test creates and drops its own schema, so you can point it at the compose database without touching the API's data:
   ```bash
   HELM_API_TEST_DATABASE_URL=postgresql+asyncpg://helmapi:helmapi@127.0.0.1:5432/helmapi python -m pytest tests
   ```
-- **Cluster** (`tests/integration/test_helm_on_a_cluster.py`): needs `helm`, a kubeconfig, and `HELM_API_TEST_NAMESPACE` pointing to an existing namespace. The tests uninstall their own releases; create a temporary namespace and delete it afterwards:
+- **Cluster** (`tests/integration/test_helm_on_a_cluster.py` and `tests/integration/test_helm_failure_reasons.py`): needs `helm`, a kubeconfig, and `HELM_API_TEST_NAMESPACE` pointing to an existing namespace. The second file checks that the module recognises why helm refuses a call. For it, the account also needs the right to act as another user and to create quotas, jobs and pods in the namespace. The tests uninstall their own releases; create a temporary namespace and delete it afterwards:
   ```bash
   kubectl create namespace helm-api-test
   HELM_API_TEST_NAMESPACE=helm-api-test python -m pytest tests

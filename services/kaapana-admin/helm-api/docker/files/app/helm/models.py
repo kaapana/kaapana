@@ -3,6 +3,22 @@ from enum import StrEnum
 from pydantic import BaseModel, ConfigDict
 
 
+class HelmFailureReason(StrEnum):
+    """These are the reasons for which helm refuses a call, as far as the module recognises them."""
+
+    NAME_IN_USE = "name_in_use"
+    NOT_DEPLOYED = "not_deployed"
+    OPERATION_IN_PROGRESS = "operation_in_progress"
+    CLUSTER_UNREACHABLE = "cluster_unreachable"
+    NAMESPACE_NOT_FOUND = "namespace_not_found"
+    NO_PERMISSION = "no_permission"
+    QUOTA_EXCEEDED = "quota_exceeded"
+    OBJECT_EXISTS = "object_exists"
+    INVALID_VALUES = "invalid_values"
+    TIMED_OUT = "timed_out"
+    UNKNOWN = "unknown"
+
+
 class HelmResult(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
@@ -11,6 +27,8 @@ class HelmResult(BaseModel):
     message: str
     # This is the YAML of the rendered Kubernetes objects. It is None when the call failed or rendered nothing.
     manifest: str | None = None
+    # This says why helm refused the call. It is None when the call succeeded.
+    reason: HelmFailureReason | None = None
 
 
 class HelmReleaseStatus(StrEnum):

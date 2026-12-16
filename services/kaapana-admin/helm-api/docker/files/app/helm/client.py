@@ -1,15 +1,37 @@
+import re
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from app.helm.exceptions import HelmError
-from app.helm.models import HelmReleaseState, HelmReleaseStatus, HelmResult
+from app.helm.models import HelmFailureReason, HelmReleaseState, HelmReleaseStatus, HelmResult
 from app.helm.runner import run
 
 # Helm enforces the time limit of an install, an upgrade and an uninstall itself. The process gets these extra
 # seconds before it is killed, so that helm can report the timeout itself. For the other calls, helm has no
 # time limit of its own, and the process is killed at the time limit.
 GRACE_S = 30
+
+# Helm reports every refusal with the same exit code, so only its error text tells the reasons apart. The first
+# pattern that matches decides. An unreachable cluster comes before the time limit, because the error text of a
+# cluster that does not respond can contain both.
+_REASONS = {
+    r"cannot reuse a name that is still in use": HelmFailureReason.NAME_IN_USE,
+    r"has no deployed releases": HelmFailureReason.NOT_DEPLOYED,
+    r"another operation \(install/upgrade/rollback\) is in progress": HelmFailureReason.OPERATION_IN_PROGRESS,
+    r"cluster unreachable": HelmFailureReason.CLUSTER_UNREACHABLE,
+    r'namespaces "[^"]+" not found': HelmFailureReason.NAMESPACE_NOT_FOUND,
+    r"is forbidden: User": HelmFailureReason.NO_PERMISSION,
+    r"exceeded quota": HelmFailureReason.QUOTA_EXCEEDED,
+    r"exists and cannot be imported into the current release": HelmFailureReason.OBJECT_EXISTS,
+    r"values don't meet the specifications of the schema": HelmFailureReason.INVALID_VALUES,
+    r"context deadline exceeded": HelmFailureReason.TIMED_OUT,
+}
+
+
+def _refused(message: str) -> HelmResult:
+    patterns = (reason for pattern, reason in _REASONS.items() if re.search(pattern, message))
+    return HelmResult(ok=False, message=message, reason=next(patterns, HelmFailureReason.UNKNOWN))
 
 
 # These models describe the JSON output of helm, which also has many fields that the module does not use.
@@ -76,17 +98,17 @@ class Helm:
         if returncode == 0:
             # Helm only warns about a dependency that is missing in the chart, but it refuses to install such a chart.
             missing = [line for line in stdout.splitlines() if "missing these dependencies" in line]
-            return HelmResult(ok=not missing, message="\n".join(missing))
+            return _refused("\n".join(missing)) if missing else HelmResult(ok=True, message="")
         # Helm prints a heading before the findings. The heading is not a finding.
         findings = "\n".join(line for line in stdout.splitlines() if not line.startswith("==> Linting")).strip()
-        return HelmResult(ok=False, message=findings or stderr)
+        return _refused(findings or stderr)
 
     async def uninstall(self, release: str, namespace: str, *, timeout_s: int = 300) -> HelmResult:
         """Remove a release. A release that helm does not know is not a failure."""
         arguments = ["uninstall", "--namespace", namespace, "--ignore-not-found", "--timeout", f"{timeout_s}s"]
         arguments += ["--", release]
         returncode, _, stderr = await run(self._binary, *arguments, timeout_s=timeout_s + GRACE_S)
-        return HelmResult(ok=returncode == 0, message=stderr if returncode != 0 else "")
+        return HelmResult(ok=True, message="") if returncode == 0 else _refused(stderr)
 
     async def status(self, release: str, namespace: str, *, timeout_s: int = 60) -> HelmReleaseState | None:
         """Read the status of a release. The result is None when helm does not know the release.
@@ -123,7 +145,7 @@ class Helm:
         arguments += ["--", release, str(chart)]
         returncode, stdout, stderr = await run(self._binary, *arguments, timeout_s=timeout_s)
         if returncode != 0:
-            return HelmResult(ok=False, message=stderr)
+            return _refused(stderr)
         try:
             output = _HelmRelease.model_validate_json(stdout)
         except ValidationError as error:

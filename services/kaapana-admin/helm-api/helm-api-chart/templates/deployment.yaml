@@ -76,11 +76,14 @@ spec:
               port: 8080
             periodSeconds: 10
             timeoutSeconds: 3
+          # The helm processes run inside this container, so they share its memory and CPU with the workers.
           resources:
             limits:
               memory: "1024Mi"
+              cpu: "2"
             requests:
-              memory: "100Mi"
+              memory: "256Mi"
+              cpu: "250m"
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

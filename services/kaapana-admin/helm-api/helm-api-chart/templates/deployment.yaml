@@ -84,8 +84,7 @@ spec:
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
-            # The image defines no user, so it would run as root. Kubernetes refuses to start a
-            # container that must not be root, unless a numeric user is set here.
+            # The service needs no root rights.
             runAsNonRoot: true
             runAsUser: 1000
             runAsGroup: 1000

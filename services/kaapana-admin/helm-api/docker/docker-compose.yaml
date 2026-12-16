@@ -32,8 +32,6 @@ services:
       - PORT=8080
       - WORKERS=1
       - LOG_LEVEL=INFO
-      # The container runs as root, so its bytecode files would be owned by root in the mounted folder.
-      - PYTHONDONTWRITEBYTECODE=1
     depends_on:
       postgres:
         condition: service_healthy

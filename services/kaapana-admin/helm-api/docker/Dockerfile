@@ -19,4 +19,7 @@ RUN python -m pip install -c /constraints.txt --no-cache-dir -r /app/requirement
 COPY files/ /app
 RUN chmod +x /app/boot.sh
 
+# The service needs no root rights.
+USER 1000:1000
+
 CMD ["/app/boot.sh"]

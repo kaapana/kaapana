@@ -35,7 +35,7 @@ def main() -> None:
         fail("the fake helm prints only JSON")
     release = positional[0]
     if os.environ.get("FAKE_HELM_UNREACHABLE"):
-        fail("Kubernetes cluster unreachable")
+        fail("kubernetes cluster unreachable")
     if os.environ.get("FAKE_HELM_SIGNAL"):
         os.kill(os.getpid(), signal.SIGKILL)
     if "FAKE_HELM_HANGS" in os.environ:
@@ -56,13 +56,14 @@ def main() -> None:
             values = Path(rest[rest.index("--values") + 1]).read_text()
             message = values.removeprefix("message: ").strip()
         existing = releases.get(key)
-        if command == "install" and existing:
+        dry_run = "--dry-run=server" in rest
+        # Helm accepts a dry run of a release name that is in use. Only the install itself refuses it.
+        if command == "install" and existing and not dry_run:
             fail("INSTALLATION FAILED: cannot reuse a name that is still in use")
         if command == "upgrade" and "--reset-values" not in rest and "--values" not in rest:
             message = existing["message"] if existing else message
         if command == "upgrade" and not existing:
             fail(f'UPGRADE FAILED: "{release}" has no deployed releases')
-        dry_run = "--dry-run=server" in rest
         result = {
             "info": {"status": "pending-install" if dry_run else "deployed"},
             "version": existing["version"] + 1 if existing else 1,

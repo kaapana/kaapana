@@ -170,7 +170,7 @@ def build(
         True,
         "--export-platform-images-tarball/--no-export-platform-images-tarball",
         envvar="EXPORT_PLATFORM_IMAGES_TARBALL",
-        help="Export the (large) platform images tarball. Turn off when targets pull these images from the registry instead of a true air-gap import.",
+        help="Include the (large) platform images tarball in the offline installer. Set to false if the target can pull the platform images from the registry at deploy time.",
     ),
     offline_image_platform: str | None = typer.Option(
         None,

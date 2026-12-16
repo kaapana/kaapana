@@ -13,6 +13,10 @@ server {
 	# Selkies prebuilt web client (SPA).
 	root /usr/share/selkies/selkies-dashboard/;
 	index index.html;
+	# A page the browser stored asks for the scripts of the version it came with, which an updated
+	# image no longer has, so it must ask for the page on every visit. For every file, because
+	# src/ and manifest.json keep their names between versions.
+	add_header Cache-Control "no-cache";
 
 	# Selkies data websocket (pixelflux stripes). The client connects to "<base>websockets";
 	# match that suffix (singular or plural) under any ingress prefix. Selkies accepts the

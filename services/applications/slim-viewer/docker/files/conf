@@ -5,6 +5,11 @@ server {
     root /usr/share/nginx/html;
     index index.html index.htm;
 
+    # A page the browser stored asks for the scripts of the version it came with, which an updated
+    # image no longer has, so it must ask for the page on every visit. For every file, because
+    # config/local.js and some scripts keep their names between versions.
+    add_header Cache-Control "no-cache";
+
     location /slim/ {
         alias /usr/share/nginx/html/slim/;
         index index.html;

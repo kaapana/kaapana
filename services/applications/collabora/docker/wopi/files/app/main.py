@@ -2,7 +2,6 @@ import logging
 import asyncio
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Depends
-from fastapi.staticfiles import StaticFiles
 
 from app.model.websockets import ConnectionManager
 from app.dependencies import (
@@ -10,6 +9,7 @@ from app.dependencies import (
     get_wopi,
 )
 from app.config import get_settings
+from app.ui_files import UiFiles
 from app.routers.wopi import router as wopi
 from app.routers.wopi_control import router as wopi_control
 from app.routers.documents import router as document
@@ -81,4 +81,4 @@ async def websocket_endpoint(
         con_mgr.disconnect(websocket)
 
 
-app.mount("/", StaticFiles(directory="ui/dist", html=True), name="static")
+app.mount("/", UiFiles(directory="ui/dist", html=True), name="static")

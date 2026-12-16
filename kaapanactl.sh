@@ -1562,25 +1562,25 @@ function load_kaapana_config {
     # which case the operator is prompted for one.
     SET_KEYCLOAK_ADMIN_PASSWORD=false
 
-    FAST_DATA_DIR="/home/kaapana" # Directory on the server, where stateful application-data will be stored (databases, processing tmp data etc.)
-    SLOW_DATA_DIR="/home/kaapana" # Directory on the server, where the DICOM images will be stored (can be slower)
+    FAST_DATA_DIR="${FAST_DATA_DIR:-/home/kaapana}" # Directory on the server, where stateful application-data will be stored (databases, processing tmp data etc.)
+    SLOW_DATA_DIR="${SLOW_DATA_DIR:-/home/kaapana}" # Directory on the server, where the DICOM images will be stored (can be slower)
 
     HTTP_PORT="80"      # -> has to be 80
     HTTPS_PORT="443"    # HTTPS port
     DICOM_PORT="11112"  # configure DICOM receiver port
 
-    SMTP_HOST=""
-    SMTP_PORT="0"
-    EMAIL_ADDRESS_SENDER=""
-    SMTP_USERNAME=""
-    SMTP_PASSWORD=""
+    SMTP_HOST="${SMTP_HOST:-}"
+    SMTP_PORT="${SMTP_PORT:-0}"
+    EMAIL_ADDRESS_SENDER="${EMAIL_ADDRESS_SENDER:-}"
+    SMTP_USERNAME="${SMTP_USERNAME:-}"
+    SMTP_PASSWORD="${SMTP_PASSWORD:-}"
 
     # Upload portal: DICOM receiver that uploaded studies are forwarded to
-    UPLOAD_PORTAL_PACS=""
-    UPLOAD_PORTAL_PORT=""
-    UPLOAD_PORTAL_AE_TITLE=""
-    # Upload portal: address notified about each incoming upload
-    EMAIL_RECEIVER=""
+    UPLOAD_PORTAL_PACS="${UPLOAD_PORTAL_PACS:-}"
+    UPLOAD_PORTAL_PORT="${UPLOAD_PORTAL_PORT:-}"
+    UPLOAD_PORTAL_AE_TITLE="${UPLOAD_PORTAL_AE_TITLE:-}"
+    # Upload portal: comma-separated addresses notified about each incoming upload
+    EMAIL_RECEIVER="${EMAIL_RECEIVER:-}"
 
     # List the CIDRs of the site's LDAP or AD servers, separated by commas, e.g. "10.20.30.40/32".
     # Keycloak can only reach servers outside the cluster if they are listed here.
@@ -2595,7 +2595,7 @@ function deploy_chart {
     --set-string global.upload_portal_pacs="$UPLOAD_PORTAL_PACS" \
     --set-string global.upload_portal_port="$UPLOAD_PORTAL_PORT" \
     --set-string global.upload_portal_ae_title="$UPLOAD_PORTAL_AE_TITLE" \
-    --set-string global.email_receiver="$EMAIL_RECEIVER" \
+    --set-string global.email_receiver="${EMAIL_RECEIVER//,/\\,}" \
     --set-string global.storage_class_fast="$STORAGE_CLASS_FAST" \
     --set-string global.storage_class_slow="$STORAGE_CLASS_SLOW" \
     --set-string global.storage_class_workflow="$STORAGE_CLASS_WORKFLOW" \

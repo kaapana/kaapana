@@ -1,14 +1,3 @@
-"""
-Guards the Loki log retention (kaapana#2531): login and access logs of Keycloak and
-oauth2-proxy are kept 90 days, every other log 7 days, both periods are chart values.
-
-Renders the Loki chart with `helm template` (skipped when helm is not on PATH) and
-reads the Loki config from it. No cluster required.
-
-Run from anywhere:
-    pytest services/monitoring/loki/tests/test_loki_retention.py
-"""
-
 import re
 import shutil
 import subprocess
@@ -42,7 +31,6 @@ def _helm_template(tmp_path: Path, *extra: str, base=BASE_VALUES):
     helm = shutil.which("helm")
     if not helm:
         pytest.skip("helm not on PATH")
-    # The build adds the library chart; a copy keeps the source tree free of charts/.
     chart = tmp_path / "loki-chart"
     shutil.copytree(LOKI_CHART, chart)
     shutil.copytree(LIBRARY_CHART, chart / "charts" / LIBRARY_CHART.name)
@@ -77,7 +65,6 @@ def test_defaults_keep_auth_logs_90_days_and_all_else_7(tmp_path):
 
 
 def test_search_may_span_the_whole_retention(tmp_path):
-    # Loki's default max_query_length (30d1h) refuses a 90-day search.
     assert _render_limits(tmp_path)["max_query_length"] == 0
 
 
@@ -92,7 +79,6 @@ def test_platform_reverse_proxy_namespace_is_selected(tmp_path):
 
 
 def test_missing_admin_namespace_fails_the_render(tmp_path):
-    # An empty namespace would match no stream and silently keep 7 days.
     base = [v for v in BASE_VALUES if not v.startswith("global.admin_namespace=")]
     result = _helm_template(tmp_path, base=base)
     assert result.returncode != 0
@@ -115,8 +101,6 @@ def test_no_apps_means_no_stream_rule(tmp_path):
 
 
 def test_selected_apps_exist_as_pod_labels():
-    # Promtail's "app" label comes from the pod label app.kubernetes.io/name; a renamed
-    # label would silently drop the app's logs back to the default period.
     values = yaml.safe_load((LOKI_CHART / "values.yaml").read_text(encoding="utf-8"))
     labels = set()
     for template in ADMIN_CHARTS.glob("**/templates/*.yaml"):

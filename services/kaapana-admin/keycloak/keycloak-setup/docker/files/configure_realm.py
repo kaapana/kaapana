@@ -117,6 +117,9 @@ def _run_setup(keycloak, oidc_client_secret, kaapana_init_password):
             "kaapana-service", "realm-management", role
         )
 
+    # "+" takes the allowed origins from the redirect URIs, so an extra reverse proxy does not break the account console
+    keycloak.set_client_web_origins("account-console", ["+"])
+
 
 def _setup_with_retries(
     run, max_retries=_MAX_RETRIES, base_delay=_RETRY_BASE_DELAY, sleep=time.sleep

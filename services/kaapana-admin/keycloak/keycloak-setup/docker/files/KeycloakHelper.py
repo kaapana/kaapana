@@ -230,6 +230,18 @@ class KeycloakHelper:
         url = self.auth_url + f"kaapana/clients/{id}"
         return self.make_authorized_request(url, requests.get)
 
+    def set_client_web_origins(self, client_name: str, web_origins: list):
+        """
+        Replace the web origins of an existing client, keeping all its other settings.
+
+        Needed for clients Keycloak creates itself, such as account-console, which
+        are not defined in the realm_objects files.
+        """
+        client = self.get_client(client_name).json()
+        client["webOrigins"] = web_origins
+        url = self.auth_url + f"kaapana/clients/{client['id']}"
+        return self.make_authorized_request(url, requests.put, payload=client)
+
     def post_client(self, payload, update=True, **kwargs):
         url = self.auth_url + "kaapana/clients"
         client_name = payload["clientId"]

@@ -11,6 +11,7 @@ Run from anywhere:
 """
 
 import os
+import re
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -107,3 +108,20 @@ def test_setup_with_retries_does_not_retry_on_400():
 
     with pytest.raises(requests.exceptions.HTTPError):
         cr._setup_with_retries(run, max_retries=3, base_delay=0, sleep=lambda _s: None)
+
+
+def test_run_setup_sets_account_console_web_origins(monkeypatch, tmp_path):
+    chart_objects = Path(__file__).resolve().parent.parent / "keycloak-setup-chart" / "realm_objects"
+    for src in chart_objects.glob("*.json"):
+        # The realm files are Helm templates; fill the placeholders with a number.
+        (tmp_path / src.name).write_text(re.sub(r"\{\{[^}]*\}\}", "0", src.read_text()))
+    monkeypatch.setattr(cr, "REALM_OBJECTS_ROOT_DIR", tmp_path)
+    monkeypatch.setenv("HOSTNAME", "kaapana.example.org")
+    monkeypatch.setenv("HTTPS_PORT", "443")
+    monkeypatch.setenv("SYSTEM_USER_PASSWORD", "x")
+    monkeypatch.setenv("KEYCLOAK_SERVICE_CLIENT_SECRET", "x")
+    keycloak = MagicMock()
+
+    cr._run_setup(keycloak, oidc_client_secret="x", kaapana_init_password="x")
+
+    keycloak.set_client_web_origins.assert_called_once_with("account-console", ["+"])

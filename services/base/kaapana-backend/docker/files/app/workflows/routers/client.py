@@ -25,6 +25,7 @@ from app.dependencies import (
     get_allowed_software,
     get_db,
     get_opensearch,
+    get_optional_project,
     get_project,
 )
 from app.workflows import crud, schemas
@@ -333,7 +334,7 @@ def get_my_project_jobs(
     status: str = None,
     limit: int = None,
     db: Session = Depends(get_db),
-    project=Depends(get_project),
+    project=Depends(get_optional_project),
 ):
     """
     Get jobs scoped to the current project.

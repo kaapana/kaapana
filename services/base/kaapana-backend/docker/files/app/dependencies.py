@@ -70,12 +70,27 @@ def get_opensearch(request: Request):
 
 
 def get_project(request: Request):
-    project = request.headers.get("Project")
-    if not project:
-        return None
+    project_header = request.headers.get("Project")
+    if not project_header:
+        raise HTTPException(status_code=400, detail="Missing Project header")
     try:
-        return json.loads(project)
+        project = json.loads(project_header)
     except json.JSONDecodeError:
+        raise HTTPException(status_code=400, detail="Invalid Project header")
+    return project
+
+
+def get_optional_project(request: Request):
+    """
+    Like get_project, but return None instead of failing when the Project header
+    is missing or invalid.
+
+    The header only exists once the browser has a Project cookie, which the
+    landing page sets after its first requests on a fresh login.
+    """
+    try:
+        return get_project(request)
+    except HTTPException:
         return None
 
 

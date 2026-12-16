@@ -93,7 +93,10 @@ dicom_send = DcmSendOperator(
     namespace=SERVICES_NAMESPACE,
     enable_proxy=True,
     no_proxy=".svc,.svc.cluster,.svc.cluster.local",
-    labels={"network-access-external-ips": "true"},
+    labels={
+        "network-access-external-ips": "true",
+        "network-access-upload-portal": "true",
+    },
 )
 
 remove_object_from_file_uploads = LocalVolumeMountOperator(
@@ -110,7 +113,10 @@ send_email = SendIncomingEmailOperator(
     input_operator=unzip_files,
     namespace=SERVICES_NAMESPACE,
     no_proxy=".svc,.svc.cluster,.svc.cluster.local",
-    labels={"network-access-external-ips": "true"},
+    labels={
+        "network-access-external-ips": "true",
+        "network-access-upload-portal": "true",
+    },
 )
 
 clean = LocalWorkflowCleanerOperator(

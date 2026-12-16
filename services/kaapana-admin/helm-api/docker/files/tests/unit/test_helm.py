@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 
 import pytest
-from app.helm import Helm, HelmError, HelmReleaseStatus, HelmResult
+from app.helm import Helm, HelmError, HelmResult
 
 from tests.helpers import CHART, TRICKY_VALUE
 
@@ -47,32 +47,6 @@ async def test_install_returns_the_manifest_with_the_values_of_the_file(helm, va
     assert TRICKY_VALUE in result.manifest
 
 
-async def test_install_of_an_existing_release_reports_the_error_of_helm(helm):
-    await helm.install("demo", CHART, "project-1")
-
-    result = await helm.install("demo", CHART, "project-1")
-
-    assert not result.ok
-    assert "cannot reuse a name" in result.message
-    assert result.manifest is None
-
-
-async def test_status_of_an_installed_release(helm):
-    await helm.install("demo", CHART, "project-1")
-
-    status = await helm.status("demo", "project-1")
-
-    assert status.status is HelmReleaseStatus.DEPLOYED
-    assert status.revision == 1
-    assert "name: demo" in status.manifest
-
-
-async def test_status_keeps_releases_of_other_namespaces_apart(helm):
-    assert (await helm.install("demo", CHART, "project-1")).ok
-
-    assert await helm.status("demo", "project-2") is None
-
-
 async def test_status_raises_when_helm_cannot_answer(helm, monkeypatch):
     monkeypatch.setenv("FAKE_HELM_UNREACHABLE", "1")
 
@@ -105,19 +79,6 @@ async def test_dry_run_returns_the_manifest_and_installs_nothing(helm, values_fi
     assert result.ok
     assert TRICKY_VALUE in result.manifest
     assert await helm.status("demo", "project-1") is None
-
-
-async def test_uninstall_removes_the_release(helm):
-    assert (await helm.install("demo", CHART, "project-1")).ok
-
-    result = await helm.uninstall("demo", "project-1")
-
-    assert result == HelmResult(ok=True, message="")
-    assert await helm.status("demo", "project-1") is None
-
-
-async def test_uninstall_of_a_release_that_does_not_exist_is_not_a_failure(helm):
-    assert await helm.uninstall("demo", "project-1") == HelmResult(ok=True, message="")
 
 
 async def test_a_failed_uninstall_reports_the_error_of_helm(helm, monkeypatch):

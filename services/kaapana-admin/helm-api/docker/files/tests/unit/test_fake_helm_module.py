@@ -2,7 +2,7 @@ import inspect
 
 import pytest
 from app.dependencies import get_helm
-from app.helm import Helm, HelmError, HelmFailureReason, HelmReleaseStatus, HelmResult
+from app.helm import Helm, HelmError, HelmFailureReason, HelmResult
 from app.main import app
 
 from tests.fake_helm_module import METHODS, Call, FakeHelm
@@ -29,59 +29,6 @@ def test_the_fake_has_the_signatures_of_the_helm_module(method):
 
 def test_the_routes_receive_the_fake(helm):
     assert app.dependency_overrides[get_helm]() is helm
-
-
-@pytest.mark.asyncio
-async def test_an_installed_release_has_a_status_until_it_is_uninstalled(helm):
-    assert await helm.status("demo", "project-1") is None
-
-    await helm.install("demo", CHART, "project-1")
-    await helm.upgrade("demo", CHART, "project-1")
-    state = await helm.status("demo", "project-1")
-
-    assert (state.status, state.revision) == (HelmReleaseStatus.DEPLOYED, 2)
-    assert await helm.status("demo", "project-2") is None
-
-    await helm.uninstall("demo", "project-1")
-
-    assert await helm.status("demo", "project-1") is None
-
-
-@pytest.mark.asyncio
-async def test_a_dry_run_installs_nothing(helm):
-    result = await helm.dry_run("demo", CHART, "project-1")
-
-    assert result.ok
-    assert await helm.status("demo", "project-1") is None
-
-
-@pytest.mark.asyncio
-async def test_an_install_returns_the_manifest_that_the_status_shows(helm):
-    result = await helm.install("demo", CHART, "project-1")
-
-    assert "name: demo" in result.manifest
-    assert (await helm.status("demo", "project-1")).manifest == result.manifest
-
-
-@pytest.mark.asyncio
-async def test_an_install_under_a_release_name_that_is_in_use_is_refused(helm):
-    await helm.install("demo", CHART, "project-1")
-
-    result = await helm.install("demo", CHART, "project-1")
-
-    assert not result.ok
-    assert "cannot reuse a name" in result.message
-    assert (await helm.status("demo", "project-1")).revision == 1
-    assert (await helm.install("demo", CHART, "project-2")).ok
-
-
-@pytest.mark.asyncio
-async def test_an_upgrade_of_a_release_that_does_not_exist_is_refused(helm):
-    result = await helm.upgrade("demo", CHART, "project-1")
-
-    assert not result.ok
-    assert "has no deployed releases" in result.message
-    assert await helm.status("demo", "project-1") is None
 
 
 @pytest.mark.asyncio

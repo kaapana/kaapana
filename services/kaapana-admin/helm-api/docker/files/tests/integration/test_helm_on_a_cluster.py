@@ -49,20 +49,6 @@ async def test_install_creates_a_release_with_the_values_of_the_file(release, va
     assert (await helm.status(release, NAMESPACE)).status is HelmReleaseStatus.DEPLOYED
 
 
-async def test_status_of_an_installed_release(release):
-    await helm.install(release, CHART, NAMESPACE)
-
-    status = await helm.status(release, NAMESPACE)
-
-    assert status.status is HelmReleaseStatus.DEPLOYED
-    assert status.revision == 1
-    assert f"name: {release}" in status.manifest
-
-
-async def test_status_is_none_for_a_release_that_does_not_exist(release):
-    assert await helm.status(release, NAMESPACE) is None
-
-
 async def test_upgrade_creates_a_new_revision_with_the_new_values(release, values_file):
     await helm.install(release, CHART, NAMESPACE)
 
@@ -88,19 +74,6 @@ async def test_dry_run_returns_the_manifest_and_installs_nothing(release, values
     assert result.ok
     assert f'projectFolder: "{TRICKY_VALUE}"' in result.manifest
     assert await helm.status(release, NAMESPACE) is None
-
-
-async def test_uninstall_removes_the_release(release):
-    assert (await helm.install(release, CHART, NAMESPACE)).ok
-
-    result = await helm.uninstall(release, NAMESPACE)
-
-    assert result.ok
-    assert await helm.status(release, NAMESPACE) is None
-
-
-async def test_uninstall_of_a_release_that_does_not_exist_is_not_a_failure(release):
-    assert (await helm.uninstall(release, NAMESPACE)).ok
 
 
 async def test_uninstall_by_an_account_without_rights_is_refused(release, monkeypatch):

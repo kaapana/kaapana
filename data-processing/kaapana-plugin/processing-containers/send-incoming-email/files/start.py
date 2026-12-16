@@ -10,6 +10,8 @@ import pydicom
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO)
 
+DICOMDIR_SOP_CLASS_UID = "1.2.840.10008.1.3.10"
+
 # ---------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------
@@ -80,6 +82,48 @@ def send_via_smtp(msg: EmailMessage):
         server.send_message(msg)
 
     logger.info("Email successfully sent")
+
+
+def is_dicomdir(ds) -> bool:
+    file_meta = getattr(ds, "file_meta", None)
+    sop_classes = {
+        dicom_value(ds, "SOPClassUID"),
+        dicom_value(file_meta, "MediaStorageSOPClassUID") if file_meta else "",
+    }
+    return DICOMDIR_SOP_CLASS_UID in sop_classes
+
+
+def collect_tag_blocks(dicom_files: list[Path]) -> list[dict]:
+    """
+    Return one tag block per study found in the given files.
+
+    Files that cannot be read and DICOMDIR index files are skipped.
+    """
+    blocks_by_study: dict[str, dict] = {}
+    for dicom_file in sorted(dicom_files):
+        try:
+            ds = pydicom.dcmread(dicom_file, stop_before_pixels=True)
+        except Exception as e:
+            logger.error(f"Error reading DICOM file {dicom_file}: {e}")
+            continue
+
+        if is_dicomdir(ds):
+            logger.info(f"Skipping DICOMDIR {dicom_file}")
+            continue
+
+        study_uid = dicom_value(ds, "StudyInstanceUID")
+        if study_uid in blocks_by_study:
+            continue
+
+        blocks_by_study[study_uid] = {
+            "PatientID": dicom_value(ds, "PatientID"),
+            "PatientName": dicom_value(ds, "PatientName"),
+            "AccessionNumber": dicom_value(ds, "AccessionNumber"),
+            "StudyDescription": dicom_value(ds, "StudyDescription"),
+            "StudyDate": dicom_value(ds, "StudyDate"),
+            "InstitutionName": dicom_value(ds, "InstitutionName"),
+        }
+    return list(blocks_by_study.values())
 
 
 def get_receivers() -> list[str]:
@@ -153,39 +197,15 @@ def start():
     all_tag_blocks: list[dict] = []
     all_pdfs: list[Path] = []
 
-    for root, _, _ in os.walk(send_dir):
+    for root, _, _ in sorted(os.walk(send_dir)):
         current_dir = Path(root)
+        files = sorted(f for f in current_dir.iterdir() if f.is_file())
 
-        # Collect PDFs (global)
-        all_pdfs.extend(
-            [p for p in current_dir.glob("*.pdf") if p.is_file()]
-        )
+        all_pdfs.extend(f for f in files if f.suffix.lower() == ".pdf")
 
-        # Collect DICOMs (per folder)
-        dicom_files = [
-            f for f in current_dir.iterdir()
-            if f.is_file() and pydicom.misc.is_dicom(f)
-        ]
-
-        if not dicom_files:
-            continue
-
-        try:
-            ds = pydicom.dcmread(dicom_files[0])
-
-            tags = {
-                "PatientID": dicom_value(ds, "PatientID"),
-                "PatientName": dicom_value(ds, "PatientName"),
-                "AccessionNumber": dicom_value(ds, "AccessionNumber"),
-                "StudyDescription": dicom_value(ds, "StudyDescription"),
-                "StudyDate": dicom_value(ds, "StudyDate"),
-                "InstitutionName": dicom_value(ds, "InstitutionName"),
-            }
-
-            all_tag_blocks.append(tags)
-
-        except Exception as e:
-            logger.error(f"Error reading DICOM file {dicom_files[0]}: {e}")
+        # One block per study and folder
+        dicom_files = [f for f in files if pydicom.misc.is_dicom(f)]
+        all_tag_blocks.extend(collect_tag_blocks(dicom_files))
 
     logger.info(
         "Upload scan finished: %d DICOM dataset(s), %d PDF(s) found",

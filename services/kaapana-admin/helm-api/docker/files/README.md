@@ -57,7 +57,7 @@ Two test doubles can stand in for helm:
 
 ### Command-line tool
 
-The `app.helm` module has a CLI for calling it directly from the terminal. Run it from `docker/files/` using an environment with `requirements.txt` installed (not `tests/requirements.txt`, which does not include `typer`):
+The `app.helm` module has a CLI for calling it directly from the terminal. Run it from `docker/files/` using an environment with `requirements.txt` installed:
 
 ```bash
 python -m app.helm.cli --help

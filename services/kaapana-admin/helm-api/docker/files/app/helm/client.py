@@ -53,18 +53,20 @@ class _HelmRelease(BaseModel):
 
     info: _HelmInfo
     version: int
-    # Helm leaves out the manifest when the chart renders no objects.
     manifest: str = ""
 
 
 class Helm:
-    """The chart argument is the path of a chart folder or of a chart archive on disk.
+    """The `chart` argument is the path of a chart folder or of a chart archive on disk.
 
     The module does not download charts, so the caller provides each chart as a file.
 
     The options of each method are keyword-only, so that a new option does not change the existing calls.
 
     A call without `timeout_s` uses the time limit of this Helm. A call with `timeout_s` uses that limit instead.
+
+    For install and upgrade, a result that is ok means that the cluster accepted the objects of the release. Helm
+    does not wait until they are ready, so the pods of the release can still fail to start.
 
     A result that is not ok means that helm answered and refused the call. Every method raises HelmError when
     helm gives no answer. Helm then could not be started, did not finish in time, was ended by a signal, or
@@ -108,7 +110,10 @@ class Helm:
         values_file: Path | None = None,
         timeout_s: int | None = None,
     ) -> HelmResult:
-        """Upgrade a release to the given chart and values. The earlier values of the release are not kept."""
+        """Upgrade a release to the given chart and values. The earlier values of the release are not kept.
+
+        It does not wait until the objects of the release are ready.
+        """
         # Without `--reset-values`, helm keeps the earlier values when no values file is given.
         limit = self._change_timeout_s if timeout_s is None else timeout_s
         options = ("--timeout", f"{limit}s", "--reset-values")

@@ -80,6 +80,14 @@ push_json = LocalJson2MetaOperator(
     dag=dag, input_operator=get_input, json_operator=extract_metadata
 )
 
+auto_trigger_after_import = LocalAutoTriggerOperator(
+    dag=dag,
+    name="auto-dag-trigger-after-import",
+    input_operator=get_input,
+    metadata_operator=extract_metadata,
+    after_import=True,
+)
+
 validate = DcmValidatorOperator(
     dag=dag, input_operator=get_input, exit_on_error=False, namespace=SERVICES_NAMESPACE
 )
@@ -562,6 +570,9 @@ remove_tags >> dcm_send
 ### Only continue if dicom data was successfully send to the PACS
 dcm_send >> (push_json, add_to_dataset, assign_to_project)
 
+### A workflow finds the series only in the index and in the PACS of its project
+(push_json, assign_to_project) >> auto_trigger_after_import
+
 push_json >> (validate, skip_no_thumbnail)
 (
     validate
@@ -578,6 +589,7 @@ generate_thumbnail >> upload_to_data_api
 [
     add_to_dataset,
     assign_to_project,
+    auto_trigger_after_import,
     put_html_to_minio,
     put_results_html_to_minio_admin_bucket,
     put_thumbnail_to_project_bucket,
@@ -587,6 +599,7 @@ generate_thumbnail >> upload_to_data_api
 [
     add_to_dataset,
     assign_to_project,
+    auto_trigger_after_import,
     put_html_to_minio,
     put_results_html_to_minio_admin_bucket,
     put_thumbnail_to_project_bucket,

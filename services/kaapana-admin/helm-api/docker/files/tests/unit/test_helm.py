@@ -145,6 +145,32 @@ async def test_lint_raises_when_helm_hangs(helm, pid_file):
     assert_stopped(pid_file)
 
 
+async def test_a_check_without_a_time_limit_uses_the_limit_of_the_helm(tmp_path, monkeypatch, pid_file):
+    monkeypatch.setenv("FAKE_HELM_STATE", str(tmp_path / "releases.json"))
+    helm = Helm(binary=str(FAKE_HELM), check_timeout_s=1)
+
+    with pytest.raises(HelmError, match="helm install did not finish within 1 seconds."):
+        await helm.dry_run("demo", CHART, "project-1")
+
+
+async def test_a_change_without_a_time_limit_gives_helm_the_limit_of_the_helm(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("FAKE_HELM_STATE", str(tmp_path / "releases.json"))
+    caplog.set_level(logging.INFO, logger="app.helm")
+    helm = Helm(binary=str(FAKE_HELM), change_timeout_s=7)
+
+    await helm.install("demo", CHART, "project-1")
+
+    assert "--timeout 7s" in caplog.text
+
+
+async def test_a_change_is_stopped_after_its_time_limit_and_the_grace_period(tmp_path, monkeypatch, pid_file):
+    monkeypatch.setenv("FAKE_HELM_STATE", str(tmp_path / "releases.json"))
+    helm = Helm(binary=str(FAKE_HELM), change_timeout_s=1, grace_s=1)
+
+    with pytest.raises(HelmError, match="helm install did not finish within 2 seconds."):
+        await helm.install("demo", CHART, "project-1")
+
+
 async def test_a_call_raises_when_helm_cannot_be_started(tmp_path):
     helm = Helm(binary=str(tmp_path / "helm-that-does-not-exist"))
 

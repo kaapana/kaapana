@@ -5,6 +5,14 @@ global:
   dev_files: false
   registry_url: ""
 
+# These are the time limits of a helm call in seconds. The limit for a change applies to install, upgrade and uninstall. The
+# limit for a check applies to dry run, lint and status. After the limit for a change, helm gets the grace period
+# to report the timeout itself before the Helm API stops it.
+helm_time_limits:
+  change_s: 300
+  check_s: 60
+  grace_s: 30
+
 kaapana_database:
   admin: true
   postgres_user: helmapi

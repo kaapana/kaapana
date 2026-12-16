@@ -45,6 +45,12 @@ spec:
               value: INFO
             - name: DATABASE_URL
               value: "postgresql+asyncpg://{{ .Values.kaapana_database.postgres_user }}:{{ .Values.kaapana_database.postgres_password }}@{{ .Values.kaapana_database.appName }}-database-service.{{ .Values.global.admin_namespace }}.svc:5432/{{ .Values.kaapana_database.postgres_db }}"
+            - name: HELM_CHANGE_TIMEOUT_S
+              value: "{{ .Values.helm_time_limits.change_s }}"
+            - name: HELM_CHECK_TIMEOUT_S
+              value: "{{ .Values.helm_time_limits.check_s }}"
+            - name: HELM_GRACE_S
+              value: "{{ .Values.helm_time_limits.grace_s }}"
 {{- if .Values.global.dev_files }}
             - name: DEV_FILES
               value: "True"

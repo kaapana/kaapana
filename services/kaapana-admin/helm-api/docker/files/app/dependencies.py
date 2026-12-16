@@ -2,6 +2,7 @@ from collections.abc import AsyncGenerator
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.database import async_session
 from app.helm import Helm
 
@@ -12,5 +13,12 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
 
 
 def get_helm() -> Helm:
-    """The routes receive helm through this dependency, so that a test can replace it."""
-    return Helm()
+    """The routes receive helm through this dependency, so that a test can replace it.
+
+    The helm module does not read the settings itself, so the time limits are passed on here.
+    """
+    return Helm(
+        change_timeout_s=settings.HELM_CHANGE_TIMEOUT_S,
+        check_timeout_s=settings.HELM_CHECK_TIMEOUT_S,
+        grace_s=settings.HELM_GRACE_S,
+    )

@@ -1,4 +1,6 @@
 import pytest
+from app import dependencies
+from app.config import settings
 from app.dependencies import get_db
 from app.helm import HelmError
 from app.main import app
@@ -53,3 +55,12 @@ async def test_a_route_answers_503_when_helm_gives_no_answer(client):
 
     assert response.status_code == 503
     assert response.json() == {"detail": "helm install did not finish within 300 seconds."}
+
+
+async def test_the_routes_get_a_helm_with_the_time_limits_of_the_settings(monkeypatch):
+    monkeypatch.setattr(settings, "HELM_CHANGE_TIMEOUT_S", 600)
+    monkeypatch.setattr(settings, "HELM_CHECK_TIMEOUT_S", 20)
+    monkeypatch.setattr(settings, "HELM_GRACE_S", 5)
+    monkeypatch.setattr(dependencies, "Helm", lambda **time_limits: time_limits)
+
+    assert dependencies.get_helm() == {"change_timeout_s": 600, "check_timeout_s": 20, "grace_s": 5}

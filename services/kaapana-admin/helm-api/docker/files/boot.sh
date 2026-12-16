@@ -3,6 +3,9 @@ set -e
 
 export PYTHONPATH="$PWD"
 
+# The service cannot work without helm, so the container stops here when helm does not run.
+helm version --short
+
 # The migrations run here, because inside the application every uvicorn worker would run them.
 alembic upgrade head
 

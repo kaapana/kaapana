@@ -119,8 +119,10 @@ send_email = SendIncomingEmailOperator(
     },
 )
 
+# Failed runs keep their data; service-daily-cleanup-jobs removes it after 14 days.
 clean = LocalWorkflowCleanerOperator(
     dag=dag,
+    trigger_rule="none_failed_min_one_success",
     clean_workflow_dir=True,
     namespace=SERVICES_NAMESPACE,
 )

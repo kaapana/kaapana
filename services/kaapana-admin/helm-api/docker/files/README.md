@@ -44,6 +44,17 @@ Out of the box, the test suite runs without Postgres, Helm, or a cluster. Four i
   kubectl delete namespace helm-api-test
   ```
 
+Two test doubles can stand in for helm:
+
+- **Fake helm binary** (`tests/fake_helm.py`): a program that takes the place of the `helm` binary. The tests of the helm module use it, so that they run the real `Helm` class without a cluster.
+- **Fake helm module** (`tests/fake_helm_module.py`): a class that takes the place of the helm module. Tests of code that calls the helm module, such as a route, can use it through the `helm` fixture. The routes then receive a `FakeHelm`, on which a test can set results or errors and read the recorded calls:
+  ```python
+  async def test_a_rejected_install(client, helm):
+      helm.results["install"] = HelmResult(ok=False, message="no permission", reason=HelmFailureReason.NO_PERMISSION)
+      ...
+      assert [call.method for call in helm.calls] == ["dry_run", "install"]
+  ```
+
 ### Command-line tool
 
 The `app.helm` module has a CLI for calling it directly from the terminal. Run it from `docker/files/` using an environment with `requirements.txt` installed (not `tests/requirements.txt`, which does not include `typer`):

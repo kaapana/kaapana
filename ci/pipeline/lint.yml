@@ -94,6 +94,8 @@ lint:
     - ci/ci-code/lint/${LINTER}_lint.sh lint
   artifacts:
     when: always
+    # The weekly CI report (dashboard repo) links these; the instance default is 2 days.
+    expire_in: 14 days
     reports:
       codequality: gl-code-quality-report.json
     paths:

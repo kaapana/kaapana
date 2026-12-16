@@ -1,11 +1,27 @@
 import os
 import glob
 import pathlib
+import subprocess
+import tarfile
 import zipfile
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from shutil import copy2
 from os.path import join, relpath, basename, dirname, exists
 
 processed_count = 0
+
+TAR_ENDINGS = (".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz")
+SEVEN_ZIP_ENDINGS = (".7z", ".rar")
+ARCHIVE_ENDINGS = (".zip",) + TAR_ENDINGS + SEVEN_ZIP_ENDINGS
+
+
+def find_archives(search_dir):
+    """Return all supported archives directly inside search_dir, matched case-insensitively."""
+    return sorted(
+        str(p)
+        for p in Path(search_dir).glob("*")
+        if p.is_file() and p.name.lower().endswith(ARCHIVE_ENDINGS)
+    )
 
 
 def unzip_file(zip_path, target_path):
@@ -14,6 +30,90 @@ def unzip_file(zip_path, target_path):
     with zipfile.ZipFile(zip_path, "r") as zip_ref:
         zip_ref.extractall(target_path)
     processed_count += 1
+
+
+def untar_file(tar_path, target_path):
+    """
+    Extract a (compressed) tar archive.
+
+    The "data" filter rejects absolute paths, ".." components, links pointing
+    outside target_path and device files.
+    """
+    global processed_count
+
+    with tarfile.open(tar_path, "r:*") as tar_ref:
+        tar_ref.extractall(target_path, filter="data")
+    processed_count += 1
+
+
+def _is_unsafe_member(member_path):
+    for pure in (PurePosixPath(member_path), PureWindowsPath(member_path)):
+        if pure.is_absolute() or pure.drive or ".." in pure.parts:
+            return True
+    return False
+
+
+def extract_with_7z(archive_path, target_path):
+    """
+    Extract a .7z or .rar archive with the 7-Zip CLI.
+
+    Entries with absolute paths or ".." are rejected before extracting, and
+    symlinks are removed afterwards, so nothing can be written outside
+    target_path. Encrypted archives fail instead of waiting for a password.
+    """
+    global processed_count
+
+    listing = subprocess.run(
+        ["7z", "l", "-slt", "-ba", "-p", archive_path],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    if listing.returncode != 0:
+        raise RuntimeError(
+            f"Could not read archive {archive_path} (exit code {listing.returncode}, "
+            f"encrypted or damaged?): {(listing.stderr + listing.stdout).strip()}"
+        )
+    members = [
+        line[len("Path = ") :]
+        for line in listing.stdout.splitlines()
+        if line.startswith("Path = ")
+    ]
+    unsafe = [m for m in members if _is_unsafe_member(m)]
+    if unsafe:
+        raise RuntimeError(f"Archive {archive_path} contains unsafe paths: {unsafe}")
+
+    result = subprocess.run(
+        ["7z", "x", "-y", "-bd", "-p", f"-o{target_path}", archive_path],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"Extracting {archive_path} failed: {result.stderr or result.stdout}"
+        )
+
+    target = Path(target_path).resolve()
+    for extracted in Path(target_path).rglob("*"):
+        if extracted.is_symlink():
+            print(f"# Removing symlink from archive: {extracted}")
+            extracted.unlink()
+        elif not extracted.resolve().is_relative_to(target):
+            raise RuntimeError(f"{extracted} was extracted outside {target}")
+    processed_count += 1
+
+
+def extract_archive(archive_path, target_path):
+    """Extract any supported archive into target_path, chosen by its file ending."""
+    print(f"# Extracting {archive_path} --> {target_path}")
+    name = archive_path.lower()
+    if name.endswith(".zip"):
+        unzip_file(zip_path=archive_path, target_path=target_path)
+    elif name.endswith(TAR_ENDINGS):
+        untar_file(tar_path=archive_path, target_path=target_path)
+    else:
+        extract_with_7z(archive_path=archive_path, target_path=target_path)
 
 
 def zip_dir(zip_dir_path, target_file):
@@ -159,10 +259,10 @@ if __name__ == "__main__":
                 pathlib.Path(element_output_dir).mkdir(parents=True, exist_ok=True)
 
                 print(f"Search dir: {element_input_dir}")
-                zip_files = glob.glob(join(element_input_dir, "*.zip"), recursive=True)
-                print(f"Files found: {zip_files}")
-                for zip_file in zip_files:
-                    unzip_file(zip_path=zip_file, target_path=element_output_dir)
+                archives = find_archives(element_input_dir)
+                print(f"Files found: {archives}")
+                for archive in archives:
+                    extract_archive(archive, element_output_dir)
 
         else:
             batch_input_dir = join(
@@ -173,9 +273,10 @@ if __name__ == "__main__":
             )
             pathlib.Path(batch_output_dir).mkdir(parents=True, exist_ok=True)
 
-            zip_files = glob.glob(join(batch_input_dir, "*.zip"), recursive=True)
-            for zip_file in zip_files:
-                unzip_file(zip_path=zip_file, target_path=batch_output_dir)
+            archives = find_archives(batch_input_dir)
+            print(f"Files found: {archives}")
+            for archive in archives:
+                extract_archive(archive, batch_output_dir)
 
     else:
         print("##################################################")

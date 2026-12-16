@@ -20,13 +20,27 @@ from kaapana.operators.ZipUnzipOperator import ZipUnzipOperator
 
 log = LoggingMixin().log
 
+# Must match the archive types the zip-unzip container can extract.
+ARCHIVE_ENDINGS = (
+    ".zip",
+    ".7z",
+    ".rar",
+    ".tar",
+    ".tar.gz",
+    ".tgz",
+    ".tar.bz2",
+    ".tbz2",
+    ".tar.xz",
+    ".txz",
+)
+
 
 
 ui_forms = {
     "documentation_form": {
         "path": "/user_guide/system/airflow.html#import-dicoms-from-data-upload",
     },
-    **schema_upload_form(whitelisted_file_formats=(".zip",)),
+    **schema_upload_form(whitelisted_file_formats=ARCHIVE_ENDINGS),
     "workflow_form": {
         "type": "object",
         "properties": {
@@ -70,7 +84,7 @@ get_object_from_uploads = LocalVolumeMountOperator(
     action="get",
     keep_directory_structure=False,
     name="get-uploads",
-    whitelisted_file_endings=(".zip",),
+    whitelisted_file_endings=ARCHIVE_ENDINGS,
     trigger_rule="none_failed",
     operator_out_dir="dicoms",
 )
@@ -104,7 +118,7 @@ remove_object_from_file_uploads = LocalVolumeMountOperator(
     name="remove-file-from-volume-uploads",
     mount_path="/kaapana/app/uploads",
     action="remove",
-    whitelisted_file_endings=(".zip",),
+    whitelisted_file_endings=ARCHIVE_ENDINGS,
     trigger_rule="none_failed",
 )
 

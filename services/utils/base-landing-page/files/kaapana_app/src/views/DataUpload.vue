@@ -18,7 +18,7 @@
             </v-tooltip>
             </v-card-title>
             <v-card-text>
-              <upload labelIdle="Upload a ZIP file with DICOMs and then wait until the import is running" :onProcessFile="fileComplete" :acceptedFileTypes="allowedFileTypes"></upload>
+              <upload labelIdle="Upload a ZIP file with DICOMs and then wait until the import is running" :onProcessFile="fileComplete" :acceptedFileExtensions="allowedFileExtensions"></upload>
               <DataUploadList :key="componentKey" :jobs="uploadJobs" @update-data-list="updateDataList()"/>
             </v-card-text>
           </v-card>
@@ -55,7 +55,8 @@ export default Vue.extend({
   },
   data() {
     return {
-      allowedFileTypes: ["application/zip", "application/octet-stream", "application/x-zip-compressed", "multipart/x-zip"],
+      // Must match ARCHIVE_ENDINGS in dag_import_dicoms_from_data_upload.py
+      allowedFileExtensions: [".zip", ".7z", ".rar", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz"],
       polling: 0,
       uploadJobs: [] as any[],
       componentKey: 0,

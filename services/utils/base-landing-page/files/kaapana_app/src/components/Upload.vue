@@ -4,7 +4,9 @@
       credits="false"
       :label-idle='labelIdle'
       label-tap-to-undo="Remove from list"
-      :accepted-file-types='acceptedFileTypes'
+      :accepted-file-types='acceptedFileExtensions || acceptedFileTypes'
+      :allow-file-type-validation='!acceptedFileExtensions'
+      :before-add-file='beforeAddFile'
     )
 </template>
 
@@ -20,6 +22,8 @@ export default {
   props: {
     labelIdle: String,
     acceptedFileTypes: Array,
+    // File endings like ".tar.gz", checked by name because browsers report no reliable MIME type for archives
+    acceptedFileExtensions: Array,
     onProcessFileStart: Function,
     onProcessFile: Function,
     url: {
@@ -29,6 +33,25 @@ export default {
   },
   components: {
     FilePond
+  },
+  methods: {
+    beforeAddFile(file) {
+      let filepath = file.relativePath == '' ? file.filename : file.relativePath
+      file.setMetadata("filepath", filepath)
+      if (!this.acceptedFileExtensions) {
+        return true
+      }
+      const name = file.filename.toLowerCase()
+      if (this.acceptedFileExtensions.some((ending) => name.endsWith(ending))) {
+        return true
+      }
+      this.$notify({
+        title: `${file.filename} is not a supported file type`,
+        text: `Supported: ${this.acceptedFileExtensions.join(', ')}`,
+        type: "error",
+      })
+      return false
+    },
   },
   mounted() {
     setOptions({

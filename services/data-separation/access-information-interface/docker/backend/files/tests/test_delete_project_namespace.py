@@ -1,5 +1,6 @@
-"""Deleting a project deletes its namespace through kube-helm and its system user in
-Keycloak, and a failure of either never blocks the project delete."""
+"""Deleting a project first stops its apps and deletes nothing if one is left. It also
+deletes its namespace through kube-helm and its system user in Keycloak, and a failure
+of either never blocks the project delete."""
 
 import asyncio
 import re
@@ -95,13 +96,27 @@ def test_connection_error_is_only_logged(caplog):
     assert f"Could not delete namespace {NAMESPACE}" in caplog.text
 
 
+def test_waits_for_kube_helm_to_uninstall_the_apps():
+    with patch.object(kubehelm.requests, "post", return_value=_response(200)) as post:
+        kubehelm.uninstall_project_apps(PROJECT)
+    assert post.call_args.args[0] == f"{kubehelm.kube_helm_api}/uninstall-project-apps"
+    assert post.call_args.kwargs["json"] == {"project_id": str(PROJECT.id)}
+    assert post.call_args.kwargs["timeout"] >= 120
+
+
+def test_apps_kube_helm_could_not_uninstall_are_an_error():
+    with patch.object(kubehelm.requests, "post", return_value=_response(500)):
+        with pytest.raises(requests.HTTPError):
+            kubehelm.uninstall_project_apps(PROJECT)
+
+
 def _delete(
     project, admin_project=None, crud_delete=None, user_found=True, fails=None
 ):
     """Run delete_project for `project` and return the steps in the order they ran.
 
-    Keycloak knows the system user unless `user_found` is false; the system-user step
-    named by `fails` raises."""
+    Keycloak knows the system user unless `user_found` is false; the app or
+    system-user step named by `fails` raises."""
     calls = []
     helper = MagicMock(
         teardown_project=AsyncMock(side_effect=lambda **_: calls.append("teardown"))
@@ -149,6 +164,18 @@ def _delete(
         patch.object(routes.dicom_data, "clear_project_mappings"),
         patch.object(routes.dicom_data, "trigger_delete_series_dag"),
         patch.object(
+            routes.crud,
+            "set_project_archived",
+            AsyncMock(
+                side_effect=lambda *_, archived: calls.append(("archived", archived))
+            ),
+        ),
+        patch.object(
+            routes.kubehelm,
+            "uninstall_project_apps",
+            side_effect=lambda p: step("apps")(p.id),
+        ),
+        patch.object(
             routes.kubehelm,
             "uninstall_project_helm_chart",
             side_effect=lambda p: calls.append(("uninstall", p.kubernetes_namespace)),
@@ -173,6 +200,8 @@ def _delete(
     return calls, response
 
 
+# Archived first, so that no new app can start while the running ones are stopped.
+APPS_STOPPED = [("archived", True), ("apps", PROJECT.id)]
 ADMIN = Project(
     id=UUID("00000000-0000-4000-8000-000000000002"), name="admin", description=""
 )
@@ -185,6 +214,7 @@ def test_namespace_is_deleted_last():
     calls, response = _delete(PROJECT, admin_project=ADMIN)
     assert response.status_code == 204
     assert calls == [
+        *APPS_STOPPED,
         "teardown",
         "teardown",
         ("uninstall", NAMESPACE),
@@ -223,7 +253,15 @@ def test_failed_database_delete_keeps_the_namespace():
 def test_failed_database_delete_keeps_the_system_user():
     calls, error = _delete(PROJECT, crud_delete=RuntimeError("foreign key"))
     assert isinstance(error, RuntimeError)
-    assert calls == ["teardown", "teardown", ("uninstall", NAMESPACE)]
+    assert calls == [*APPS_STOPPED, "teardown", "teardown", ("uninstall", NAMESPACE)]
+
+
+def test_nothing_is_deleted_while_an_app_is_left():
+    calls, error = _delete(PROJECT, admin_project=ADMIN, fails="apps")
+    assert isinstance(error, routes.HTTPException)
+    assert error.status_code == 502
+    # Stays archived: kube-helm may still be stopping apps after the request gave up.
+    assert calls == [("archived", True)]
 
 
 @pytest.mark.parametrize("admin_lookup", [ADMIN, PUBLIC, None])

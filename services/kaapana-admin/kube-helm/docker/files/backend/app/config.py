@@ -54,6 +54,8 @@ class TimeoutConfig(BaseSettings):
     helm_pull_container_timeout: int = 7200
     helm_install_timeout: int = 30
     helm_deletion_timeout: int = 40
+    # Has to exceed the longest termination grace period of an app's pods.
+    helm_deletion_project_app_timeout: int = 120
     helm_release_status_check_count: int = 3
     helm_release_status_check_interval: int = 5
 

@@ -11,7 +11,7 @@ from app.schemas import KeycloakUser
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
-from requests.exceptions import HTTPError
+from requests.exceptions import HTTPError, RequestException
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -365,10 +365,10 @@ async def delete_project(
     minio_helper: minio.MinioHelper = Depends(minio.get_minio_helper),
 ):
     """
-    Delete a Kaapana project: drops the S3 bucket, OpenSearch index, roles, helm
-    chart, the project's Keycloak system user with its roles in all projects, the
-    project's Kubernetes namespace with its persistent volumes, and dicom series held
-    only by this project (and admin).
+    Delete a Kaapana project: stops its applications, then drops the S3 bucket,
+    OpenSearch index, roles, helm chart, the project's Keycloak system user with its
+    roles in all projects, the project's Kubernetes namespace with its persistent
+    volumes, and dicom series held only by this project (and admin).
 
 
     """
@@ -385,6 +385,22 @@ async def delete_project(
         admin_project and admin_project.id == project_id
     ):
         raise HTTPException(status_code=403, detail="Cannot delete the admin project")
+
+    # Archived for good: a launcher that skips archived projects starts no app in it
+    # again, and a delete that stops halfway leaves a read-only project.
+    await crud.set_project_archived(session, project_id, archived=True)
+    try:
+        # Before any data: an app that still runs can write it back, e.g. minio-sync
+        # creates its project's bucket when it is missing.
+        await run_in_threadpool(kubehelm.uninstall_project_apps, project)
+    except RequestException as e:
+        answer = e.response.text if e.response is not None else ""
+        logger.error(f"Could not stop the apps of project {project_id}: {e} {answer}")
+        raise HTTPException(
+            status_code=502,
+            detail="Not all applications of the project could be stopped. "
+            "The project was not deleted and stays archived.",
+        )
 
     # Delete series held only by this project (and admin) from the platform.
     # Targets the DAG at admin's context since admin always holds every series.

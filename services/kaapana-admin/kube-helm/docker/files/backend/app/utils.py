@@ -6,6 +6,7 @@ import re
 import secrets
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from os.path import basename
 from pathlib import Path
 from typing import Dict, List, Tuple
@@ -39,6 +40,9 @@ HELM_TRANSITIONAL_STATUSES = {
     CHART_STATUS_PENDING_UPGRADE,
     CHART_STATUS_PENDING_ROLLBACK,
 }
+
+# Helm label with the id of the project an app belongs to, see is_project_app.
+PROJECT_LABEL = "kaapana.ai/project-id"
 
 charts_cached = None
 charts_hashes = {}
@@ -196,6 +200,26 @@ def decide_install_action(status_name, keywords, helm_delete_prefix):
     )
 
 
+def is_project_app(release_name, params) -> bool:
+    """
+    Whether the release is an app of one project, which uninstall_project_apps stops
+    before the project's data is deleted. `params` holds the platform's and the
+    chart's globals and the extension_params, not the payload's own "sets".
+    """
+    # An app a workflow started passes its project id in "sets" and is left out:
+    # uninstalled, it would count as finished by the user, and the workflow would go
+    # on with its next step while the project is deleted.
+    if not re.fullmatch(r"[0-9a-f-]{36}", str(params.get("global.project_id"))):
+        return False
+    # The project-namespace release is named after the namespace and holds what the
+    # apps need, so it is uninstalled after them.
+    if release_name == params.get("global.project_namespace"):
+        return False
+    # custom-registry-chart: a login for the whole platform, whichever project was
+    # selected when it was added.
+    return params.get("global.secret_scope") != "Service-Secret"
+
+
 def build_helm_install_preflight(
     payload,
     helm_namespace=settings.helm_namespace,
@@ -333,6 +357,8 @@ def build_helm_install_preflight(
         labels += f"kaapana.ai/{kw}=True,"
         if i == len(keywords) - 1:
             labels = labels[:-1] + "'"
+    if is_project_app(release_name, default_sets):
+        labels += f" --labels '{PROJECT_LABEL}={default_sets['global.project_id']}'"
 
     # make the whole command
     helm_command = f"{settings.helm_path} -n {helm_namespace} install {helm_command_addons} {release_name} {helm_sets} {labels} {helm_cache_path}/{name}-{version}.tgz -o json {helm_command_suffix}"
@@ -957,6 +983,47 @@ def helm_delete(
         )
 
     return success, stdout
+
+
+class ProjectAppsUninstallFailed(Exception):
+    pass
+
+
+def uninstall_project_apps(project_id: str) -> List[str]:
+    """
+    Uninstall every app that is_project_app assigns to the project and wait until its
+    pods are gone, since an app that still runs can write to the project's data again.
+    Returns the names of the releases; raises ProjectAppsUninstallFailed if one could
+    not be uninstalled.
+    """
+    helm = f"{settings.helm_path} -n {settings.helm_namespace}"
+    success, stdout = helm_helper.execute_shell_command(
+        f"{helm} ls --all --selector {PROJECT_LABEL}={project_id} -o json"
+    )
+    if not success:
+        raise ProjectAppsUninstallFailed(f"could not list the apps: {stdout}")
+    releases = [release["name"] for release in json.loads(stdout)]
+
+    def uninstall(release_name):
+        # With background deletion, helm's default, --wait returns as soon as the
+        # deployment is gone, while its pods still run.
+        return helm_helper.execute_shell_command(
+            f"{helm} uninstall --wait --cascade foreground "
+            f"--timeout {timeouts.helm_deletion_project_app_timeout}s {release_name}"
+        )
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = dict(zip(releases, pool.map(uninstall, releases)))
+    failed = {
+        name: stdout
+        for name, (success, stdout) in results.items()
+        # Gone already: uninstalled by someone else since the list was made.
+        if not success and "Release not loaded" not in stdout
+    }
+    if failed:
+        raise ProjectAppsUninstallFailed(f"could not uninstall {failed}")
+    logger.info(f"Uninstalled the apps of project {project_id}: {releases}")
+    return releases
 
 
 class NamespaceDeleteRefused(Exception):

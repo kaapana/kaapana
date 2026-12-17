@@ -12,7 +12,8 @@ Users with the keycloak role *project-manager* or *admin* see all existing proje
 They can add, edit, archive and delete projects, add users to existing projects or change the project role of a user.
 Archived projects are read-only, their data is preserved and these projects can be unarchived if needed at any time.
 Deleting a project tears down its resources -- MinIO bucket, OpenSearch index, roles, its system user in Keycloak, and its Kubernetes namespace with its volumes (workflow data, models, TensorBoard logs and the storage of applications started in the project) -- along with any DICOM series held only by that project.
-Workflows and applications still running in the project are stopped.
+Deleting a project first archives it and stops the applications started in it, which can take a minute.
+If an application cannot be stopped or a later step fails, the project stays archived, possibly without some of its applications or data, and can be deleted again.
 On Longhorn storage, application storage of the *slow* storage class stays on disk after the delete.
 This cannot be undone; to keep a project's data, archive the project instead.
 Additionally, they can enable or disable the execution of workflows for a project.

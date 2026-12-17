@@ -59,6 +59,19 @@ def is_valid_kubernetes_namespace(name: str) -> bool:
     return bool(re.fullmatch(r"[a-z0-9]([a-z0-9.\-]*[a-z0-9])?", name))
 
 
+def uninstall_project_apps(project: Project):
+    """
+    Uninstall the apps started in the project and wait until they have stopped.
+    Raises if one could not be uninstalled.
+    """
+    response = requests.post(
+        f"{kube_helm_api}/uninstall-project-apps",
+        json={"project_id": str(project.id)},
+        timeout=300,
+    )
+    response.raise_for_status()
+
+
 def uninstall_project_helm_chart(project: Project):
     """
     Start uninstalling the project-namespace helm chart for the given project.

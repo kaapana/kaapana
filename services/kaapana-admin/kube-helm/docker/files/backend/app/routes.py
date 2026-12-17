@@ -4,9 +4,10 @@ import secrets
 import subprocess
 from os.path import dirname, join
 from typing import List, Optional
+from uuid import UUID
 
 import httpx
-from fastapi import APIRouter, HTTPException, Query, Request, Response, UploadFile
+from fastapi import APIRouter, Body, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from kaapanapy.logger import get_logger
@@ -319,6 +320,16 @@ async def helm_delete_chart(request: Request):
     except Exception as e:
         logger.error(f"/helm-delete-chart failed: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Chart uninstall failed {str(e)}")
+
+
+# Not async: it waits for the pods to stop, so it has to run in a worker thread.
+@router.post("/uninstall-project-apps")
+def uninstall_project_apps(project_id: UUID = Body(embed=True)):
+    try:
+        return utils.uninstall_project_apps(str(project_id))
+    except utils.ProjectAppsUninstallFailed as e:
+        logger.error(f"/uninstall-project-apps failed for {project_id}: {e}")
+        raise HTTPException(status_code=500, detail=f"Project apps: {e}")
 
 
 @router.post("/delete-namespace")

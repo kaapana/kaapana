@@ -32,6 +32,18 @@ def wait_for_workflow(kaapana: WorkflowEndpoints, workflow_name, timeout=3600) -
     return False, msg
 
 
+def wait_for_dag(kaapana: WorkflowEndpoints, dag_id: str, timeout: int) -> bool:
+    """
+    Wait until the platform lists the DAG, which can take a moment after its extension was installed.
+    """
+    deadline = time.time() + timeout
+    while dag_id not in kaapana.get_dags():
+        if time.time() > deadline:
+            return False
+        time.sleep(5)
+    return True
+
+
 def set_task_form_environment(env_name: str, env_value: str, testcase: dict):
     """
     Set the values of the environment variable env_name to env_value in all tasks.
@@ -57,7 +69,7 @@ def set_task_form_environment(env_name: str, env_value: str, testcase: dict):
 
 
 @pytest.mark.asyncio
-async def test_workflow(workflow_endpoints: WorkflowEndpoints, testconfig):
+async def test_workflow(workflow_endpoints: WorkflowEndpoints, testconfig, timeout, pytestconfig):
     """
     A generic test method derived from a dag_id and a JSON string.
     """
@@ -69,10 +81,10 @@ async def test_workflow(workflow_endpoints: WorkflowEndpoints, testconfig):
         logger.info(f"Ignore testcase for {dag_id=}")
         return None
     ### Check that dag is available
-    if dag_id not in kaapana.get_dags():
-        logger.warning(f"DAG {dag_id=} not available on the platform!")
-        logger.warning("Skip test!")
-        return None
+    if pytestconfig.getoption("--testcase"):
+        assert wait_for_dag(kaapana, dag_id, timeout), f"DAG {dag_id} not available on the platform"
+    elif dag_id not in kaapana.get_dags():
+        pytest.skip(f"DAG {dag_id} not available on the platform")
     ### Adjust payload/workflow_form before triggering the workflow
     testcase["workflow_name"] = "ci_" + dag_id
     logger.info(f"Start testcase for {dag_id=}")

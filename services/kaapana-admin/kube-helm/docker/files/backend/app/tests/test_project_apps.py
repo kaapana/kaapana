@@ -4,6 +4,7 @@ only succeeds once they are gone. Runs without a cluster; helm is mocked."""
 import json
 import os
 import sys
+import threading
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -167,3 +168,22 @@ def test_only_a_project_id_is_accepted():
         )
     assert response.status_code == 422
     uninstall_apps.assert_not_called()
+
+
+def test_the_apps_are_listed_only_after_a_running_auto_launch_cycle():
+    # The cycle may be installing an app of the project right now (#2264).
+    listed = threading.Event()
+
+    def helm(command, **_):
+        listed.set()
+        return True, "[]"
+
+    with patch.object(utils.helm_helper, "execute_shell_command", side_effect=helm):
+        with utils.project_apps_lock:
+            call = threading.Thread(
+                target=utils.uninstall_project_apps, args=(PROJECT_ID,)
+            )
+            call.start()
+            assert not listed.wait(0.5)
+        call.join(5)
+    assert listed.is_set()

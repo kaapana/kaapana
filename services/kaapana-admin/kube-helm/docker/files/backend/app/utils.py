@@ -5,6 +5,7 @@ import os
 import re
 import secrets
 import subprocess
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from os.path import basename
@@ -43,6 +44,10 @@ HELM_TRANSITIONAL_STATUSES = {
 
 # Helm label with the id of the project an app belongs to, see is_project_app.
 PROJECT_LABEL = "kaapana.ai/project-id"
+# Held by an auto-launch cycle and while uninstall_project_apps lists a project's apps.
+# A cycle that read the project list before the project was archived so finishes its
+# installs before the list is made; a later cycle skips the archived project.
+project_apps_lock = threading.Lock()
 
 charts_cached = None
 charts_hashes = {}
@@ -1000,9 +1005,10 @@ def uninstall_project_apps(project_id: str) -> List[str]:
     not be uninstalled.
     """
     helm = f"{settings.helm_path} -n {settings.helm_namespace}"
-    success, stdout = helm_helper.execute_shell_command(
-        f"{helm} ls --all --selector {PROJECT_LABEL}={project_id} -o json"
-    )
+    with project_apps_lock:
+        success, stdout = helm_helper.execute_shell_command(
+            f"{helm} ls --all --selector {PROJECT_LABEL}={project_id} -o json"
+        )
     if not success:
         raise ProjectAppsUninstallFailed(f"could not list the apps: {stdout}")
     releases = [release["name"] for release in json.loads(stdout)]

@@ -2,6 +2,7 @@
 # the per-project reconcile can be checked offline.
 import importlib.util
 import sys
+import threading
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest import mock
@@ -13,9 +14,10 @@ PROJECTS = [
 ]
 
 
-def reconcile(apps, exclude_projects='["admin"]'):
+def reconcile(apps, exclude_projects='["admin"]', lock=None):
     """One reconcile pass over PROJECTS, where p1 already has the release
-    sync-aaaa1111; returns the install payloads."""
+    sync-aaaa1111; returns the install payloads. The pass runs as the timer runs
+    it, under `lock`."""
     installed = []
     app = ModuleType("app")
     app.helm_helper = SimpleNamespace(
@@ -25,6 +27,7 @@ def reconcile(apps, exclude_projects='["admin"]'):
         get_helm_status_name=lambda *a: "deployed",
         collect_helm_deployments=lambda: {"sync-1": [{"name": "sync-aaaa1111"}]},
         helm_install=lambda payload, **k: installed.append(payload),
+        project_apps_lock=lock or threading.Lock(),
     )
     settings = SimpleNamespace(
         release_name="platform",
@@ -45,7 +48,7 @@ def reconcile(apps, exclude_projects='["admin"]'):
         spec = importlib.util.spec_from_file_location("app.auto_launch", MODULE)
         auto_launch = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(auto_launch)
-        auto_launch.reconcile_project_apps()
+        auto_launch._reconcile()
     return installed
 
 
@@ -71,3 +74,19 @@ def test_an_apps_own_exclude_list_replaces_the_default():
         "login-bbbb2222",
     ]
     assert all("exclude_projects" not in p["extension_params"] for p in installed)
+
+
+def test_a_cycle_waits_while_a_projects_apps_are_uninstalled():
+    # A cycle that read the project list before the delete archived the project
+    # would install its app again after the uninstall (#2264).
+    lock = threading.Lock()
+    lock.acquire()
+    done = []
+    apps = '[{"name": "sync", "version": "1"}]'
+    cycle = threading.Thread(target=lambda: done.append(reconcile(apps, lock=lock)))
+    cycle.start()
+    cycle.join(0.5)
+    assert cycle.is_alive() and not done
+    lock.release()
+    cycle.join(5)
+    assert [p["release_name"] for p in done[0]] == ["sync-bbbb2222"]

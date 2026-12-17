@@ -78,7 +78,8 @@ def reconcile_project_apps():
 
 def _reconcile():
     try:
-        reconcile_project_apps()
+        with utils.project_apps_lock:
+            reconcile_project_apps()
     except Exception:
         logger.exception("auto-launch: reconcile failed, retrying next interval")
 

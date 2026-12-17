@@ -39,6 +39,9 @@ security_scan:
       artifacts: false
       # If build in the pipeline then wait for build, scan nevertheless;
       optional: true
+    - job: build_extensions
+      artifacts: false
+      optional: true
   rules:
     # A Security-labelled MR turns the scan on.
     - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_LABELS =~ /(^|,)Security(,|$)/

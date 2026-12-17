@@ -34,6 +34,7 @@ destroy_deployment:
     - { job: install_extensions, optional: true, artifacts: false }
     - { job: send_data, optional: true, artifacts: false }
     - { job: run_workflows, optional: true, artifacts: false }
+    - { job: run_extension_workflows, optional: true, artifacts: false }
     - { job: playwright_ui_tests, optional: true, artifacts: false }
     - { job: benchmark_platform, optional: true, artifacts: false }
   rules:
@@ -63,6 +64,7 @@ if_ci_failing:
   dependencies:
     - preflight_target
     - build_packages
+    - build_extensions
     - server_installation
     - platform_deployment
     - scan_ports
@@ -70,6 +72,7 @@ if_ci_failing:
     - install_extensions
     - send_data
     - run_workflows
+    - run_extension_workflows
     - sweep_deployment_vms
   script:
     - mkdir -p "$ARTIFACTS_DIR"

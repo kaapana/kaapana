@@ -96,8 +96,8 @@ export interface InstalledContent {
   name: string
   content_type: string
   status: ContentStatus
-  location?: string | null
-  applied_version?: string | null
+  location: string | null
+  applied_version: string | null
 }
 
 export interface PendingUpdate {
@@ -113,7 +113,7 @@ export interface InstalledExtension {
   repository_url: string
   tag: string
   manifest: ExtensionManifest
-  pending_update?: PendingUpdate | null
+  pending_update: PendingUpdate | null
   status: ExtensionStatus
   contents: InstalledContent[]
 }

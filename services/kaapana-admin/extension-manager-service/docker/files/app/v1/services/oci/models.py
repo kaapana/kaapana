@@ -5,10 +5,14 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 
 class ContentFiles(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     path: str
 
 
 class Content(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: str = Field(pattern=r"^[A-Za-z0-9-_]+$")
     contentType: str
     files: list[ContentFiles]
@@ -30,6 +34,8 @@ class RuntimeRequirements(BaseModel):
 
 
 class ExtensionManifest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     id: uuid.UUID
     name: str
     displayName: str = Field(min_length=1)

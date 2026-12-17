@@ -170,6 +170,31 @@ class TestValidate:
     def test_accepts_a_folder_name(self, tmp_path):
         assert ExtensionUtilityLibrary.validate(self._manifest(tmp_path, "mock-workflow")) == (True, [])
 
+    def test_accepts_an_id(self, tmp_path):
+        path = self._manifest(tmp_path, "mock-workflow")
+        manifest = json.loads(path.read_text())
+        manifest["id"] = "0d5d1a52-6b0b-4b3a-9d77-3f6f3d1a9c11"
+        path.write_text(json.dumps(manifest))
+
+        assert ExtensionUtilityLibrary.validate(path) == (True, [])
+
+    @pytest.mark.parametrize("level", ["manifest", "content", "file"])
+    def test_rejects_an_unknown_field(self, tmp_path, level):
+        path = self._manifest(tmp_path, "mock-workflow")
+        manifest = json.loads(path.read_text())
+        manifest["contents"][0]["files"] = [{"path": "a.py"}]
+        target = {
+            "manifest": manifest,
+            "content": manifest["contents"][0],
+            "file": manifest["contents"][0]["files"][0],
+        }[level]
+        target["unknown"] = "field"
+        path.write_text(json.dumps(manifest))
+
+        valid, errors = ExtensionUtilityLibrary.validate(path)
+        assert not valid
+        assert "unknown" in errors[0]
+
     @pytest.mark.parametrize("content_name", ["..", "a/b", ""])
     def test_rejects_a_content_name_that_is_no_folder_name(self, tmp_path, content_name):
         valid, errors = ExtensionUtilityLibrary.validate(self._manifest(tmp_path, content_name))

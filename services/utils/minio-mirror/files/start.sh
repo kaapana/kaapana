@@ -114,6 +114,11 @@ fi
 MINIO_PATH="$(printf '%s\n' "$MINIO_PATH" | sed -E 's#^/+##; s#/+#/#g; s#/$##')"
 check_sync_endpoints
 
+# As PID 1, bash ignores SIGTERM without a trap and is killed only after the grace
+# period; a project delete waits for this container to end. The trap runs once the
+# current command (a sync round or the sleep between rounds) is done.
+trap 'exit 0' TERM
+
 if [[ $ACTION == "FETCH" ]]; then
     echo "INFO: Start to mirror minio objects from ${MINIO_PATH} into local directory ${LOCAL_PATH}"
     cp /kaapana/app/README.txt ${LOCAL_PATH}

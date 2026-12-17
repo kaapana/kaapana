@@ -108,7 +108,7 @@ Cancel, retry, delete, clean and the submission to the engine lock the run until
 
 - **Workflow** (stable identity: `id`, `title`, `workflow_engine`, `removed`)
   - `Workflow 1 — n WorkflowRevision` (append-only revision history).
-  - `title` is unique among active workflows (partial index `WHERE removed = false`).
+  - `title` is not unique. Only `id` identifies a workflow.
 
 - **WorkflowRevision** (per-increment snapshot of `definition`, `workflow_parameters`, `labels`)
   - `WorkflowRevision n — 1 Workflow`.
@@ -172,12 +172,13 @@ This ensures eventual consistency even if inline updates fail.
 - `Workflow` carries stable identity (`id`, `title`, `workflow_engine`). All mutable content (`definition`, `workflow_parameters`, `labels`) lives on `WorkflowRevision`.
 - Any PATCH to a versioned field appends a new revision and bumps `increment`. A title-only PATCH updates the workflow row in place.
 - `WorkflowRun` pins to the `WorkflowRevision` it was submitted under, so in-flight runs are immune to subsequent PATCHes.
-- Soft-deleted workflows free their title (partial unique index `WHERE removed = false`); re-POSTing the same title mints a fresh workflow.
 - The revisions of a soft-deleted workflow stay readable through `GET /v1/workflows/{id}/revisions` and `GET /v1/workflows/{id}/revisions/{n}`, so the definition and labels a run used can still be looked up. The workflow itself, its tasks, restore and new runs stay unavailable.
 
-### POST conflicts
+### Workflow ids
 
-`POST /v1/workflows` returns **409** when the title already exists with `detail.existing_workflow.id` in the body. Clients decide whether to PATCH the existing workflow or treat it as a no-op.
+The caller of `POST /v1/workflows` can choose the `id` (a UUID). Without it, the API creates one. The Extension Manager chooses the id, so it knows the location of a workflow even when it never receives the answer.
+
+The route returns **409** when the id is taken. A soft-deleted workflow keeps its id, because its runs still point to it.
 
 ### Mutation gating (`DEV_MODE`)
 
@@ -189,6 +190,8 @@ Workflows, runs, and tasks can be labeled arbitrarily. Labels enable flexible gr
 
 - Adapters may only schedule runs with a certain label.
 - Experiments can be grouped by a label (e.g., `kaapana.experiment`).
+
+`GET /v1/workflows?label=<key>=<value>` lists the active workflows whose latest revision has the label. The parameter can be repeated, then a workflow must have all labels.
 
 Any label whose key starts with `kaapana.immutable.` is treated as **immutable**: it cannot be removed or have its value changed across revisions. PATCHing an immutable label returns **422**. New immutable labels may be added at any time.
 

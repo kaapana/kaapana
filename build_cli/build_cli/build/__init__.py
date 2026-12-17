@@ -5,7 +5,7 @@
 # this package, so build_helper must be imported last. isort's alphabetical sort
 # reintroduces a circular import, hence the skip_file directive above.
 from .build_state import BuildState
-from .build_config import BuildConfig
+from .build_config import BuildConfig, BuildScope
 from .issue_tracker import Issue, IssueTracker
 
 from .offline_installer_helper import OfflineInstallerHelper
@@ -15,6 +15,7 @@ from .build_helper import BuildHelper
 __all__ = [
     "BuildConfig",
     "BuildHelper",
+    "BuildScope",
     "BuildState",
     "OfflineInstallerHelper",
     "SecurityScanner",

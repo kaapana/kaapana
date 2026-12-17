@@ -10,6 +10,7 @@ from dotenv import load_dotenv
 from build_cli.build import (
     BuildConfig,
     BuildHelper,
+    BuildScope,
     BuildState,
     IssueTracker,
     OfflineInstallerHelper,
@@ -38,6 +39,8 @@ def _find_kaapana_root(start: Path | None = None) -> Path | None:
             return parent
     return None
 
+
+EXIT_CODE_TOLERATED = 77
 
 app = typer.Typer(
     help="Kaapana Platform Builder",
@@ -288,6 +291,26 @@ def build(
         envvar="ONLY_CHARTS",
         help="Only package and push charts.",
     ),
+    build_scope: BuildScope = typer.Option(
+        BuildScope.ALL,
+        "--build-scope",
+        envvar="BUILD_SCOPE",
+        help="core: all charts and the images the platform needs. "
+        "extensions: only the images of the installable extensions, without charts. all: both. "
+        "Ignored when containers or charts are selected explicitly.",
+    ),
+    keep_going: bool = typer.Option(
+        False,
+        "--keep-going",
+        envvar="KEEP_GOING",
+        help="Build the remaining containers after one failed. The exit code still reports the failure.",
+    ),
+    tolerated_extensions: list[str] = typer.Option(
+        [],
+        "--tolerate-extension",
+        help="Chart name of an extension that may fail. "
+        f"The exit code is {EXIT_CODE_TOLERATED} if only tolerated extensions failed. Repeat for several.",
+    ),
     include_model_weights: bool = typer.Option(
         False,
         "--include-model-weights",
@@ -459,6 +482,9 @@ def build(
         containers_to_build_by_charts=containers_to_build_by_charts,
         containers_to_build=containers_to_build,
         only_charts=only_charts,
+        build_scope=build_scope,
+        keep_going=keep_going,
+        tolerated_extensions=tolerated_extensions,
         include_model_weights=include_model_weights,
         http_proxy=http_proxy,
         plain_http=plain_http,
@@ -573,7 +599,7 @@ def run_build(build_config: BuildConfig):
     BuildHelper.generate_build_graph(platform_chart)
     BuildHelper.generate_build_tree(platform_chart)
 
-    if not build_config.scan_only:
+    if not build_config.scan_only and build_config.build_scope != BuildScope.EXTENSIONS:
         logger.info("")
         logger.info("-----------------------------------------------------------")
         logger.info("------------------ BUILD CHARTS ------------------")
@@ -610,7 +636,7 @@ def run_build(build_config: BuildConfig):
             issue.log_self(logger)
 
         if build_config.exit_on_error:
-            EXIT_CODE = 1
+            EXIT_CODE = EXIT_CODE_TOLERATED if BuildHelper.only_tolerated_extensions_failed() else 1
 
     build_state.mark_finished()
     if build_state.duration:

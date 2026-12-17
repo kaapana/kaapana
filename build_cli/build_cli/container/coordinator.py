@@ -176,7 +176,7 @@ class BuildCoordinator:
                 self.mark_completed(event.container)
                 self.progress_bar.advance(last_processed_container=event.container, advance=1)
 
-                if ContainerHelper._build_config.exit_on_error:
+                if ContainerHelper._build_config.exit_on_error and not ContainerHelper._build_config.keep_going:
                     self.abort_requested = True
                     e = event.error or RuntimeError(f"Build failed for {event.container.tag}")
                     self.abort_exception = e

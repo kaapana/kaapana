@@ -1,4 +1,5 @@
 import re
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,12 @@ def validate_registry_name(registry: str) -> bool:
     registry_pattern = re.compile(r"^[a-z0-9.-]+(?::[0-9]+)?$")
     full_registry_path = re.compile(r"^([a-z0-9.-]+(?::[0-9]+)?)/([a-z0-9._-]+(?:/[a-z0-9._-]+)*)$")
     return bool(registry_pattern.match(registry) or full_registry_path.match(registry))
+
+
+class BuildScope(StrEnum):
+    ALL = "all"
+    CORE = "core"
+    EXTENSIONS = "extensions"
 
 
 class BuildConfig(BaseModel):
@@ -57,6 +64,9 @@ class BuildConfig(BaseModel):
     containers_to_build_by_charts: list[str] = Field(default_factory=list)
     containers_to_build: list[str] = Field(default_factory=list)
     only_charts: bool = False
+    build_scope: BuildScope = BuildScope.ALL
+    keep_going: bool = False
+    tolerated_extensions: list[str] = Field(default_factory=list)
     changed_files: list[Path] = Field(default_factory=list)
     lint_only: bool = False  # helm lint + kubeconform validation of the chart tree, nothing else
 
@@ -117,6 +127,9 @@ class BuildConfig(BaseModel):
         # Validate default_registry format unless the run never pushes
         if self.default_registry and not (self.build_only or self.lint_only):
             validate_registry_name(self.default_registry)
+
+        if self.build_scope != BuildScope.ALL and (self.create_offline_installation or self.publish_offline_installer):
+            raise ValueError("The offline installer contains all images and needs the build scope 'all'")
 
         # Validate log_level
         if self.log_level not in SUPPORTED_LOG_LEVELS:

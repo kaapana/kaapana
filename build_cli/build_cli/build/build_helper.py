@@ -6,10 +6,11 @@ import networkx as nx
 from InquirerPy import inquirer
 from treelib.tree import Tree
 
-from build_cli.build import BuildConfig, BuildState, IssueTracker
-from build_cli.container import Container, ContainerHelper
+from build_cli.build import BuildConfig, BuildScope, BuildState, IssueTracker
+from build_cli.container import Container, ContainerHelper, Status
 from build_cli.extension import Extension, ExtensionHelper
 from build_cli.helm import HelmChart, HelmChartHelper
+from build_cli.helm.helm_chart import KaapanaType
 from build_cli.ui.selector import interactive_select
 from build_cli.utils import get_logger
 
@@ -119,6 +120,8 @@ class BuildHelper:
         BuildHelper.report_available_charts()
         BuildHelper.report_unused_charts()
         BuildHelper.report_available_extensions()
+        if cls._build_config.build_scope == BuildScope.EXTENSIONS:
+            BuildHelper.report_extensions_not_built()
 
         if cls._build_config.enable_image_stats:
             BuildHelper.report_image_stats()
@@ -202,9 +205,79 @@ class BuildHelper:
         else:
             charts = cls._build_state.charts_available
             containers_from_charts = {n for n, _ in G.nodes(data=True) if isinstance(n, Container)}
+            if cls._build_config.build_scope != BuildScope.ALL:
+                containers_from_charts = cls._containers_in_scope(G, cls._build_config.build_scope)
+                explicit_selection = cls._build_config.build_scope == BuildScope.CORE
         cls._build_state.selected_charts = charts
         cls._build_state.selected_containers = containers_from_charts
         ExtensionHelper.select_extensions(containers_from_charts, explicit_selection)
+
+    @staticmethod
+    def _installable_chart_edges(G: nx.DiGraph) -> list[tuple[HelmChart, HelmChart]]:
+        """Return the edges from a collection to its installable charts, without the preinstalled ones."""
+        preinstalled = {chart for node in G if isinstance(node, HelmChart) for chart in node.preinstall_extensions}
+        return [
+            (collection, chart)
+            for collection, chart, edge_type in G.edges(data="type")
+            if edge_type == "subchart"
+            and collection.kaapana_type == KaapanaType.EXTENSION_COLLECTION
+            and chart.kaapana_type in {KaapanaType.KAAPANA_WORKFLOW, KaapanaType.KAAPANA_APPLICATION}
+            and chart not in preinstalled
+        ]
+
+    @classmethod
+    def _failed_images_by_extension(cls) -> dict[str, set[Container]]:
+        G = cls._build_state.build_graph
+        failed = {
+            container
+            for container in cls._build_state.selected_containers
+            if container.status in {Status.NOT_BUILT, Status.FAILED}
+        }
+        images = {chart.name: failed & nx.descendants(G, chart) for _, chart in cls._installable_chart_edges(G)}
+        return {name: containers for name, containers in images.items() if containers}
+
+    @classmethod
+    def report_extensions_not_built(cls):
+        """Write the installable charts that miss an image, one name per line. Empty if all were built."""
+        report = cls._build_config.build_dir / "extensions_not_built.txt"
+        report.write_text("".join(f"{name}\n" for name in sorted(cls._failed_images_by_extension())))
+
+    @classmethod
+    def only_tolerated_extensions_failed(cls) -> bool:
+        """Whether every issue of this build is an image that only tolerated extensions need."""
+        if not cls._build_config.tolerated_extensions:
+            return False
+        failed = cls._failed_images_by_extension()
+        if not failed or not set(failed) <= set(cls._build_config.tolerated_extensions):
+            return False
+        tags = {container.tag for containers in failed.values() for container in containers}
+        return all(issue.name in tags for issue in IssueTracker.issues)
+
+    @classmethod
+    def _containers_in_scope(cls, G: nx.DiGraph, scope: BuildScope) -> set[Container]:
+        """
+        Split the containers of a full build into the platform and its installable extensions.
+
+        A container that both need belongs to the core. Preinstalled extensions and the helper
+        charts of a collection are part of the core, because a deployment does not work without them.
+        """
+        platform_chart = cls.get_platform_chart()
+        extensions = [node for node in G if isinstance(node, Extension)]
+
+        core_graph = G.copy()
+        core_graph.remove_nodes_from(extensions)
+        core_graph.remove_edges_from(cls._installable_chart_edges(G))
+
+        core = {node for node in nx.descendants(core_graph, platform_chart) if isinstance(node, Container)}
+        core = ContainerHelper.collect_all_local_base_containers(core)
+        if scope == BuildScope.CORE:
+            return core
+
+        containers = {node for node in G if isinstance(node, Container)} - core
+        for extension in extensions:
+            if not extension.containers <= core:
+                containers |= extension.containers
+        return ContainerHelper.collect_all_local_base_containers(containers)
 
     @classmethod
     def collect_chart_containers(cls, chart: HelmChart) -> Set[Container]:

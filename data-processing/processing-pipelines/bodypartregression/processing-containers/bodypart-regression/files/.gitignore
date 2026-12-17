@@ -1,0 +1,2 @@
+# The model file itself; ../Dockerfile takes it from here if it is there.
+*.zip

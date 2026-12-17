@@ -19,13 +19,20 @@ RUN apt-get update -y && apt-get install -y --no-install-recommends \
 # Clone directory from git
 RUN git clone https://github.com/MIC-DKFZ/BodyPartRegression.git && cd BodyPartRegression && git checkout 7f66baa
 
-# Download public model from zenodo with retries/resume (Zenodo supports range
-# requests); truncated transfers have failed release builds here. The md5sum
-# check below stays as the integrity gate.
-RUN curl -sS -L -f -C - --retry 20 --retry-all-errors --retry-delay 10 \
-        -o /kaapana/app/BodyPartRegression/src/models/public_bpr_model.zip \
-        "https://zenodo.org/record/5113483/files/public_bpr_model.zip?download=1"
-RUN echo "cc0ba26374932f0ca27452f4ad9bf9db /kaapana/app/BodyPartRegression/src/models/public_bpr_model.zip" | md5sum -c
+# Take the public model from files/ if it was put there before the build (Zenodo
+# blocks networks that download a lot), else download it from Zenodo with
+# retries/resume (Zenodo supports range requests); truncated transfers have
+# failed release builds here. The checksum is the integrity gate for both.
+RUN --mount=type=bind,source=files,target=/mnt/files \
+    cd /kaapana/app/BodyPartRegression/src/models && \
+    if [ -f /mnt/files/public_bpr_model.zip ]; then \
+        cp /mnt/files/public_bpr_model.zip .; \
+    else \
+        curl -sS -L -f -C - --retry 20 --retry-all-errors --retry-delay 10 \
+            -o public_bpr_model.zip \
+            "https://zenodo.org/record/5113483/files/public_bpr_model.zip?download=1"; \
+    fi && \
+    sha256sum -c /mnt/files/SHA256SUMS
 RUN unzip BodyPartRegression/src/models/public_bpr_model.zip -d /kaapana/app/BodyPartRegression/src/models/
 
 RUN pip3 uninstall -y torch torchtext torchaudio &&  \

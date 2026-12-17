@@ -1,4 +1,6 @@
 # test_first_login.py
+import os
+
 import pytest
 from integration_tests.utils.KaapanaPlaywrightDriver import KaapanaPlaywrightDriver
 
@@ -7,7 +9,10 @@ from integration_tests.utils.KaapanaPlaywrightDriver import KaapanaPlaywrightDri
 async def test_first_login(driver: KaapanaPlaywrightDriver, host: str):
     await driver.goto(f"http://{host}")
 
-    assert not await driver.login("kaapana", "admin")
+    password_already_set = await driver.login("kaapana", "admin")
+    if password_already_set and os.getenv("CI_EXEC_REDEPLOY") == "true":
+        pytest.skip("The redeployed platform kept its data, so the admin password is already set.")
+    assert not password_already_set
     assert await driver.login("kaapana", "kaapana")
 
     # Set new password

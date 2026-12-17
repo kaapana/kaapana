@@ -9,6 +9,8 @@ data:
   squid.conf: |
     http_port 3128
 
+    cache_mem 32 MB
+
     acl SSL_ports port 443
     acl CONNECT method CONNECT
 

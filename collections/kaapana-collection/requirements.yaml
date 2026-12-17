@@ -22,8 +22,8 @@ dependencies:
     version: 0.0.0
   - name: mitk-flow-workflow
     version: 0.0.0
-  - name: bodypartregression-workflow
-    version: 0.0.0
+  # - name: bodypartregression-workflow
+  #   version: 0.0.0
   - name: wsiconv-workflow
     version: 0.0.0
   - name: nnunet-workflow
@@ -73,6 +73,4 @@ dependencies:
   - name: body-and-organ-analysis-workflow
     version: 0.0.0
   - name: total-segmentator-v2-workflow
-    version: 0.0.0
-  - name: extension-manager
     version: 0.0.0

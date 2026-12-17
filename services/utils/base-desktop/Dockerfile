@@ -8,9 +8,8 @@ ARG SELKIES_COMMIT=1b9f7395db1c3ea48655a94134b4b391f70e782c
 # (this mirrors the LinuxServer frontend build we previously copied the prebuilt dashboard from).
 FROM alpine:3.22 AS selkies-frontend
 ARG SELKIES_COMMIT
-RUN apk add --no-cache cmake git nodejs npm
-RUN git clone https://github.com/selkies-project/selkies.git /src \
-    && cd /src && git checkout -f ${SELKIES_COMMIT}
+RUN apk add --no-cache cmake nodejs npm
+ADD https://github.com/selkies-project/selkies.git#${SELKIES_COMMIT} /src
 # selkies-web-core is a shared library the dashboard imports, so it must be built first; the
 # trailing test guards against an upstream SPA layout change (the build fails loudly instead of
 # shipping a broken dashboard).
@@ -24,6 +23,10 @@ RUN cd /src/addons/selkies-web-core && npm install && npm run build \
     && cp ../selkies-web-core/nginx/* dist/nginx/ \
     && cp -r ../selkies-web-core/dist/jsdb dist/ \
     && test -f dist/index.html && test -f dist/src/selkies-core.js
+
+FROM alpine:3.22 AS selkies-src
+ARG SELKIES_COMMIT
+ADD https://github.com/selkies-project/selkies.git#${SELKIES_COMMIT} /src
 
 # Build libva >= 2.22 (core lib only) from source. pixelflux's bundled FFmpeg 8 references the
 # vaMapBuffer2 symbol (libva 2.22), but the Ubuntu 24.04 base ships libva 2.20, so
@@ -154,10 +157,10 @@ RUN ln -sf libva.so.2.2200.0 /usr/lib/x86_64-linux-gnu/libva.so.2 && ldconfig
 # sdist-only, so install the dev headers to build them and purge again in the same layer
 # (build-essential is already in the base).
 ARG SELKIES_COMMIT
-RUN apt-get update \
+RUN --mount=type=bind,from=selkies-src,source=/src,target=/tmp/selkies,rw \
+    apt-get update \
     && apt-get install -y --no-install-recommends python3-dev libxkbcommon-dev pkg-config \
-    && python3 -m pip install --no-cache-dir \
-        "selkies @ git+https://github.com/selkies-project/selkies.git@${SELKIES_COMMIT}" \
+    && python3 -m pip install --no-cache-dir /tmp/selkies \
     && apt-get purge -y python3-dev libxkbcommon-dev pkg-config \
     && apt-get autoremove -y && apt-get autoclean -y && rm -rf /var/lib/apt/lists/*
 

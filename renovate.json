@@ -3,7 +3,6 @@
   "extends": ["config:recommended"],
   "semanticCommits": "enabled",
   "timezone": "Europe/Berlin",
-  "minimumReleaseAge": "3 days",
   "minimumReleaseAgeBehaviour": "timestamp-optional",
   "dependencyDashboardApproval": true,
   "prConcurrentLimit": 5,
@@ -35,16 +34,21 @@
     "templates_and_examples/**",
     "docs/Pipfile",
     "utils/**",
-    "services/kaapana-admin/rabbitmq/rabbitmq-3.8/**"
+    "services/kaapana-admin/rabbitmq/rabbitmq-3.8/**",
+    "constraints/0.3.0.txt",
+    "constraints/0.4.0.txt",
+    "services/flow/airflow/docker/files/constraints-3.12.txt",
+    "data-processing/workflows/**",
+    "data-processing/processing-pipelines/**",
+    "services/base/kaapana-backend/**",
+    "services/kaapana-admin/kube-helm/**",
+    "services/meta/**"
   ],
   "gitlabci": {
     "managerFilePatterns": ["/^ci/pipeline/[^/]+\\.ya?ml$/"]
   },
   "pip_requirements": {
-    "managerFilePatterns": [
-      "/^constraints/[^/]+\\.txt$/",
-      "/(^|/)constraints-[^/]+\\.txt$/"
-    ]
+    "managerFilePatterns": ["/^constraints/[^/]+\\.txt$/"]
   },
   "pre-commit": {
     "enabled": true
@@ -52,6 +56,12 @@
   "ansible": {
     "managerFilePatterns": ["/^ci/ci-code/deploy/[^/]+\\.ya?ml$/"]
   },
+  "hostRules": [
+    {
+      "matchHost": "registry.npmjs.org",
+      "timeout": 180000
+    }
+  ],
   "osvVulnerabilityAlerts": true,
   "vulnerabilityAlerts": {
     "addLabels": ["Security"],
@@ -101,15 +111,13 @@
       "enabled": false
     },
     {
-      "matchFileNames": [
-        "services/flow/airflow/docker/files/constraints-*.txt"
-      ],
-      "enabled": false
-    },
-    {
       "matchManagers": ["helm-values"],
       "matchJsonata": ["$not($exists(currentValue))"],
       "enabled": false
+    },
+    {
+      "matchDatasources": ["npm", "pypi"],
+      "minimumReleaseAge": "3 days"
     },
     // Approval: major updates wait for a Dependency Dashboard checkbox.
     {
@@ -128,10 +136,11 @@
       "groupName": "other npm dependencies"
     },
     {
-      "matchManagers": ["npm"],
       "matchFileNames": ["services/**"],
-      "matchUpdateTypes": ["minor", "patch"],
-      "groupName": "UI npm dependencies"
+      "matchManagers": ["pip_requirements", "pep621", "npm", "maven"],
+      "groupName": "dependencies",
+      "additionalBranchPrefix": "{{{replace '^services/[^/]+/([^/]+).*$' '$1-' packageFileDir}}}",
+      "semanticCommitScope": "{{{replace '^services/[^/]+/([^/]+).*$' '$1' packageFileDir}}}"
     },
     {
       "matchFileNames": ["data-processing/base-images/**"],
@@ -176,7 +185,9 @@
     },
     {
       "matchPackageNames": ["playwright", "@playwright/test"],
-      "groupName": "playwright"
+      "groupName": "playwright",
+      "additionalBranchPrefix": "",
+      "semanticCommitScope": "deps"
     },
     // CI image: remind to bump CI_IMAGES_TAG when the ci-base image changes.
     {
@@ -187,83 +198,6 @@
       ],
       "prBodyNotes": [
         "**CI image:** this MR changes the `ci-base` image. Bump `CI_IMAGES_TAG` in `.gitlab-ci.yml` on this branch before merging. Otherwise the runners keep using the old image."
-      ]
-    },
-    // Coverage: tell the reviewer which tests exercise the changed file (unit, e2e, integration, pipeline).
-    // Updates without a Coverage label have no automated tests and must be tested manually before merging.
-    {
-      "matchFileNames": [
-        "lib/task_api/**",
-        "lib/kaapana_containers/**",
-        "lib/kaapana_extensions/**",
-        "lib/kaapana_client/**",
-        "build_cli/**",
-        "services/base/workflow-api/**",
-        "services/base/portal-api/**",
-        "services/base/kaapana-backend/**",
-        "services/kaapana-admin/extension-manager-service/**",
-        "services/base/notification-service/**",
-        "services/kaapana-admin/auth-backend/**",
-        "services/kaapana-admin/keycloak/keycloak-setup/**",
-        "services/kaapana-admin/kube-helm/**",
-        "services/data-separation/dicom-web-filter/**",
-        "services/data-separation/access-information-interface/**",
-        "services/applications/collabora/docker/wopi/**"
-      ],
-      "matchManagers": ["pip_requirements", "pep621"],
-      "addLabels": ["Coverage: unit"],
-      "prBodyNotes": [
-        "**Test coverage of `{{{packageFile}}}`: unit tests.** The MR pipeline runs them in the `tests` stage."
-      ]
-    },
-    {
-      "matchFileNames": [
-        "services/base/base-ui/**",
-        "services/base/portal-ui/**",
-        "services/base/app-ui/**",
-        "services/base/data-upload-ui/**",
-        "services/base/extensions-ui/**",
-        "services/base/data-gallery-ui/**",
-        "services/base/home-ui/**",
-        "services/base/results-ui/**",
-        "services/base/federated-ui/**",
-        "services/base/workflow-execution-ui/**",
-        "services/base/workflow-list-ui/**",
-        "services/kaapana-admin/extension-manager-ui/**",
-        "services/data-separation/project-management-ui/**",
-        "services/applications/collabora/docker/wopi/files/ui/**"
-      ],
-      "matchManagers": ["npm"],
-      "addLabels": ["Coverage: e2e"],
-      "prBodyNotes": [
-        "**Test coverage of `{{{packageFile}}}`: UI tests.** The `ui_e2e_tests` job runs its Playwright tests against a mocked backend."
-      ]
-    },
-    {
-      "matchFileNames": [
-        "data-processing/processing-pipelines/advanced-collect-metadata/**",
-        "data-processing/processing-pipelines/body-and-organ-analysis/**",
-        "data-processing/processing-pipelines/bodypartregression/**",
-        "data-processing/processing-pipelines/nnunet/**",
-        "data-processing/processing-pipelines/radiomics/**",
-        "data-processing/processing-pipelines/total-segmentator-v2/**"
-      ],
-      "addLabels": ["Coverage: integration"],
-      "prBodyNotes": [
-        "**Test coverage of `{{{packageFile}}}`: integration tests.** The `run_workflows` job runs this workflow on the deployed platform. The job is allowed to fail, so check its result before merging."
-      ]
-    },
-    {
-      "matchFileNames": [
-        "ci/**",
-        ".gitlab-ci.yml",
-        ".pre-commit-config.yaml",
-        "package.json",
-        "tests/**"
-      ],
-      "addLabels": ["Coverage: pipeline"],
-      "prBodyNotes": [
-        "**Test coverage of `{{{packageFile}}}`: CI pipeline.** The MR pipeline uses this dependency itself, so a green pipeline tests it."
       ]
     }
   ]

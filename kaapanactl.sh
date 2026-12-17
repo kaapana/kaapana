@@ -1352,7 +1352,8 @@ DOCKEREOF
         mkdir -p $USER_HOME/.kube
 
         echo "${YELLOW}Export Kube-Config to $USER_HOME/.kube/config ...${NC}"
-        microk8s.kubectl config view --raw | tee $USER_HOME/.kube/config
+        # Not printed: it holds the cluster admin's client key, and install output often ends up in logs.
+        microk8s.kubectl config view --raw > $USER_HOME/.kube/config
         chmod 600 $USER_HOME/.kube/config
 
         echo "${YELLOW}Enable microk8s hostpath-storage ...${NC}"
@@ -2539,7 +2540,6 @@ function deploy_chart {
     fi
 
     $HELM_INSTALL_CMD $CHART_PATH \
-    --set-string global.base_namespace="base" \
     --set-string global.credentials_registry_username="$CONTAINER_REGISTRY_USERNAME" \
     --set-string global.credentials_registry_password="$CONTAINER_REGISTRY_PASSWORD" \
     --set-string global.credentials_minio_username="$CREDENTIALS_MINIO_USERNAME" \
@@ -2559,7 +2559,6 @@ function deploy_chart {
     --set-string global.helm_namespace="$ADMIN_NAMESPACE" \
     --set global.oidc_client_secret=$OIDC_CLIENT_SECRET \
     --set global.include_reverse_proxy=$INCLUDE_REVERSE_PROXY \
-    --set-string global.home_dir="$HOME" \
     --set-string global.hostname="$DOMAIN" \
     --set-string global.http_port="$HTTP_PORT" \
     --set-string global.https_port="$HTTPS_PORT" \

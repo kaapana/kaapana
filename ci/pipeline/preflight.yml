@@ -16,6 +16,8 @@ spec:
       type: boolean
     runner_tag:
       type: string
+    deploy_runner_tag:
+      type: string
 ---
 # Stage: preflight — cheap checks that need nothing built
 # In:  CI/CD variables, and the deployment target when one is given by FQDN
@@ -171,7 +173,7 @@ preflight_variables:
 preflight_target:
   stage: preflight
   tags:
-    - $[[ inputs.runner_tag ]]
+    - $[[ inputs.deploy_runner_tag ]]
   image: $CI_BASE_IMAGE
   rules:
     - if: '"$[[ inputs.exec_deploy ]]" == "true" && $DEPLOYMENT_INSTANCE_FQDN != ""'

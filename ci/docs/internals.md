@@ -75,8 +75,9 @@ Beyond emptiness it catches:
 
 `preflight_target` runs only when a target is given by FQDN It runs
 [`target_readiness.yaml`](../ci-code/deploy/target_readiness.yaml) over SSH,
-read-only and without sudo. `after_script` prints the check table, so it appears
-even when the playbook failed; there is no artifact.
+read-only and without sudo. It runs on the deploy runner, because that runner
+can reach the target. `after_script` prints the check table, so it appears even
+when the playbook failed; there is no artifact.
 
 `build_ci_image` rebuilds `ci-base` on change. Restricted to MR and `develop` push pipelines.
 
@@ -116,6 +117,13 @@ runner, which is what keeps the layer cache warm across pipelines.
 `mirror.gcr.io` and `public.ecr.aws/docker` first, and from docker.io last.
 The builder image `moby/buildkit` comes from `mirror.gcr.io`, because
 `public.ecr.aws/docker` carries only the official `library/*` images.
+
+`kaapana-build` reads the `KAAPANA_GITHUB_TOKEN` project variable from the environment
+and passes it to BuildKit as the `GIT_AUTH_TOKEN.github.com` secret, which
+authenticates the GitHub repos that Dockerfiles fetch with `ADD <repo>.git#<ref>`.
+Without it, the fetches are anonymous, and GitHub limits anonymous traffic. Cold
+builds such as the "Build only, no cache" schedule fetch every repo and have failed with
+`fatal: could not read Username for 'https://github.com'`.
 
 ### security
 
@@ -185,14 +193,14 @@ passes it on as a dotenv artifact. Everything after it extends
 (the dependencies are already baked into `ci-base`, so only the current code is
 registered), then pytest against `--host $VM_FQDN`.
 
-| Job                   | Notes                                                                                                                            |
-| --------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `scan_ports`          | nmap top-10 ports plus the allowed ports on the target VM; `--allowed-ports 22,80,443,11112`                                     |
-| `first_login`         | Keycloak login; admin password change; the rest of the chain assumes it worked                                                   |
-| `install_extensions`  | 4 xdist workers, `retry: 2`                                                                                                      |
-| `send_data`           | DICOM upload, serial (`PYTEST_WORKERS: 0`), `retry: 2`; test data cached in `/data` on the deploy runner                         |
-| `run_workflows`       | 2-hour timeout, `allow_failure: true`, `PYTEST_DIST: loadgroup` ([below](#workflow-testcases-ci-config))                         |
-| `playwright_ui_tests` | node + chromium from `ci-base`, one worker, `auth-setup` and `project-management` projects; publishes the Playwright HTML report |
+| Job                   | Notes                                                                                                                                                                       |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `scan_ports`          | nmap top-10 ports plus the allowed ports on the target VM; `--allowed-ports 22,80,443,11112`                                                                                |
+| `first_login`         | Keycloak login; admin password change; the rest of the chain assumes it worked. Skipped after `exec_redeploy` when the target kept its data and the password is already set |
+| `install_extensions`  | 4 xdist workers, `retry: 2`                                                                                                                                                 |
+| `send_data`           | DICOM upload, serial (`PYTEST_WORKERS: 0`), `retry: 2`; test data cached in `/data` on the deploy runner                                                                    |
+| `run_workflows`       | 2-hour timeout, `allow_failure: true`, `PYTEST_DIST: loadgroup` ([below](#workflow-testcases-ci-config))                                                                    |
+| `playwright_ui_tests` | node + chromium from `ci-base`, one worker, `auth-setup` and `project-management` projects; publishes the Playwright HTML report                                            |
 
 `exec_integration_test_jobs` narrows this set. Each job carries a rule that
 turns it off when the input is non-empty and does not name it, so the default
@@ -590,6 +598,7 @@ All are project variables (Settings > CI/CD > Variables), masked, unless noted.
 | `RELEASE_REGISTRY_TOKEN`      | `build_packages` on release tags (as `REGISTRY_TOKEN`)                                            | Release registry token. Protected, release tag pipelines only                                                                                               |
 | `DOCKER_AUTH_CONFIG`          | runners, for pulling job images                                                                   | Docker auth JSON with a `read_registry` deploy token per registry host. See [`DOCKER_AUTH_CONFIG`](#docker_auth_config)                                     |
 | `DOCKER_IO_CONFIG`            | `build_packages`, server installation                                                             | File-type. docker.io accounts as `{"<user>": "<token>", ...}`, avoids pull rate limits. Optional, see [docker.io accounts](#dockerio-accounts)              |
+| `KAAPANA_GITHUB_TOKEN`        | `build_packages`                                                                                  | GitHub token without scopes, for the GitHub repos that Dockerfiles `ADD`. Optional. An expired token fails every fetch, so set a reminder before it expires |
 | `GITLAB_API_TOKEN`            | `if_ci_failing` (issues, Slack links), runner management ([ci-fleet-setup.md](ci-fleet-setup.md)) | GitLab API token. **Currently not its own variable:** `.gitlab-ci.yml` aliases it to `CI_REGISTRY_TOKEN`. A same-named project variable overrides the alias |
 | `GITLAB_READ_API_TOKEN`       | `sweep_deployment_vms`                                                                            | Project access token, scope `read_api`, role Reporter                                                                                                       |
 | `AI_REVIEW_GITLAB_TOKEN`      | `mr_review`, `mr_review_rerun`                                                                    | Project access token `AI Review`, scope `api`, role Reporter, expires 2027-09-25. See [review](#review)                                                     |

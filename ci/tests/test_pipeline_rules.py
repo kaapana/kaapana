@@ -125,6 +125,7 @@ TOGGLED_JOBS = [
     ("exec_unit_tests", "unit_tests"),
     ("exec_unit_tests", "ci_config_tests"),
     ("exec_unit_tests", "build_documentation"),
+    ("exec_unit_tests", "helm_api_postgres_tests"),
     ("exec_lint", "format"),
     ("exec_lint", "validate"),
     ("exec_lint", "lint"),

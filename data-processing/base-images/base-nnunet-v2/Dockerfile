@@ -7,8 +7,7 @@ LABEL BUILD_IGNORE="False"
 
 # clone repo from tag v2.6.2 (commit: 74ceb6803d10dcee29b2cc481678d3a3d069f281; 02.06.2025)
 ENV TAG=v2.6.2
-RUN mkdir -p /nnunet-pip-package
-RUN git clone --single-branch --branch ${TAG} https://github.com/MIC-DKFZ/nnUNet.git /nnunet-pip-package && cd /nnunet-pip-package
+ADD https://github.com/MIC-DKFZ/nnUNet.git#${TAG} /nnunet-pip-package
 
 WORKDIR /nnunet-pip-package
 

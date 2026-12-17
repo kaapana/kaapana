@@ -1,0 +1,13 @@
+---
+# The dev-files volume is created in the admin namespace.
+admin: true
+global:
+  dev_files: false
+  registry_url: ""
+
+kaapana_database:
+  admin: true
+  postgres_user: helmapi
+  postgres_password: helmapi
+  postgres_db: helmapi
+  appName: helm-api

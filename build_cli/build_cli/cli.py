@@ -397,6 +397,14 @@ def build(
         help="Keep the dedicated kaapana-buildx builder after the build completes "
         "instead of removing it. Only relevant with --cache-from/--cache-to.",
     ),
+    github_token: str | None = typer.Option(
+        None,
+        "--github-token",
+        envvar="KAAPANA_GITHUB_TOKEN",
+        help="GitHub token for the git sources that Dockerfiles ADD from github.com, "
+        "passed as the BuildKit secret GIT_AUTH_TOKEN.github.com. Avoids the limits "
+        "for unauthenticated GitHub traffic. Without it, the fetches are anonymous.",
+    ),
 ):
     """
     Kaapana Platform Builder entry point.
@@ -467,6 +475,7 @@ def build(
         cache_from_password=cache_from_password,
         cache_tag=cache_tag,
         keep_buildx_builder=keep_buildx_builder,
+        github_token=github_token,
     )
     run_build(build_config=config)
 
@@ -532,6 +541,7 @@ def run_build(build_config: BuildConfig):
     ExtensionHelper.init(build_config=build_config, build_state=build_state)
     if not build_config.lint_only:
         ContainerHelper.verify_container_engine_installed()
+        ContainerHelper.verify_daemon_proxy()
         ContainerHelper.ensure_buildx_builder()
     HelmChartHelper.verify_helm_installed()
 

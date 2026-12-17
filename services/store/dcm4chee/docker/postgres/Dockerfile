@@ -2,8 +2,7 @@ FROM local-only/base-python-cpu:latest as postgres
 
 WORKDIR /dcm4chee
 
-RUN git clone https://github.com/dcm4che-dockerfiles/postgres-dcm4chee.git . \
-    && git checkout 0633903ae932158987b3328f84284c73cba91a58
+ADD https://github.com/dcm4che-dockerfiles/postgres-dcm4chee.git#0633903ae932158987b3328f84284c73cba91a58 .
 
 
 FROM local-only/postgres-base:latest

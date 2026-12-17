@@ -11,7 +11,7 @@ RUN apt-get update -y && apt-get install -y --no-install-recommends \
 
 USER node
 WORKDIR /home/node
-RUN git clone https://github.com/opensearch-project/OpenSearch-Dashboards --depth 1 --branch 3.6.0
+ADD --keep-git-dir=true --chown=node:node https://github.com/opensearch-project/OpenSearch-Dashboards.git#3.6.0 OpenSearch-Dashboards
 WORKDIR /home/node/OpenSearch-Dashboards
 RUN yarn osd bootstrap
 

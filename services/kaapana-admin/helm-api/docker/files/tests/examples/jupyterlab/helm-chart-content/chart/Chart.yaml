@@ -1,0 +1,4 @@
+apiVersion: v2
+name: jupyterlab
+description: A chart for the tests of the Helm API
+version: 4.3.0

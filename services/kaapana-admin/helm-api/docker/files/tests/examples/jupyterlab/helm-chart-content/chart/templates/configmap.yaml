@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}
+data:
+  projectFolder: {{ .Values.data.projectFolder | quote }}
+  memory: "{{ .Values.resources.limits.memory }}Gi"

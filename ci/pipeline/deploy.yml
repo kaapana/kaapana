@@ -55,6 +55,9 @@ prepare_deployment:
     - job: build_packages
       artifacts: false
       optional: true
+    - job: build_extensions
+      artifacts: false
+      optional: true
   rules:
     - if: '"$[[ inputs.exec_deploy ]]" == "true"'
       when: on_success

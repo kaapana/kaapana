@@ -5,7 +5,7 @@ spec:
     runner_tag:
       type: string
 ---
-# Stage: build — platform images + charts
+# Stage: build — platform images + charts, then the extension images
 # In:  the job's own checkout; REGISTRY_* credentials
 # Out: images + charts in the registry, tagged git describe of this commit
 #      (the ONLY handover to deploy); build.log + image-logs/ artifacts
@@ -40,10 +40,9 @@ spec:
     - git status
     - git fetch --tags
 
-build_packages:
+.build_job:
   extends: .build_cli_env
   stage: build
-  dependencies: []
   services:
     - name: docker.io/library/docker:29.8.1-dind-alpine3.24
       alias: docker
@@ -54,22 +53,9 @@ build_packages:
     RUNNER_SCRIPT_TIMEOUT: 8h
     FF_DISABLE_UMASK_FOR_DOCKER_EXECUTOR: 1 # Disable umask 0000 in the gitlab-runner-helper image. Instead UID and GID are determined from the build image
   timeout: 8 hours
-  rules:
-    # Release tag pipeline → publish to the release registry. Works only
-    # because no REGISTRY_* project variables exist — they would outrank
-    # rules:variables (broke the 0.7.0 release).
-    - if: $CI_COMMIT_TAG =~ /^\d+\.\d+\.\d+$/
-      when: on_success
-      variables:
-        REGISTRY_URL: $RELEASE_REGISTRY_URL
-        REGISTRY_USER: $RELEASE_REGISTRY_USER
-        REGISTRY_TOKEN: $RELEASE_REGISTRY_TOKEN
-    - if: '"$[[ inputs.exec_build ]]" == "true"'
-      when: on_success
-    - when: never
   script:
     - |
-      if [[ "$CI_EXEC_DOCKER_PRUNE" == "true" ]]; then
+      if [[ "$CI_EXEC_DOCKER_PRUNE" == "true" && "$CI_JOB_NAME" == "build_packages" ]]; then
         docker system prune --all --volumes -f
       fi
 
@@ -88,14 +74,99 @@ build_packages:
     - >-
       kaapana-build --no-linting --default-registry "$REGISTRY_URL"
       --docker-io-mirror mirror.gcr.io --docker-io-mirror public.ecr.aws/docker
-      $CI_EXEC_BUILD_ARGUMENTS
+      $BUILD_SCOPE_ARGUMENTS $CI_EXEC_BUILD_ARGUMENTS
 
   # No docker logout needed: login state dies with the job container.
 
   artifacts:
     expire_in: 30 days
-    name: "build_$CI_COMMIT_SHORT_SHA"
+    name: "${CI_JOB_NAME}_$CI_COMMIT_SHORT_SHA"
     when: always
     paths:
       - "$CI_PROJECT_DIR/build/build.log"
       - "$CI_PROJECT_DIR/build/image-logs/*.log"
+
+build_packages:
+  extends: .build_job
+  dependencies: []
+  variables:
+    BUILD_SCOPE_ARGUMENTS: "--build-scope core"
+  rules:
+    # Release tag pipeline → publish to the release registry. Works only
+    # because no REGISTRY_* project variables exist — they would outrank
+    # rules:variables (broke the 0.7.0 release).
+    - if: $CI_COMMIT_TAG =~ /^\d+\.\d+\.\d+$/
+      when: on_success
+      variables:
+        REGISTRY_URL: $RELEASE_REGISTRY_URL
+        REGISTRY_USER: $RELEASE_REGISTRY_USER
+        REGISTRY_TOKEN: $RELEASE_REGISTRY_TOKEN
+    - if: '"$[[ inputs.exec_build ]]" == "true"'
+      when: on_success
+    - when: never
+
+.extension_sources:
+  changes:
+    - build_cli/build_cli/**/* # build tool: decides which images are extensions and builds them
+    - ci/ci-code/integration_tests/**/* # code of the install and workflow tests
+    - ci/pipeline/build.yml # defines the extension build job
+    - ci/pipeline/integration-tests.yml # defines the extension test jobs
+    - collections/**/* # list of the offered extensions
+    - constraints/**/* # pinned Python versions of many extension images
+    - data-processing/base-images/**/* # Python, MITK and nnU-Net base images
+    - data-processing/processing-pipelines/**/* # workflow extensions: charts, DAGs, images, test cases
+    - data-processing/workflows/**/* # extensions with a manifest (registration, dummy)
+    - lib/**/* # kaapana_client in base-installer, packaging of manifest extensions
+    - services/applications/**/* # application extensions, e.g. JupyterLab and Slicer
+    - services/base/base-ui/**/* # base image of Collabora (wopi)
+    - services/store/minio-sync/**/* # MinIO Sync extension
+    - services/utils/base-desktop/**/* # base image of MITK, Slicer and the desktop container
+    - services/utils/base-installer/**/* # base image of every DAG image
+    - services/utils/base-model-installer/**/* # base image of the TotalSegmentator and BOA models
+    - services/utils/s3-mirror/base-image/**/* # base-rclone, used by nnU-Net and radiomics analysis
+
+build_extensions:
+  extends: .build_job
+  needs:
+    - job: build_packages
+      artifacts: false
+  variables:
+    BUILD_SCOPE_ARGUMENTS: "--build-scope extensions --keep-going $TOLERATED_EXTENSIONS"
+    TOLERATED_EXTENSIONS: "--tolerate-extension bodypartregression-workflow"
+  allow_failure:
+    exit_codes: 77
+  after_script:
+    - |
+      if [[ "$CI_JOB_STATUS" != "success" && ! -f "$CI_PROJECT_DIR/build/extensions_not_built.txt" ]]; then
+        mkdir -p "$CI_PROJECT_DIR/build"
+        echo "*" > "$CI_PROJECT_DIR/build/extensions_not_built.txt"
+      fi
+  artifacts:
+    paths:
+      - "$CI_PROJECT_DIR/build/build.log"
+      - "$CI_PROJECT_DIR/build/image-logs/*.log"
+      - "$CI_PROJECT_DIR/build/extensions_not_built.txt"
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^\d+\.\d+\.\d+$/
+      when: on_success
+      allow_failure: false
+      variables:
+        REGISTRY_URL: $RELEASE_REGISTRY_URL
+        REGISTRY_USER: $RELEASE_REGISTRY_USER
+        REGISTRY_TOKEN: $RELEASE_REGISTRY_TOKEN
+        TOLERATED_EXTENSIONS: ""
+    - if: '"$[[ inputs.exec_build ]]" == "true" && $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_LABELS =~ /(^|,)Extension(,|$)/'
+      when: on_success
+    - if: '"$[[ inputs.exec_build ]]" == "true" && $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_LABELS =~ /(^|,)Security(,|$)/'
+      when: on_success
+      allow_failure: true
+    - if: '"$[[ inputs.exec_build ]]" == "true" && $CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes: !reference [.extension_sources, changes]
+      when: on_success
+      allow_failure: true
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: never
+    - if: '"$[[ inputs.exec_build ]]" == "true"'
+      when: on_success
+      allow_failure: true
+    - when: never

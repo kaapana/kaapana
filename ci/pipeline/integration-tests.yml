@@ -12,7 +12,8 @@ spec:
 #      CLIENT_SECRET dotenv from setup_integration_tests; the live platform
 #      over HTTPS/DICOM
 # Out: JUnit/log/report artifacts; platform state mutations passed along the
-#      first_login → install_extensions → send_data → run_workflows chain
+#      first_login → send_data → run_workflows chain and from each
+#      install_extensions job to the workflows of that extension
 ##############################################
 # INTEGRATION TESTS
 ##############################################
@@ -76,13 +77,14 @@ setup_integration_tests:
       optional: true
   variables:
     PYTEST_ARGS: "--client-secret $CLIENT_SECRET --allowed-ports 22,80,443,11112 --download-directory $CI_PROJECT_DIR/downloaded_test_data --test-data-cache-dir /data"
+    PYTEST_SELECT: ""
   script:
     # deps are baked into the job image; this only registers the repo's
     # current test code
     - pip install --no-deps -e "$CI_PROJECT_DIR/utils/kaapana-auth" -e "$CI_PROJECT_DIR/ci/ci-code/integration_tests"
     - |
       python3 -m pytest -n "${PYTEST_WORKERS:-auto}" --dist "${PYTEST_DIST:-load}" \
-        -s "$CI_PROJECT_DIR/$PYTEST_FILE" --host "$VM_FQDN" $PYTEST_ARGS \
+        -s "$CI_PROJECT_DIR/$PYTEST_FILE" --host "$VM_FQDN" $PYTEST_ARGS $PYTEST_SELECT \
         --junitxml="$ARTIFACTS_DIR/$JUNIT_FILE" | tee "$ARTIFACTS_DIR/$LOG_FILE"
   artifacts:
     paths:
@@ -90,6 +92,27 @@ setup_integration_tests:
       - "$ARTIFACTS_DIR/$LOG_FILE"
     reports:
       junit: ["$ARTIFACTS_DIR/$JUNIT_FILE"]
+
+.extension_test:
+  extends: .integration_test_local
+  allow_failure:
+    exit_codes: 77
+  script:
+    - |
+      if grep -qsxF -e "$EXTENSION" -e "*" "$CI_PROJECT_DIR/build/extensions_not_built.txt"; then
+        echo "SKIPPED: build_extensions did not build all images of $EXTENSION, see its log."
+        exit 77
+      fi
+    - !reference [.integration_test_local, script]
+  rules:
+    - if: '"$[[ inputs.exec_integration_tests ]]" == "true" && $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_LABELS =~ /(^|,)Extension(,|$)/'
+      when: on_success
+    - if: '"$[[ inputs.exec_integration_tests ]]" == "true" && $CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes: !reference [.extension_sources, changes]
+      when: on_success
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: never
+    - !reference [.integration_test_local, rules]
 
 ##############################################
 
@@ -116,12 +139,44 @@ first_login:
     LOG_FILE: "first_login.log"
 
 install_extensions:
-  extends: .integration_test_local
+  extends: .extension_test
+  parallel:
+    matrix:
+      - EXTENSION:
+          - advanced-collect-metadata-federated-workflow
+          - advanced-collect-metadata-workflow
+          - body-and-organ-analysis-workflow
+          - bodypartregression-workflow
+          - classification-training-workflow
+          - code-server-chart
+          - collabora-chart
+          - custom-registry-chart
+          - desktop-container-chart
+          - dev-code-server-chart
+          - edk
+          - federated-setup-central-test-workflow
+          - federated-setup-node-test-workflow
+          - jupyterlab-chart
+          - minio-sync-chart
+          - mitk-flow-workflow
+          - mitk-workbench-chart
+          - nnunet-federated-workflow
+          - nnunet-workflow
+          - radiomics-federated-workflow
+          - radiomics-workflow
+          - slicer-workbench-chart
+          - slim-chart
+          - tensorboard-chart
+          - total-segmentator-v2-workflow
+          - wsiconv-workflow
   rules:
     - if: '"$[[ inputs.exec_integration_test_jobs ]]" != "" && "$[[ inputs.exec_integration_test_jobs ]]" !~ /(^|,)\s*install_extensions\s*(,|$)/'
       when: never
-    - !reference [.integration_test_local, rules]
+    - !reference [.extension_test, rules]
   needs:
+    - job: build_extensions
+      artifacts: true
+      optional: true
     - job: prepare_deployment
       artifacts: true
       optional: true
@@ -135,10 +190,14 @@ install_extensions:
       optional: true
   variables:
     PYTEST_FILE: "ci/ci-code/integration_tests/tests/test_install_extensions.py"
-    JUNIT_FILE: "install_extensions.xml"
-    LOG_FILE: "install_extensions.log"
-    PYTEST_WORKERS: "4"
-  retry: 2
+    JUNIT_FILE: "install_extensions_$EXTENSION.xml"
+    LOG_FILE: "install_extensions_$EXTENSION.log"
+    PYTEST_SELECT: "--extension $EXTENSION"
+    PYTEST_WORKERS: "0"
+  retry:
+    max: 2
+    when: runner_system_failure
+    exit_codes: [1, 2, 3, 4]
 
 send_data:
   extends: .integration_test_local
@@ -154,7 +213,7 @@ send_data:
       artifacts: true
     - job: first_login
       optional: true
-    - job: install_extensions
+    - job: playwright_ui_tests
       optional: true
   variables:
     PYTEST_FILE: "ci/ci-code/integration_tests/tests/test_send_data.py"
@@ -163,13 +222,36 @@ send_data:
     PYTEST_WORKERS: "0"
   retry: 2
 
-run_workflows:
+.workflow_test:
   extends: .integration_test_local
   timeout: 2 hours
-  allow_failure: true
+  variables:
+    PYTEST_FILE: "ci/ci-code/integration_tests/tests/test_run_workflows.py"
+    JUNIT_FILE: "run_workflow_$WORKFLOW.xml"
+    LOG_FILE: "run_workflow_$WORKFLOW.log"
+    PYTEST_SELECT: "--testcase $WORKFLOW"
+    PYTEST_WORKERS: "0"
+
+run_workflows:
+  extends: .workflow_test
+  parallel:
+    matrix:
+      - WORKFLOW:
+          - collect-metadata
+          - delete-series
+          - download-selected-files
+          - evaluate-segmentations
+          - send-dicom
+          - tag-dataset
+          - tag-seg-ct-tuples
+          - tag-train-test-split-dataset
+          - validate-dicoms
   rules:
     - if: '"$[[ inputs.exec_integration_test_jobs ]]" != "" && "$[[ inputs.exec_integration_test_jobs ]]" !~ /(^|,)\s*run_workflows\s*(,|$)/'
       when: never
+    - if: '"$[[ inputs.exec_integration_tests ]]" == "true" && $WORKFLOW == "tag-seg-ct-tuples"'
+      when: on_success
+      allow_failure: true
     - !reference [.integration_test_local, rules]
   needs:
     - job: prepare_deployment
@@ -181,14 +263,41 @@ run_workflows:
       optional: true
     - job: send_data
       optional: true
+
+run_extension_workflows:
+  extends:
+    - .workflow_test
+    - .extension_test
+  parallel:
+    matrix:
+      - EXTENSION: advanced-collect-metadata-workflow
+        WORKFLOW: advanced-collect-metadata
+      - EXTENSION: nnunet-workflow
+        WORKFLOW: nnunet-install
+      - EXTENSION: radiomics-workflow
+        WORKFLOW: radiomics
+  rules:
+    - if: '"$[[ inputs.exec_integration_test_jobs ]]" != "" && "$[[ inputs.exec_integration_test_jobs ]]" !~ /(^|,)\s*run_workflows\s*(,|$)/'
+      when: never
+    - !reference [.extension_test, rules]
+  needs:
+    - job: build_extensions
+      artifacts: true
+      optional: true
+    - job: prepare_deployment
+      artifacts: true
+      optional: true
+    - job: setup_integration_tests
+      artifacts: true
+    - job: first_login
+      optional: true
+    - job: send_data
+      optional: true
     - job: install_extensions
       optional: true
-  variables:
-    PYTEST_FILE: "ci/ci-code/integration_tests/tests/test_run_workflows.py"
-    JUNIT_FILE: "run_workflow.xml"
-    LOG_FILE: "run_workflow.log"
-    PYTEST_WORKERS: "4"
-    PYTEST_DIST: "loadgroup"
+      parallel:
+        matrix:
+          - EXTENSION: ["$[[ matrix.EXTENSION ]]"]
 
 playwright_ui_tests:
   extends: .deployment_target_template

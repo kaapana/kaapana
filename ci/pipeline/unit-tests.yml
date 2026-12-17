@@ -498,6 +498,8 @@ ci_config_tests:
         - ci/pipeline/**/*
         - ci/ci-code/deploy/**/*
         - ci/tests/**/*
+        - collections/**/requirements.yaml
+        - "**/ci-config/*.yaml"
       when: on_success
     - when: never
   variables:

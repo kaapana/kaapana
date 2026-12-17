@@ -13,16 +13,16 @@ or the deployment on your own machine: [local-ci.md](local-ci.md).
 Test the code → build the platform images → deploy them on a fresh throwaway VM
 → test that live deployment → delete the VM.
 
-| Stage             | Jobs                                                                                                                              | Runs on                                  | Duration                            |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- | ----------------------------------- |
-| `preflight`       | `preflight_variables`, `preflight_target`, `build_ci_image`                                                                       | tests / build runner                     | seconds                             |
-| `unittest`        | the service matrix, the library and UI suites, docs build, lint                                                                   | tests runner                             | minutes                             |
-| `build`           | `build_packages`                                                                                                                  | build runner                             | hours (much less with a warm cache) |
-| `security`        | `security_scan`                                                                                                                   | security runner                          | hours                               |
-| `deploy`          | `prepare_deployment` → `server_installation` → `platform_deployment`                                                              | deploy runner, ansible over SSH          | ~1 h                                |
-| `integrationtest` | `setup_integration_tests`, `scan_ports`, `first_login`, `install_extensions`, `send_data`, `run_workflows`, `playwright_ui_tests` | deploy runner, against the live platform | 1–3 h                               |
-| `maintenance`     | `sweep_deployment_vms`, only with `exec_vm_sweep`                                                                                 | deploy runner                            | minutes                             |
-| `clean`           | `destroy_deployment`, `if_ci_failing`                                                                                             | deploy runner                            | minutes                             |
+| Stage             | Jobs                                                                                                                                                         | Runs on                                  | Duration                            |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------- | ----------------------------------- |
+| `preflight`       | `preflight_variables`, `preflight_target`, `build_ci_image`                                                                                                  | tests / build runner                     | seconds                             |
+| `unittest`        | the service matrix, the library and UI suites, docs build, lint                                                                                              | tests runner                             | minutes                             |
+| `build`           | `build_packages`, `build_extensions`                                                                                                                         | build runner                             | hours (much less with a warm cache) |
+| `security`        | `security_scan`                                                                                                                                              | security runner                          | hours                               |
+| `deploy`          | `prepare_deployment` → `server_installation` → `platform_deployment`                                                                                         | deploy runner, ansible over SSH          | ~1 h                                |
+| `integrationtest` | `setup_integration_tests`, `scan_ports`, `first_login`, `install_extensions`, `send_data`, `run_workflows`, `run_extension_workflows`, `playwright_ui_tests` | deploy runner, against the live platform | 1–3 h                               |
+| `maintenance`     | `sweep_deployment_vms`, only with `exec_vm_sweep`                                                                                                            | deploy runner                            | minutes                             |
+| `clean`           | `destroy_deployment`, `if_ci_failing`                                                                                                                        | deploy runner                            | minutes                             |
 
 Three properties the design leans on:
 
@@ -95,10 +95,41 @@ the blocking rulesets, and `lint` only publishes its Code Quality report.
 
 ### build
 
-`build_packages` is one job, up to 8 hours (`timeout` **and**
-`RUNNER_SCRIPT_TIMEOUT`, which the runner enforces separately).
+Two jobs, each up to 8 hours (`timeout` **and** `RUNNER_SCRIPT_TIMEOUT`, which
+the runner enforces separately):
 
-It extends `.build_cli_env`, shared with `security_scan`: `ci-base`,
+- `build_packages` runs `kaapana-build --build-scope core`: all charts and every
+  image a deployment needs, including preinstalled extensions. A failure stops
+  the pipeline.
+- `build_extensions` runs `--build-scope extensions --keep-going`: the images of
+  the installable extensions. It builds the remaining images after one failed. A
+  failure is a warning, and only fails the pipeline of a release tag.
+
+Base images that both need are part of both scopes, the second build takes them
+from the cache. **A failed `build_extensions` does not trigger `if_ci_failing`.**
+
+The job lists the extensions with a missing image in `build/extensions_not_built.txt`.
+Their install and workflow jobs then stop with exit code 77 before any test, which
+GitLab shows as a warning. If the build dies before it writes the list, this applies
+to all extensions.
+
+**Merge requests skip the extensions unless they matter.** `build_extensions`,
+`install_extensions` and `run_extension_workflows` run in an MR pipeline when:
+
+- the MR has the label `Extension`. A failed image then fails the pipeline, except for the
+  extensions in `TOLERATED_EXTENSIONS` of `build_extensions`
+- or a file in `.extension_sources` ([build.yml](../pipeline/build.yml)) changed
+- or, for the build only, the MR has the label `Security`, because the scan
+  covers all images
+
+Every other pipeline runs them: pushes to `develop` and release branches,
+schedules, release tags and manual runs. A label added later takes effect with the
+next pipeline. Without the build, the deployed platform still lists the
+extensions, but their images do not exist for that commit. The operators in
+`data-processing/kaapana-plugin` are not in the list, so set the label when a
+change there can affect an extension.
+
+Both extend `.build_cli_env`, shared with `security_scan`: `ci-base`,
 `environment: name: $REGISTRY_ENV` for the registry credentials, a full clone
 with tags (`GIT_STRATEGY: clone`, `GIT_DEPTH: 0`) because `kaapana-build` derives
 its version tag from `git describe`, and a checkout that reconstructs a branch
@@ -193,14 +224,15 @@ passes it on as a dotenv artifact. Everything after it extends
 (the dependencies are already baked into `ci-base`, so only the current code is
 registered), then pytest against `--host $VM_FQDN`.
 
-| Job                   | Notes                                                                                                                                                                       |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `scan_ports`          | nmap top-10 ports plus the allowed ports on the target VM; `--allowed-ports 22,80,443,11112`                                                                                |
-| `first_login`         | Keycloak login; admin password change; the rest of the chain assumes it worked. Skipped after `exec_redeploy` when the target kept its data and the password is already set |
-| `install_extensions`  | 4 xdist workers, `retry: 2`                                                                                                                                                 |
-| `send_data`           | DICOM upload, serial (`PYTEST_WORKERS: 0`), `retry: 2`; test data cached in `/data` on the deploy runner                                                                    |
-| `run_workflows`       | 2-hour timeout, `allow_failure: true`, `PYTEST_DIST: loadgroup` ([below](#workflow-testcases-ci-config))                                                                    |
-| `playwright_ui_tests` | node + chromium from `ci-base`, one worker, `auth-setup` and `project-management` projects; publishes the Playwright HTML report                                            |
+| Job                       | Notes                                                                                                                                                                       |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `scan_ports`              | nmap top-10 ports plus the allowed ports on the target VM; `--allowed-ports 22,80,443,11112`                                                                                |
+| `first_login`             | Keycloak login; admin password change; the rest of the chain assumes it worked. Skipped after `exec_redeploy` when the target kept its data and the password is already set |
+| `install_extensions`      | one job per extension, `retry: 2` ([below](#one-job-per-extension-and-workflow))                                                                                            |
+| `send_data`               | DICOM upload, serial (`PYTEST_WORKERS: 0`), `retry: 2`; test data cached in `/data` on the deploy runner                                                                    |
+| `run_workflows`           | one job per workflow of the platform, 2-hour timeout ([below](#one-job-per-extension-and-workflow))                                                                         |
+| `run_extension_workflows` | the same for the workflows of an extension, each after the install job of its extension                                                                                     |
+| `playwright_ui_tests`     | node + chromium from `ci-base`, one worker, `auth-setup` and `project-management` projects; publishes the Playwright HTML report                                            |
 
 `exec_integration_test_jobs` narrows this set. Each job carries a rule that
 turns it off when the input is non-empty and does not name it, so the default
@@ -282,7 +314,7 @@ then posts to Slack.
 | built images and charts               | the registry, tagged with `git describe` of the commit                                                                                                       |
 | where the test system is              | `artifacts/deployment.env` (dotenv: `VM_FQDN`, `VM_USER`, `VERSION_TAG`), with `DEPLOYMENT_INSTANCE_*` as the fallback when `prepare_deployment` did not run |
 | platform credentials                  | `artifacts/integration_test_setup.env` (dotenv: `CLIENT_SECRET`)                                                                                             |
-| platform state                        | nothing but `needs:` order along `first_login` → `install_extensions` → `send_data` → `run_workflows`                                                        |
+| platform state                        | nothing but `needs:` order along `first_login` → `send_data` → `run_workflows`, and from an `install_extensions` job to the workflows of that extension      |
 | "everything that used the VM is done" | `destroy_deployment`'s `needs:` list                                                                                                                         |
 
 ## Templates
@@ -401,10 +433,27 @@ variables.** A project variable outranks `rules:variables`, so their mere
 existence sends a release build to the CI registry. That broke the 0.7.0 release.
 The CI registry is configured under the `CI_REGISTRY_*` names instead.
 
+## One job per extension and workflow
+
+`install_extensions`, `run_workflows` and `run_extension_workflows` are matrices,
+so GitLab shows, retries and judges each entry on its own.
+
+- **Add an extension or workflow:** add its name to the matrix in
+  [integration-tests.yml](../pipeline/integration-tests.yml). `ci_config_tests`
+  fails while the lists differ from the extension collection or the `ci-config`
+  files. A file whose testcases are all `ci_ignore` gets no job.
+- **Allow one workflow to fail:** add a rule with `allow_failure: true` for its
+  `$WORKFLOW` above the last rule of `run_workflows`. All others stay blocking.
+- **Failed install:** only the workflows of that extension are skipped.
+- **Limit:** `destroy_deployment` needs every one of these jobs, and GitLab
+  allows 50 `needs`. `ci_config_tests` checks the number.
+
+How many of them run at once depends only on the free slots of the deploy runner.
+
 ## Workflow testcases (`ci-config`)
 
-`run_workflows` collects every YAML document under any `<chart>/ci-config/*.yaml`
-as one testcase: the document is the payload for
+The workflow jobs read the YAML documents of one `<chart>/ci-config/<name>.yaml`
+each. A document is one testcase: the document is the payload for
 `kaapana-backend/client/workflow`, and the test passes when the triggered
 workflow reaches a successful state. Three fields steer the CI and never reach
 the platform:
@@ -451,7 +500,8 @@ is triggered. At runtime each testcase verifies its prerequisites succeeded and
 fails with `prerequisite '<name>' did not run on this worker` otherwise, so a
 broken order is never silent.
 
-**`PYTEST_DIST: "loadgroup"` is required** and set on the `run_workflows` job. The
+**With several workers, `--dist loadgroup` is required.** The CI jobs run without
+workers and need nothing. The
 xdist default `load` hands each test to the next free worker and ignores the
 group, which would split a group and fail every testcase whose prerequisite ran
 elsewhere; collection therefore aborts when a `ci_after` is declared without
@@ -462,8 +512,7 @@ modes](https://pytest-xdist.readthedocs.io/en/stable/distribution.html). A run
 without `-n` needs nothing: one process keeps every group together.
 
 **Limits worth knowing.** A `ci_after` across files only resolves if both files are
-collected in the same run, which matters when narrowing with `--files` or
-`--test-dir`. And an order says nothing about state: if another testcase overwrites
+collected in the same run. A CI job collects one file, so keep a sequence in one file. And an order says nothing about state: if another testcase overwrites
 the tags in between, the prerequisite is still green and the consumer still fails.
 Prefer independent testcases over long chains.
 
@@ -614,7 +663,7 @@ When you recreate a token, update its row here.
 ## Known gaps
 
 - Between the integration test jobs, `needs:` order is the only guarantee.
-  `first_login` → `install_extensions` → `send_data` → `run_workflows` pass
+  `first_login` → `send_data` → `run_workflows` pass
   platform state along.
 - `install_extensions` and `send_data` carry `retry: 2` — known flakiness.
 - Several pytest jobs still extend `.test_template` and pass no `--cov` flags,

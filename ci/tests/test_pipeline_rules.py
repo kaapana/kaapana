@@ -130,6 +130,7 @@ TOGGLED_JOBS = [
     ("exec_lint", "validate"),
     ("exec_lint", "lint"),
     ("exec_build", "build_packages"),
+    ("exec_build", "build_extensions"),
     ("exec_deploy", "prepare_deployment"),
     ("exec_deploy", "platform_deployment"),
     ("exec_deploy", "destroy_deployment"),
@@ -140,6 +141,7 @@ TOGGLED_JOBS = [
     ("exec_integration_tests", "install_extensions"),
     ("exec_integration_tests", "send_data"),
     ("exec_integration_tests", "run_workflows"),
+    ("exec_integration_tests", "run_extension_workflows"),
     ("exec_integration_tests", "playwright_ui_tests"),
     ("exec_security_scan", "security_scan"),
     ("exec_ci_image_rebuild", "build_ci_image"),
@@ -228,8 +230,21 @@ def test_the_admin_chart_and_namespace_come_from_the_variables():
 
 def test_build_does_not_lint_charts(default_config):
     """Charts are checked by validate: [helm] in the unittest stage; the build must not repeat it."""
-    script = "\n".join(jobs(default_config)["build_packages"]["script"])
-    assert "--no-linting" in script
+    for job in ("build_packages", "build_extensions"):
+        assert "--no-linting" in "\n".join(jobs(default_config)[job]["script"])
+
+
+def test_a_failed_extension_image_stops_releases_and_labelled_merge_requests(default_config):
+    job = jobs(default_config)["build_extensions"]
+    rules = job["rules"]
+    release, *others = [rule for rule in rules if rule["when"] != "never"]
+    assert RELEASE_TAG_RULE in release["if"]
+    assert release["allow_failure"] is False
+    assert release["variables"]["TOLERATED_EXTENSIONS"] == ""
+    labelled = [rule for rule in others if "allow_failure" not in rule]
+    assert len(labelled) == 1 and "Extension(" in labelled[0]["if"]
+    assert job["allow_failure"] == {"exit_codes": 77}
+    assert all(rule["allow_failure"] is True for rule in others if rule not in labelled)
 
 
 @pytest.mark.parametrize("mode", ["format", "validate", "lint"])

@@ -86,35 +86,33 @@ async def get_workflows(
     order: Optional[str],
     id: Optional[uuid.UUID],
     title: Optional[str],
+    labels: Optional[List[schemas.Label]] = None,
 ) -> List[schemas.Workflow]:
     """
-    List active workflows, with optional filtering by `id` or `title`.
+    List active workflows, with optional filtering by `id`, `title` or the labels of the latest revision.
     """
     filters: Dict[str, Any] = {}
     if id is not None:
         filters["id"] = id
     if title is not None:
         filters["title"] = title
-    db_workflows = await crud.get_workflows(db, skip=skip, limit=limit, order_by=order_by, order=order, filters=filters)
+    db_workflows = await crud.get_workflows(
+        db, skip=skip, limit=limit, order_by=order_by, order=order, filters=filters, labels=labels
+    )
     if not db_workflows:
-        logger.warning(f"No workflows found with filters: {filters}")
+        logger.warning(f"No workflows found with filters: {filters}, labels: {labels}")
         return []
     return [_workflow_to_schema(w) for w in db_workflows]
 
 
 async def create_workflow(db: AsyncSession, workflow: schemas.WorkflowCreate) -> schemas.Workflow:
     """
-    Create a workflow. 409 when the title already exists in another active workflow.
+    Create a workflow. 409 when the id is already taken, also by a removed workflow.
     """
-    existing = await crud.get_workflow(db, filters={"title": workflow.title})
-    if existing is not None:
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "message": f"Workflow with title '{workflow.title}' already exists.",
-                "existing_workflow": {"id": str(existing.id)},
-            },
-        )
+    if workflow.id is not None:
+        existing = await crud.get_workflow(db, filters={"id": workflow.id}, include_removed=True)
+        if existing is not None:
+            raise HTTPException(status_code=409, detail=f"A workflow with id '{workflow.id}' already exists")
 
     engine = get_workflow_engine(workflow.workflow_engine)
     await _validate_definition(engine, workflow.definition)
@@ -122,12 +120,12 @@ async def create_workflow(db: AsyncSession, workflow: schemas.WorkflowCreate) ->
     try:
         db_workflow = await crud.create_workflow(db, workflow=workflow)
     except IntegrityError as e:
-        # another POST inserted the same title between the pre-flight read and the insert attempt
+        # another POST inserted the same id between the pre-flight read and the insert attempt
         await db.rollback()
         logger.warning(f"Workflow create rejected by DB constraint: {e}")
         raise HTTPException(
             status_code=409,
-            detail=f"A workflow with title '{workflow.title}' already exists",
+            detail=f"A workflow with id '{workflow.id}' already exists",
         )
     if not db_workflow:
         logger.error(f"Failed to create workflow: {workflow}")
@@ -192,14 +190,6 @@ async def update_workflow(
             status_code=403,
             detail="Updating workflows is only allowed when DEV_MODE=True or for workflows installed by an extension.",
         )
-
-    if update.title is not None and update.title != db_workflow.title:
-        conflict = await crud.get_workflow(db, filters={"title": update.title})
-        if conflict is not None and conflict.id != db_workflow.id:
-            raise HTTPException(
-                status_code=409,
-                detail=f"Cannot rename workflow: a workflow with title '{update.title}' already exists",
-            )
 
     # If the PATCH touches labels, enforce immutability of any kaapana.immutable.* label that's already on the latest revision
     if update.labels is not None:

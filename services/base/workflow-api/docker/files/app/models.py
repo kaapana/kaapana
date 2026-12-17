@@ -9,13 +9,11 @@ from sqlalchemy import (
     Column,
     DateTime,
     ForeignKey,
-    Index,
     Integer,
     String,
     Table,
     UniqueConstraint,
     Uuid,
-    text,
 )
 from sqlalchemy import Enum as SqlEnum
 from sqlalchemy.dialects.postgresql import JSONB
@@ -56,16 +54,6 @@ class Workflow(Base):
     """
 
     __tablename__ = "workflows"
-    # Partial unique index: title is unique only among active (non-removed) workflows
-    __table_args__ = (
-        Index(
-            "uq_workflows_title_active",
-            "title",
-            unique=True,
-            postgresql_where=text("removed = false"),
-            sqlite_where=text("removed = 0"),
-        ),
-    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4, index=True)
     title: Mapped[str] = mapped_column(String, index=True)

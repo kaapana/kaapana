@@ -3,7 +3,7 @@ Unit tests for Workflow API.
 
 Routes covered:
 - POST /v1/workflows
-- GET /v1/workflows (optional ?title=, ?id=)
+- GET /v1/workflows (optional ?title=, ?id=, ?label=)
 - GET /v1/workflows/{workflow_id}
 - PATCH /v1/workflows/{workflow_id}
 - DELETE /v1/workflows/{workflow_id}
@@ -74,17 +74,45 @@ async def test_create_workflow_validation_errors(client: AsyncClient, payload: d
 @pytest.mark.POST
 @pytest.mark.post_workflows
 @pytest.mark.asyncio
-async def test_create_workflow_existing_title_conflicts(client: AsyncClient):
-    """Re-POSTing any payload for an existing title returns 409 with existing_workflow.id in the body."""
+async def test_create_workflow_with_an_existing_title_creates_another_workflow(client: AsyncClient):
+    """Titles are not unique, the id identifies a workflow."""
     payload = dict(WORKFLOW_BASIC)
     r1 = await client.post("/v1/workflows", json=payload)
-    assert r1.status_code == 201
-    first_id = r1.json()["id"]
-
     r2 = await client.post("/v1/workflows", json=payload)
-    assert r2.status_code == 409, r2.json()
-    detail = r2.json()["detail"]
-    assert detail["existing_workflow"]["id"] == first_id
+
+    assert (r1.status_code, r2.status_code) == (201, 201)
+    response = await client.get("/v1/workflows", params={"title": payload["title"]})
+    assert {wf["id"] for wf in response.json()} == {r1.json()["id"], r2.json()["id"]}
+
+
+@pytest.mark.POST
+@pytest.mark.post_workflows
+@pytest.mark.asyncio
+async def test_create_workflow_uses_the_id_of_the_caller(client: AsyncClient):
+    """The caller can choose the id, so it knows the location before the request."""
+    workflow_id = str(uuid.uuid4())
+    response = await client.post("/v1/workflows", json={**WORKFLOW_BASIC, "id": workflow_id})
+
+    assert response.status_code == 201, response.json()
+    assert response.json()["id"] == workflow_id
+    assert response.headers["Location"] == f"/workflows/{workflow_id}"
+
+
+@pytest.mark.POST
+@pytest.mark.post_workflows
+@pytest.mark.parametrize("removed", [False, True], ids=["active", "removed"])
+@pytest.mark.asyncio
+async def test_create_workflow_with_a_taken_id_conflicts(client: AsyncClient, removed: bool):
+    """An id is never reused, because the runs of a removed workflow still point to it."""
+    workflow_id = str(uuid.uuid4())
+    await client.post("/v1/workflows", json={**WORKFLOW_BASIC, "id": workflow_id})
+    if removed:
+        await client.delete(f"/v1/workflows/{workflow_id}")
+
+    response = await client.post("/v1/workflows", json={**WORKFLOW_BASIC, "title": "other", "id": workflow_id})
+
+    assert response.status_code == 409
+    assert workflow_id in response.json()["detail"]
 
 
 @pytest.mark.POST
@@ -93,9 +121,7 @@ async def test_create_workflow_existing_title_conflicts(client: AsyncClient):
 async def test_create_workflow_after_soft_delete_creates_new(
     client: AsyncClient,
 ):
-    """POST → DELETE → POST with the same title creates a fresh workflow
-    (new id), thanks to the partial unique index on `workflows.title WHERE
-    removed=false`."""
+    """POST → DELETE → POST with the same title creates a fresh workflow (new id)."""
     payload = dict(WORKFLOW_BASIC)
     r1 = await client.post("/v1/workflows", json=payload)
     assert r1.status_code == 201
@@ -419,6 +445,76 @@ async def test_list_workflows_filter_by_id_with_ordering(session: AsyncSession, 
     assert response.status_code == 200
     assert len(data) == 1
     assert data[0]["id"] == str(wf["id"])
+
+
+async def _create_labeled(client: AsyncClient, title: str, labels: dict[str, str]) -> str:
+    response = await client.post(
+        "/v1/workflows",
+        json={**WORKFLOW_BASIC, "title": title, "labels": [{"key": k, "value": v} for k, v in labels.items()]},
+    )
+    assert response.status_code == 201, response.json()
+    return response.json()["id"]
+
+
+async def _titles_with_labels(client: AsyncClient, *labels: str, **params) -> list[str]:
+    response = await client.get(
+        "/v1/workflows", params={"label": list(labels), "order_by": "title", "order": "asc", **params}
+    )
+    assert response.status_code == 200, response.json()
+    return [wf["title"] for wf in response.json()]
+
+
+@pytest.mark.GET
+@pytest.mark.get_workflows
+@pytest.mark.asyncio
+async def test_list_workflows_filter_by_labels(client: AsyncClient):
+    """A workflow must have all given labels. The limit counts only the matches."""
+    await _create_labeled(client, "a", {"ext": "1", "content": "seg"})
+    await _create_labeled(client, "b", {"ext": "1", "content": "train"})
+    await _create_labeled(client, "c", {"ext": "2", "content": "seg"})
+    await _create_labeled(client, "d", {"url": "x=y"})
+
+    assert await _titles_with_labels(client, "ext=1") == ["a", "b"]
+    assert await _titles_with_labels(client, "ext=1", "content=seg") == ["a"]
+    assert await _titles_with_labels(client, "ext=seg") == []
+    assert await _titles_with_labels(client, "url=x=y") == ["d"]
+    assert await _titles_with_labels(client, "content=seg", limit=1, skip=1) == ["c"]
+
+
+@pytest.mark.GET
+@pytest.mark.get_workflows
+@pytest.mark.asyncio
+async def test_list_workflows_filter_by_labels_reads_the_latest_revision(client: AsyncClient):
+    """Labels of an older revision and of a removed workflow do not match."""
+    updated = await _create_labeled(client, "updated", {"version": "1"})
+    removed = await _create_labeled(client, "removed", {"version": "2"})
+    response = await client.patch(f"/v1/workflows/{updated}", json={"labels": [{"key": "version", "value": "2"}]})
+    assert response.status_code == 200, response.json()
+    await client.delete(f"/v1/workflows/{removed}")
+
+    assert await _titles_with_labels(client, "version=1") == []
+    assert await _titles_with_labels(client, "version=2") == ["updated"]
+
+
+@pytest.mark.GET
+@pytest.mark.get_workflows
+@pytest.mark.parametrize("label", ["no-separator", "=no-key"])
+@pytest.mark.asyncio
+async def test_list_workflows_rejects_a_malformed_label(client: AsyncClient, label: str):
+    response = await client.get("/v1/workflows", params={"label": label})
+    assert response.status_code == 422
+
+
+@pytest.mark.patch_workflow
+@pytest.mark.asyncio
+async def test_rename_to_an_existing_title_is_allowed(client: AsyncClient):
+    await _create_labeled(client, "first", {})
+    second = await _create_labeled(client, "second", {})
+
+    response = await client.patch(f"/v1/workflows/{second}", json={"title": "first"})
+
+    assert response.status_code == 200, response.json()
+    assert response.json()["title"] == "first"
 
 
 @pytest.mark.GET

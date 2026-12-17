@@ -1,15 +1,18 @@
 import logging
 import uuid
-from typing import List, Optional
+from typing import Annotated, List, Optional
 
 from app import schemas
 from app.api.v1.services import workflow_service as service
 from app.dependencies import get_async_db, require_dev_mode
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Query, Response
+from pydantic import StringConstraints
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+LabelFilter = Annotated[List[Annotated[str, StringConstraints(pattern=r"^[^=]+=")]], Query()]
 
 # workflows
 
@@ -22,9 +25,14 @@ async def get_workflows(
     order: Optional[str] = "desc",
     id: Optional[uuid.UUID] = None,
     title: Optional[str] = None,
+    label: LabelFilter = [],
     db: AsyncSession = Depends(get_async_db),
 ):
-    return await service.get_workflows(db, skip, limit, order_by, order, id, title)
+    """
+    List active workflows. `label` has the form `key=value` and can be repeated: the latest revision must have all of them.
+    """
+    labels = [schemas.Label(key=key, value=value) for key, _, value in (entry.partition("=") for entry in label)]
+    return await service.get_workflows(db, skip, limit, order_by, order, id, title, labels)
 
 
 @router.post("/workflows", response_model=schemas.Workflow, status_code=201)
@@ -35,7 +43,7 @@ async def create_workflow(
 ):
     """
     - 201 Created when a fresh workflow row is inserted.
-    - 409 Conflict when an active workflow with the same title already exists.
+    - 409 Conflict when the given id is already taken, also by a removed workflow.
     """
     workflow_res = await service.create_workflow(db, workflow)
     response.headers["Location"] = f"/workflows/{workflow_res.id}"

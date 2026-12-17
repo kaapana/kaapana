@@ -342,8 +342,12 @@ class WorkflowRef(BaseModel):
 
 
 class WorkflowCreate(_MutableWorkflowBase):
-    """Payload to create a new workflow (and its initial revision)."""
+    """
+    Payload to create a new workflow (and its initial revision).
+    The caller can choose the `id`. Without it, the API creates one.
+    """
 
+    id: Optional[uuid.UUID] = None
     title: str = Field(..., min_length=1, pattern=r".*[A-Za-z0-9._-].*")
     workflow_engine: str
 

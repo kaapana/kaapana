@@ -4,10 +4,10 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple, Type
 
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import Select, delete, select, text, update
+from sqlalchemy import ColumnElement, Select, and_, delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import aliased, selectinload
 
 from . import models, schemas
 
@@ -158,6 +158,7 @@ async def get_workflows(
     order: Optional[str] = "desc",
     skip: int = 0,
     limit: int = 100,
+    labels: Optional[List[schemas.Label]] = None,
 ) -> List[models.Workflow]:
     order_by_exp = models.Workflow.created_at.desc()
     if order_by:
@@ -175,8 +176,26 @@ async def get_workflows(
         skip=skip,
         limit=limit,
     )
+    for label in labels or []:
+        query = query.where(_latest_revision_has_label(label))
     result = await db.execute(query)
     return list(result.scalars().all())
+
+
+def _latest_revision_has_label(label: schemas.Label) -> ColumnElement[bool]:
+    revision = aliased(models.WorkflowRevision)
+    latest_increment = (
+        select(func.max(revision.increment))
+        .where(revision.workflow_id == models.Workflow.id)
+        .correlate(models.Workflow)
+        .scalar_subquery()
+    )
+    return models.Workflow.revisions.any(
+        and_(
+            models.WorkflowRevision.increment == latest_increment,
+            models.WorkflowRevision.labels.any(and_(models.Label.key == label.key, models.Label.value == label.value)),
+        )
+    )
 
 
 async def get_workflow(
@@ -202,6 +221,7 @@ async def create_workflow(db: AsyncSession, workflow: schemas.WorkflowCreate) ->
     db_labels = await upsert_labels(db, workflow.labels or [])
 
     db_workflow = models.Workflow(
+        id=workflow.id or uuid.uuid4(),
         title=workflow.title,
         workflow_engine=workflow.workflow_engine,
     )

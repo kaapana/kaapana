@@ -67,6 +67,8 @@ def mocked_installer():
             location="/mock/location",
         )
     )
+    mock_dispatcher.find_installed = AsyncMock(return_value=[])
+    mock_dispatcher.new_location = MagicMock(return_value="/mock/location")
     mock_dispatcher._find_installer = MagicMock(return_value=MockedInstaller())
     mock_dispatcher.uninstall_content = AsyncMock(return_value=None)
     with patch("v1.services.dispatch.dispatcher", new=mock_dispatcher):

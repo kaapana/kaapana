@@ -12,3 +12,7 @@ class InstallerNotFoundError(Exception):
 
 class ContentError(Exception):
     """Raised when there is an error with the content of an extension."""
+
+
+class ContentAlreadyInstalledError(ContentError):
+    """Raised when the consumer has an entry for this content that another installed content owns."""

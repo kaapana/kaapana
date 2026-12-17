@@ -1,6 +1,6 @@
 from v1.services.logger import get_logger
 
-from .content import Content, ContentInstaller
+from .content import Content, ContentInstaller, InstalledContent
 
 logger = get_logger(__name__)
 
@@ -12,6 +12,12 @@ class Dispatcher:
     async def install_content(self, content: Content):
         content_installer = self.find_installer(content)
         return await content_installer.install(content)
+
+    def new_location(self, content: Content) -> str:
+        return self.find_installer(content).new_location()
+
+    async def find_installed(self, content: Content) -> list[InstalledContent]:
+        return await self.find_installer(content).find_installed(content)
 
     def validate_content(self, content: Content) -> None:
         self.find_installer(content).validate(content)

@@ -7,6 +7,7 @@ from ..content import (
     Content,
     ContentInstaller,
     InstallationResult,
+    extension_labels,
 )
 from ..exceptions import ConsumerError, ContentError
 
@@ -14,7 +15,8 @@ logger = get_logger(__name__)
 
 
 class WorkflowInstaller(ContentInstaller):
-    workflow_api_url = "http://workflow-api.services.svc:80/v1"
+    api_url = "http://workflow-api.services.svc:80/v1"
+    collection = "/workflows"
 
     def can_install(self, content: Content) -> bool:
         return content.content_type == "workflow-v1"
@@ -58,36 +60,20 @@ class WorkflowInstaller(ContentInstaller):
             if not label.get("key", "").startswith(("kaapana.immutable.extension.", "kaapana.extension."))
         ]
         if content.extension_id is not None:
-            labels.extend(
-                [
-                    {
-                        "key": "kaapana.immutable.extension.id",
-                        "value": str(content.extension_id),
-                    },
-                    {
-                        "key": "kaapana.immutable.extension.content_name",
-                        "value": content.name,
-                    },
-                    {
-                        "key": "kaapana.extension.name",
-                        "value": content.extension_name,
-                    },
-                    {
-                        "key": "kaapana.extension.version",
-                        "value": content.extension_version,
-                    },
-                ]
-            )
+            labels.extend(extension_labels(content))
         workflow["labels"] = labels
         return workflow
 
     async def install(self, content: Content) -> InstallationResult:
+        if not content.location:
+            raise ContentError(f"Workflow {content.name} does not have a location to install to")
         workflow = self._workflow_payload(content)
+        workflow["id"] = content.location.rsplit("/", 1)[-1]
         title = workflow["title"]
 
         async with httpx.AsyncClient() as client:
             response = await client.post(
-                f"{WorkflowInstaller.workflow_api_url}/workflows",
+                f"{self.api_url}{self.collection}",
                 json=workflow,
             )
         try:
@@ -101,7 +87,7 @@ class WorkflowInstaller(ContentInstaller):
         return InstallationResult(
             success=True,
             message=f"Workflow '{title}' created",
-            location=response.headers.get("Location"),
+            location=content.location,
         )
 
     async def update(self, content: Content) -> InstallationResult:
@@ -114,7 +100,7 @@ class WorkflowInstaller(ContentInstaller):
 
         async with httpx.AsyncClient() as client:
             response = await client.patch(
-                f"{WorkflowInstaller.workflow_api_url}{content.location}",
+                f"{self.api_url}{content.location}",
                 json=workflow,
             )
         try:
@@ -135,7 +121,7 @@ class WorkflowInstaller(ContentInstaller):
         logger.info(f"Uninstalling workflow at {content.location}")
         async with httpx.AsyncClient() as client:
             response = await client.delete(
-                f"{WorkflowInstaller.workflow_api_url}{content.location}",
+                f"{self.api_url}{content.location}",
             )
         if response.status_code == httpx.codes.NOT_FOUND:
             logger.warning(f"Workflow at {content.location} does not exist anymore, treating it as uninstalled")

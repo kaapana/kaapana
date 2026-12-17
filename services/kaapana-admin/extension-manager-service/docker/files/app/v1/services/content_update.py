@@ -1,8 +1,10 @@
 from pathlib import Path
+from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from v1.services import dispatch
 from v1.services.content_changes import ContentAction, InstalledContentState, plan_content_changes
+from v1.services.content_install import reserve_location, uninstall_content
 from v1.services.database import crud, models
 from v1.services.logger import get_logger
 from v1.services.oci.models import ExtensionManifest
@@ -49,7 +51,7 @@ async def apply_content_changes(
             elif action == ContentAction.UPDATE:
                 await _update(db, contents_by_name[name], target, extension_path)
             else:
-                await _uninstall(db, contents_by_name[name])
+                await _uninstall(db, contents_by_name[name], target.id)
         except Exception as e:
             logger.error("Failed to %s content '%s': %s", action, name, e, exc_info=True)
             content_exceptions.append(e)
@@ -75,7 +77,9 @@ async def _install(
 ) -> None:
     await crud.update_content(db, content_id=db_content.id, status=models.ContentStatus.INSTALLING)
     try:
-        result = await dispatch.dispatcher.install_content(_content(db_content, target, extension_path))
+        content = _content(db_content, target, extension_path)
+        content.location = await reserve_location(db, db_content.id, content)
+        result = await dispatch.dispatcher.install_content(content)
     except Exception:
         await crud.update_content(db, content_id=db_content.id, status=models.ContentStatus.INSTALLATION_FAILED)
         raise
@@ -106,11 +110,18 @@ async def _update(
     )
 
 
-async def _uninstall(db: AsyncSession, db_content: models.Content) -> None:
+async def _uninstall(db: AsyncSession, db_content: models.Content, manifest_id: UUID) -> None:
     await crud.update_content(db, content_id=db_content.id, status=models.ContentStatus.UNINSTALLING)
     try:
-        await dispatch.dispatcher.uninstall_content(
-            dispatch.Content(name=db_content.name, content_type=db_content.content_type, location=db_content.location)
+        await uninstall_content(
+            db,
+            db_content.id,
+            dispatch.Content(
+                name=db_content.name,
+                content_type=db_content.content_type,
+                location=db_content.location,
+                extension_id=manifest_id,
+            ),
         )
     except Exception:
         await crud.update_content(db, content_id=db_content.id, status=models.ContentStatus.UNINSTALLATION_FAILED)

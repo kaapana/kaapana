@@ -6,6 +6,7 @@ from uuid import UUID
 from sqlalchemy.exc import NoResultFound
 from v1.routers.dependencies import repository_service
 from v1.services import dispatch
+from v1.services.content_install import reserve_location, uninstall_content
 from v1.services.content_update import apply_content_changes
 from v1.services.database import crud, database, models
 from v1.services.database.exceptions import NotSupportedExtensionStateTransition
@@ -81,16 +82,16 @@ async def install_extension_background_task(
                         status=models.ContentStatus.INSTALLING,
                     )
                     try:
-                        result = await dispatch.dispatcher.install_content(
-                            dispatch.Content(
-                                name=content.name,
-                                content_type=content.content_type,
-                                path=extension_path / content.name,
-                                extension_id=extension_manifest["id"],
-                                extension_name=extension_manifest["name"],
-                                extension_version=extension_manifest["version"],
-                            )
+                        content_to_install = dispatch.Content(
+                            name=content.name,
+                            content_type=content.content_type,
+                            path=extension_path / content.name,
+                            extension_id=extension_manifest["id"],
+                            extension_name=extension_manifest["name"],
+                            extension_version=extension_manifest["version"],
                         )
+                        content_to_install.location = await reserve_location(db, content.id, content_to_install)
+                        result = await dispatch.dispatcher.install_content(content_to_install)
 
                         await crud.update_content(
                             db,
@@ -218,12 +219,15 @@ async def uninstall_extension_background_task(
                         content_id=content.id,
                         status=models.ContentStatus.UNINSTALLING,
                     )
-                    await dispatch.dispatcher.uninstall_content(
+                    await uninstall_content(
+                        db,
+                        content.id,
                         dispatch.Content(
                             name=content.name,
                             content_type=content.content_type,
                             location=content.location,
-                        )
+                            extension_id=db_extension.manifest["id"],
+                        ),
                     )
 
                     await crud.update_content(

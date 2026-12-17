@@ -81,12 +81,19 @@ async def test_install_still_sends_the_workflow_engine(workflow_dir: Path):
     requests: list[httpx.Request] = []
 
     with _respond_with(201, requests):
-        result = await WorkflowInstaller().install(_content(workflow_dir, location=None))
+        result = await WorkflowInstaller().install(_content(workflow_dir))
 
     assert result.location == LOCATION
     [request] = requests
     assert request.method == "POST"
-    assert json.loads(request.content)["workflow_engine"] == "airflow"
+    body = json.loads(request.content)
+    assert body["workflow_engine"] == "airflow"
+    assert body["id"] == LOCATION.removeprefix("/workflows/")
+
+
+async def test_install_without_location_is_rejected(workflow_dir: Path):
+    with pytest.raises(ContentError):
+        await WorkflowInstaller().install(_content(workflow_dir, location=None))
 
 
 async def test_update_without_location_is_rejected(workflow_dir: Path):

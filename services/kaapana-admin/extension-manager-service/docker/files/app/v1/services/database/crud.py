@@ -292,6 +292,17 @@ async def get_content(session: AsyncSession, content_id: UUID) -> Optional[Conte
     return result.scalar_one_or_none()
 
 
+async def list_locations_of_other_contents(session: AsyncSession, content_id: UUID, locations: list[str]) -> set[str]:
+    result = await session.execute(
+        select(Content.location).where(
+            Content.id != content_id,
+            Content.location.in_(locations),
+            Content.status != ContentStatus.UNINSTALLED,
+        )
+    )
+    return set(result.scalars())
+
+
 async def delete_content(session: AsyncSession, content_id: UUID) -> None:
     await session.execute(delete(Content).where(Content.id == content_id))
     await session.commit()

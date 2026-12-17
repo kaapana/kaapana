@@ -62,6 +62,8 @@ def pytest_addoption(parser):
         "exists, tried after the cache instead of cloning. Repeat for several.",
     )
     parser.addoption("--files", nargs="*", default=None, help="Specific test files to collect")
+    parser.addoption("--extension", default=None, help="Chart name of the only extension to install")
+    parser.addoption("--testcase", default=None, help="Run only ci-config/<name>.yaml")
     parser.addoption("--test-dir", default=None, help="Specific test directories to collect")
 
 
@@ -258,6 +260,11 @@ def generate_extension_tests(metafunc):
     if not extensions:
         pytest.fail("No extensions found")
 
+    if selected := metafunc.config.getoption("--extension"):
+        extensions = [ext for ext in extensions if ext["chart_name"] == selected]
+        if not extensions:
+            pytest.fail(f"Extension {selected} is not available on the platform")
+
     metafunc.parametrize("extension", extensions, ids=[ext["chart_name"] for ext in extensions])
 
 
@@ -279,8 +286,13 @@ def generate_dataset_tests(metafunc):
 def generate_workflow_tests(metafunc):
     files = get_files(metafunc.config)
     test_dir = metafunc.config.getoption("test_dir")
+    testcase = metafunc.config.getoption("--testcase")
 
-    if files and len(files) != 0:
+    if testcase:
+        testcase_files = sorted(Path(__file__).parents[4].rglob(f"ci-config/{testcase}.yaml"))
+        if not testcase_files:
+            raise pytest.UsageError(f"no ci-config/{testcase}.yaml found")
+    elif files and len(files) != 0:
         testcase_files = [Path(file) for file in files]
     elif test_dir:
         testcase_files = collect_testcase_files(os.path.join(os.getcwd(), test_dir))

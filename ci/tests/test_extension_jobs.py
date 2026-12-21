@@ -183,6 +183,18 @@ def test_an_extension_that_was_not_built_is_not_tested(default_config, tmp_path,
     assert any("pytest" in line for line in job["script"][1:])
 
 
+@pytest.mark.parametrize(
+    "name,select",
+    [
+        ("run_workflows", "--testcase $WORKFLOW"),
+        ("run_extension_workflows", "--testcase $WORKFLOW"),
+        ("install_extensions", "--extension $EXTENSION"),
+    ],
+)
+def test_a_matrix_job_runs_only_its_own_tests(default_config, name, select):
+    assert jobs(default_config)[name]["variables"]["PYTEST_SELECT"] == select
+
+
 def test_the_tolerated_extension_exists(default_config, installable_extensions):
     arguments = jobs(default_config)["build_extensions"]["variables"]["TOLERATED_EXTENSIONS"].split()
     assert arguments[::2] == ["--tolerate-extension"] * (len(arguments) // 2)

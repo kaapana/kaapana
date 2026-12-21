@@ -276,6 +276,8 @@ run_extension_workflows:
         WORKFLOW: nnunet-install
       - EXTENSION: radiomics-workflow
         WORKFLOW: radiomics
+  variables:
+    PYTEST_SELECT: "--testcase $WORKFLOW"
   rules:
     - if: '"$[[ inputs.exec_integration_test_jobs ]]" != "" && "$[[ inputs.exec_integration_test_jobs ]]" !~ /(^|,)\s*run_workflows\s*(,|$)/'
       when: never

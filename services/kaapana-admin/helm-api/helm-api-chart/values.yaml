@@ -19,3 +19,8 @@ kaapana_database:
   postgres_password: helmapi
   postgres_db: helmapi
   appName: helm-api
+
+chart_file_limits:
+  max_file_bytes: 2097152 # 2Mi
+  max_unpacked_bytes: 33554432 # 32Mi
+  max_entries: 2000 # files and folders

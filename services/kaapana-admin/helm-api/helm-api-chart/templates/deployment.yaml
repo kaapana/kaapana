@@ -51,6 +51,12 @@ spec:
               value: "{{ .Values.helm_time_limits.check_s }}"
             - name: HELM_GRACE_S
               value: "{{ .Values.helm_time_limits.grace_s }}"
+            - name: MAX_CHART_FILE_BYTES
+              value: {{ .Values.chart_file_limits.max_file_bytes | int | quote }}
+            - name: MAX_UNPACKED_CHART_BYTES
+              value: {{ .Values.chart_file_limits.max_unpacked_bytes | int | quote }}
+            - name: MAX_CHART_FILE_ENTRIES
+              value: {{ .Values.chart_file_limits.max_entries | int | quote }}
 {{- if .Values.global.dev_files }}
             - name: DEV_FILES
               value: "True"

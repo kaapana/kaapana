@@ -101,6 +101,17 @@ def test_extensions_with_a_failed_image_are_reported(platform, build_config, bui
     assert (build_config.build_dir / "extensions_not_built.txt").read_text() == expected
 
 
+def test_report_survives_local_images_retagged_by_the_push(platform, build_config, build_state):
+    select(build_config, build_state, BuildScope.EXTENSIONS)
+    for item in build_state.selected_containers:
+        item.status = Status.FAILED if item.image_name == "segmentation" else Status.PUSHED
+        if item.local_image:
+            item.tag = f"pushed.example.com/{item.image_name}:1.0.0"
+    build_config.build_dir.mkdir()
+    BuildHelper.report_extensions_not_built()
+    assert (build_config.build_dir / "extensions_not_built.txt").read_text() == "segmentation-workflow\n"
+
+
 @pytest.mark.parametrize(
     "broken,tolerated,expected",
     [

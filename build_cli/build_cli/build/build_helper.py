@@ -210,6 +210,10 @@ class BuildHelper:
                 explicit_selection = cls._build_config.build_scope == BuildScope.CORE
         cls._build_state.selected_charts = charts
         cls._build_state.selected_containers = containers_from_charts
+        cls._build_state.images_by_extension = {
+            chart.name: [node for node in nx.descendants(G, chart) if isinstance(node, Container)]
+            for _, chart in cls._installable_chart_edges(G)
+        }
         ExtensionHelper.select_extensions(containers_from_charts, explicit_selection)
 
     @staticmethod
@@ -227,13 +231,15 @@ class BuildHelper:
 
     @classmethod
     def _failed_images_by_extension(cls) -> dict[str, set[Container]]:
-        G = cls._build_state.build_graph
-        failed = {
-            container
-            for container in cls._build_state.selected_containers
-            if container.status in {Status.NOT_BUILT, Status.FAILED}
+        selected = {id(container) for container in cls._build_state.selected_containers}
+        images = {
+            name: {
+                container
+                for container in containers
+                if id(container) in selected and container.status in {Status.NOT_BUILT, Status.FAILED}
+            }
+            for name, containers in cls._build_state.images_by_extension.items()
         }
-        images = {chart.name: failed & nx.descendants(G, chart) for _, chart in cls._installable_chart_edges(G)}
         return {name: containers for name, containers in images.items() if containers}
 
     @classmethod

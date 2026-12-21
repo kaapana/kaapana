@@ -51,6 +51,7 @@ class BuildState:
         # Extensions
         self.extensions_available: set[Extension] = set()
         self.selected_extensions: set[Extension] = set()
+        self.images_by_extension: dict[str, list[Container]] = {}
 
         self.build_graph: nx.DiGraph = None  # type: ignore
 

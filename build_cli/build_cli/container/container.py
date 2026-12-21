@@ -293,6 +293,12 @@ class Container:
             return issue
 
         build_args = []
+        if config.no_cache:
+            build_args.append("--no-cache")
+        if config.pull_base_images and config.cache_enabled:
+            # The kaapana-buildx builder does not use the daemon's image store, which
+            # ContainerHelper.pull_base_images fills for the default builder.
+            build_args.append("--pull")
         if config.http_proxy is not None:
             build_args.extend(
                 [

@@ -46,6 +46,8 @@ class BuildConfig(BaseModel):
     cache_from_password: str | None = None
     cache_tag: str | None = "cache"
     keep_buildx_builder: bool = False
+    pull_base_images: bool = False
+    no_cache: bool = False
     parallel_processes: int
     max_build_rounds: int = 5
     max_push_retries: int = 30

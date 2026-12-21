@@ -1,8 +1,4 @@
-import gzip
-import io
-import tarfile
 import tempfile
-import zlib
 from pathlib import Path
 
 import yaml
@@ -12,6 +8,7 @@ from app.api.v1.services.errors import InvalidChartError
 from app.config import settings
 from app.helm import Helm
 from app.schemas import HelmChartContent
+from app.utils.tar_files import InvalidTarFileError, unpack_tar_gz
 
 CONTENT_FILE_NAME = "helm-chart-content.json"
 CHART_FOLDER_NAME = "chart"
@@ -32,46 +29,17 @@ async def validate_chart_file(chart_bytes: bytes, helm: Helm) -> HelmChartConten
     return chart_content
 
 
-def _unpack(chart_bytes: bytes, target_dir: Path) -> None:
-    tar_bytes = _decompress(chart_bytes)
+def _unpack(chart_bytes: bytes, unpack_dir: Path) -> None:
     try:
-        with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:") as tar:
-            _check_members(tar.getmembers())
-            tar.extractall(target_dir, filter="data")
-    except tarfile.FilterError as error:
-        raise InvalidChartError(f"The file holds the path '{error.tarinfo.name}', which leads out of it.") from None
-    except tarfile.TarError as error:
-        raise InvalidChartError(f"The file is not a readable tar.gz file: {error}") from None
-
-
-def _decompress(chart_bytes: bytes) -> bytes:
-    max_file_bytes = settings.MAX_CHART_FILE_BYTES
-    max_unpacked_bytes = settings.MAX_UNPACKED_CHART_BYTES
-
-    if len(chart_bytes) > max_file_bytes:
-        raise InvalidChartError(f"The file is larger than {_as_mib(max_file_bytes)}.")
-
-    try:
-        with gzip.GzipFile(fileobj=io.BytesIO(chart_bytes)) as gzip_file:
-            tar_bytes = gzip_file.read(max_unpacked_bytes + 1)
-    except (gzip.BadGzipFile, EOFError, zlib.error) as error:
-        raise InvalidChartError(f"The file is not a readable tar.gz file: {error}") from None
-
-    if len(tar_bytes) > max_unpacked_bytes:
-        raise InvalidChartError(f"The file unpacks to more than {_as_mib(max_unpacked_bytes)}.")
-    return tar_bytes
-
-
-def _check_members(members: list[tarfile.TarInfo]) -> None:
-    max_entries = settings.MAX_CHART_FILE_ENTRIES
-    if len(members) > max_entries:
-        raise InvalidChartError(f"The file holds more than {max_entries} entries.")
-
-    for member in members:
-        if member.issym() or member.islnk():
-            raise InvalidChartError(f"The file holds the link '{member.name}', and links are not allowed.")
-        if member.issparse() or not (member.isfile() or member.isdir()):
-            raise InvalidChartError(f"The file holds '{member.name}', which is neither a file nor a folder.")
+        unpack_tar_gz(
+            chart_bytes,
+            unpack_dir,
+            max_file_bytes=settings.MAX_CHART_FILE_BYTES,
+            max_unpacked_bytes=settings.MAX_UNPACKED_CHART_BYTES,
+            max_entries=settings.MAX_CHART_FILE_ENTRIES,
+        )
+    except InvalidTarFileError as error:
+        raise InvalidChartError(str(error)) from None
 
 
 def _check_root_entries(unpack_dir: Path) -> None:
@@ -142,7 +110,3 @@ async def _lint(helm: Helm, chart_dir: Path) -> None:
     if not result.ok:
         message = result.message.replace(str(chart_dir), CHART_FOLDER_NAME)
         raise InvalidChartError(f"helm lint rejects the chart:\n{message}")
-
-
-def _as_mib(size_in_bytes: int) -> str:
-    return f"{size_in_bytes / 2**20:g} MiB"

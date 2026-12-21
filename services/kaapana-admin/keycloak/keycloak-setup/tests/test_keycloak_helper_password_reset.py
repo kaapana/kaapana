@@ -1,10 +1,5 @@
 """
-Behavioral tests for KeycloakHelper.post_user(reset_password=True).
-
-Services can log in with a freshly generated password before the setup job has
-reset it in Keycloak. With brute force detection on, those failures would keep the
-user locked after the reset, so the reset must clear them. Covers both copies of the
-helper that reset passwords. No live Keycloak needed.
+KeycloakHelper.post_user(reset_password=True) clears the user's login failures.
 
 Run from anywhere:
     pytest services/kaapana-admin/keycloak/keycloak-setup/tests/test_keycloak_helper_password_reset.py
@@ -24,7 +19,7 @@ HELPERS = [
     ROOT / "services/data-separation/project-namespace/docker/files/KeycloakHelper.py",
 ]
 
-# Stub the logger modules the helper copies import, unless they are installed.
+# Stub the loggers the helpers import.
 sys.modules.setdefault("logger", MagicMock())
 if importlib.util.find_spec("kaapanapy") is None:
     sys.modules.setdefault("kaapanapy", MagicMock())
@@ -32,7 +27,6 @@ if importlib.util.find_spec("kaapanapy") is None:
 
 
 def _helper(path: Path):
-    """The real KeycloakHelper from `path`, without logging in to Keycloak."""
     name = "_keycloak_helper_" + path.parts[-4].replace("-", "_")
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)

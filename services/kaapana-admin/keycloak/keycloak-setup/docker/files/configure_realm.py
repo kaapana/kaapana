@@ -40,10 +40,8 @@ def _run_setup(keycloak, oidc_client_secret, kaapana_init_password):
         logger.debug(f"{payload=}")
         keycloak.post_realm(payload)
 
-    ### Brute force detection in the master realm (Keycloak admin login)
-    # PUT only: the master realm always exists. Keycloak changes the fields sent and
-    # resets a few that are missing (device flow, CIBA, PAR) to their defaults, so
-    # master-realm.json must hold nothing but the settings meant to change.
+    ### Brute force detection in the master realm
+    # PUT writes every field it sends, so master-realm.json holds only the brute force settings.
     file = Path(REALM_OBJECTS_ROOT_DIR, "master-realm.json")
     with open(file, "r") as f:
         payload = json.load(f)

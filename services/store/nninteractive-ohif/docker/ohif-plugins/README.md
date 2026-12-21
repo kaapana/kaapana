@@ -19,8 +19,8 @@ image. The proxy image builds them and serves them, so they come and go with the
 
 ## Shared packages
 
-The bundles take React, `@ohif/*`, `@cornerstonejs/core`, `@cornerstonejs/tools`, `dcmjs` and
-`gl-matrix` from OHIF (`pluginExternals.js`, copied from OHIF's `.rspack/pluginExternals.js`).
+The bundles take React, `@ohif/*`, `@cornerstonejs/core`, `@cornerstonejs/tools`,
+`@cornerstonejs/utils`, `@cornerstonejs/metadata`, `dcmjs`, `loglevel` and `gl-matrix` from OHIF (`pluginExternals.js`, copied from OHIF's `.rspack/pluginExternals.js`).
 Every other package is bundled, including `@cornerstonejs/adapters` for the SEG export.
 
 Import shared packages only from their main entry. Deep imports such as

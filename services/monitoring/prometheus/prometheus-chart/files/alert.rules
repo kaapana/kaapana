@@ -45,12 +45,41 @@ groups:
       summary: "Kaapana: Slow data DIR >80% full"
 
   # --- Pod Status --------------------------------------------------------
-  - alert: PodDown
-    expr: up{kubernetes_namespace=~"(services|admin)", job="kubernetes-pods"} < 1
-    for: 1m
+  - alert: PodNotReady
+    expr: >
+      (max by (namespace, pod) (kube_pod_status_ready{condition="true", namespace=~"(services|admin)"}) == 0)
+      and on (namespace, pod) (max by (namespace, pod) (kube_pod_status_phase{phase=~"Pending|Running|Unknown"}) == 1)
+      and on (namespace, pod) (kube_pod_owner{owner_kind!~"|Job"})
+      and on (namespace, pod) (time() - kube_pod_created > 600)
+      unless on () (time() - max(node_boot_time_seconds) < 600)
+    for: 2m
     annotations:
-      summary: "Kubernetes Pod Down for >1m (Namespace: Service|Admin)"
-  - alert: PodDown
-    expr: up{kubernetes_namespace=~"(services|admin)", job="kubernetes-pods"} < 1
+      summary: "Pod {{ $labels.pod }} is not ready (Namespace: {{ $labels.namespace }})"
+  - alert: ContainerRestarted
+    expr: >
+      (max by (namespace, pod, container) (increase(kube_pod_container_status_restarts_total{namespace=~"(services|admin)"}[5m])) > 0)
+      and on (namespace, pod) (time() - kube_pod_created > 900)
+      unless on () (time() - max(node_boot_time_seconds) < 600)
     annotations:
-      summary: "Kubernetes Pod Down (Namespace: Service|Admin)"
+      summary: "Container {{ $labels.container }} in pod {{ $labels.pod }} restarted (Namespace: {{ $labels.namespace }})"
+  - alert: MetricsEndpointDown
+    expr: >
+      (up{job="kubernetes-pods", kubernetes_namespace=~"(services|admin)"} == 0)
+      and on (kubernetes_namespace, kubernetes_pod_name)
+      label_replace(
+        label_replace(
+          max by (namespace, pod) (kube_pod_status_ready{condition="true"}) == 1,
+          "kubernetes_namespace", "$1", "namespace", "(.*)"),
+        "kubernetes_pod_name", "$1", "pod", "(.*)")
+    for: 2m
+    annotations:
+      summary: "Metrics endpoint {{ $labels.custom_job_name }} of pod {{ $labels.kubernetes_pod_name }} is down (Namespace: {{ $labels.kubernetes_namespace }})"
+  - alert: JobFailed
+    expr: max by (namespace, job_name) (kube_job_failed{condition="true", namespace=~"(services|admin)"}) == 1
+    annotations:
+      summary: "Job {{ $labels.job_name }} failed (Namespace: {{ $labels.namespace }})"
+  - alert: KubeStateMetricsDown
+    expr: absent(up{custom_job_name="kube-state-metrics"} == 1)
+    for: 10m
+    annotations:
+      summary: "kube-state-metrics is down, pod and job alerts cannot fire"

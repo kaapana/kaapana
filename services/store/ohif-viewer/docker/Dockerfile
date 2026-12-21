@@ -1,14 +1,14 @@
 FROM docker.io/node:26-alpine3.24 AS build
 
 LABEL IMAGE="ohif"
-LABEL VERSION="v3.14.0-beta.124"
+LABEL VERSION="v3.14.0"
 LABEL BUILD_IGNORE="False"
 
 RUN apk add --no-cache ca-certificates git
 
 RUN npm install -g pnpm@12.23.0
 
-RUN git clone https://github.com/OHIF/Viewers.git /src && cd /src && git checkout 6dee8ad8817dd09a5dab0d41af34b8a5e26460e1
+RUN git clone https://github.com/OHIF/Viewers.git /src && cd /src && git checkout 3d8d09ec78f62426782da4d8f1f7d3e9595dcdb4
 
 WORKDIR /src
 

@@ -189,8 +189,8 @@ importers:
         specifier: 7.29.7
         version: 7.29.7
       '@cornerstonejs/adapters':
-        specifier: 5.24.0
-        version: 5.24.0(@cornerstonejs/core@5.24.0(@cornerstonejs/metadata@5.24.0)(@cornerstonejs/utils@5.24.0)(autoprefixer@10.7.1(postcss@8.5.34))(wslink@2.5.0))(@cornerstonejs/metadata@5.24.0)(@cornerstonejs/tools@5.24.0(@cornerstonejs/core@5.24.0(@cornerstonejs/metadata@5.24.0)(@cornerstonejs/utils@5.24.0)(autoprefixer@10.7.1(postcss@8.5.34))(wslink@2.5.0))(@kitware/vtk.js@36.4.1(autoprefixer@10.7.1(postcss@8.5.34))(wslink@2.5.0))(@types/d3-array@3.2.1)(@types/d3-interpolate@3.0.4)(d3-array@3.2.4)(d3-interpolate@3.0.1)(gl-matrix@3.4.3))
+        specifier: 5.29.8
+        version: 5.29.8(@cornerstonejs/core@5.29.8(@cornerstonejs/metadata@5.29.8(@dcmjs-org/core@1.1.1)(@dcmjs-org/legacy@1.1.1))(@cornerstonejs/utils@5.29.8(loglevel@1.9.2))(autoprefixer@10.7.1(postcss@8.5.34))(wslink@2.5.0))(@cornerstonejs/metadata@5.29.8(@dcmjs-org/core@1.1.1)(@dcmjs-org/legacy@1.1.1))(@cornerstonejs/tools@5.29.8(@cornerstonejs/core@5.29.8(@cornerstonejs/metadata@5.29.8(@dcmjs-org/core@1.1.1)(@dcmjs-org/legacy@1.1.1))(@cornerstonejs/utils@5.29.8(loglevel@1.9.2))(autoprefixer@10.7.1(postcss@8.5.34))(wslink@2.5.0))(@kitware/vtk.js@36.4.1(autoprefixer@10.7.1(postcss@8.5.34))(wslink@2.5.0))(@types/d3-array@3.2.1)(@types/d3-interpolate@3.0.4)(d3-array@3.2.4)(d3-interpolate@3.0.1)(gl-matrix@3.4.3))(@dcmjs-org/core@1.1.1)(@dcmjs-org/dcmjs@1.1.1)(@dcmjs-org/legacy@1.1.1)
       axios:
         specifier: 1.18.1
         version: 1.18.1(debug@4.4.3)
@@ -222,30 +222,36 @@ packages:
     resolution: {integrity: sha512-Nq8OhGWiZIZGV6hLHoyAKLLcJihP/xFeBMGJoUrxTX2psI8dCifzLhZISFb+VWS3wFMRDmCGw5R+dOySCqPLhw==}
     engines: {node: '>=6.9.0'}
 
-  '@cornerstonejs/adapters@5.24.0':
-    resolution: {integrity: sha512-8FbzqpcNpkt+yXVwTqIvnNOBwqCyBdxXpV9Cpv8YCS8gxslHemAvIQem7cE61S7OB/KKhtJaZAejmF6bZnG2NQ==}
+  '@cornerstonejs/adapters@5.29.8':
+    resolution: {integrity: sha512-TBkhV90cuN0FUABPHsYi/Hkr+IO5rt0mBjVyMczVULFs8F1PV6z5YSZHmzqkN1O7zzePOSQu8fqUIHzs0lRt1Q==}
     peerDependencies:
-      '@cornerstonejs/core': 5.24.0
-      '@cornerstonejs/metadata': 5.24.0
-      '@cornerstonejs/tools': 5.24.0
+      '@cornerstonejs/core': 5.29.8
+      '@cornerstonejs/metadata': 5.29.8
+      '@cornerstonejs/tools': 5.29.8
+      '@dcmjs-org/core': ^1.1.0
+      '@dcmjs-org/dcmjs': ^1.1.0
+      '@dcmjs-org/legacy': ^1.1.0
 
   '@cornerstonejs/calculate-suv@1.0.3':
     resolution: {integrity: sha512-2SwVJKzC1DzyxdxJtCht9dhTND2GFjLwhhkDyyC7vJq5tIgbhxgPk1CSwovO1pxmoybAXzjOxnaubllxLgoT+w==}
     engines: {node: '>=10'}
 
-  '@cornerstonejs/core@5.24.0':
-    resolution: {integrity: sha512-BEG9CRAVMrtITlPuyTWreMEHewrdlOk1BvxFLoGRiFvE3yJtlqBx7lH4FbFw63pzwnxp7geH0F0WLlbB/NiEaQ==}
+  '@cornerstonejs/core@5.29.8':
+    resolution: {integrity: sha512-tnsT7q8THNr9spXYkBclu270yxx7TRWtASDyyuCtjr++v/6Vzf9NMDAn8Qy8Sl6tUegANkDjFqvTZN38LGF6dA==}
     peerDependencies:
-      '@cornerstonejs/metadata': 5.24.0
-      '@cornerstonejs/utils': 5.24.0
+      '@cornerstonejs/metadata': 5.29.8
+      '@cornerstonejs/utils': 5.29.8
 
-  '@cornerstonejs/metadata@5.24.0':
-    resolution: {integrity: sha512-+Ky1BNQi2CE1YBcIExWXx8FQPTSyrdi01er+Gk5ptRSPNDte0TezUL1zyw1jDTbpC7JFsSxIbYS43M+wNw7Sgg==}
-
-  '@cornerstonejs/tools@5.24.0':
-    resolution: {integrity: sha512-TlH7imK8NB3iFRhX6G0xxLUPxfcL8B6H0PPVOp3Taa2viZxE8hxkfwujqkOjzqNQ3A2bogKQD+n7U2iMFptexw==}
+  '@cornerstonejs/metadata@5.29.8':
+    resolution: {integrity: sha512-P2yFqI0Sok+exy2GaL+dl/+br4lp6fIMS9B9LAL+G82xbcJg7xR1ehZy4owV/vPnALM63sc9GWeuvSrF/D5cRw==}
     peerDependencies:
-      '@cornerstonejs/core': 5.24.0
+      '@dcmjs-org/core': ^1.1.0
+      '@dcmjs-org/legacy': ^1.1.0
+
+  '@cornerstonejs/tools@5.29.8':
+    resolution: {integrity: sha512-iUSpxwTxoDDp2CnVNec+Oqe5lZ8dLoFfIbc+hXoHgqNx22o0Qm4QcJgkGrZZQa67UpBGe6AP2OIUV8JjF1aKiw==}
+    peerDependencies:
+      '@cornerstonejs/core': 5.29.8
       '@kitware/vtk.js': 36.4.1
       '@types/d3-array': 3.2.1
       '@types/d3-interpolate': 3.0.4
@@ -253,8 +259,38 @@ packages:
       d3-interpolate: 3.0.1
       gl-matrix: 3.4.3
 
-  '@cornerstonejs/utils@5.24.0':
-    resolution: {integrity: sha512-8Zdh0tQ2FSSUzlly3KKkNQyaU04oWiJptf611kCKolTGkGAN4GpLaGeQyL0F4A9JfHlt/w8wWx5IaHOoQZJZAA==}
+  '@cornerstonejs/utils@5.29.8':
+    resolution: {integrity: sha512-bE1xPQDiLf8sudYlpUerFzI29dWj7NLDrYkZ6kw+WvN7ZTWKOdih/uLKkbwbPF5h67zwjiLP72eVcEyEpYg1NQ==}
+    peerDependencies:
+      loglevel: 1.9.2
+
+  '@dcmjs-org/core@1.1.1':
+    resolution: {integrity: sha512-etMJFV25hAPDasKYudHg2Aj5SG3wK19QrQ18SkLAibE/adhbizevVVcYEvGu/R4d2vVv4ATiuGcmsOrzKWGfIQ==}
+
+  '@dcmjs-org/dcmjs@1.1.1':
+    resolution: {integrity: sha512-M1hLnSUIEarEk4Mk5Jc43FnX1z3fN/RQ3cdUAyvLFt/vc36XnwnRdXeveyLY57Cg5J+Qa155ZDkgcezrmF59PA==}
+    engines: {node: '>=22.13'}
+
+  '@dcmjs-org/dicomdir@1.1.1':
+    resolution: {integrity: sha512-j6XGv2fOe54VtwdbygkWkfWcNvX2wcGA8c6JTJQN6WlW2zTXqD4TdXA8ioLz9wrwL/KQxntEG/3GXHtga2T+SA==}
+
+  '@dcmjs-org/encapsulated@1.1.1':
+    resolution: {integrity: sha512-G2NinyEWcxNbTSP4RNUgImMSvb/SJ4vr+zjaBwKiV1olFfq9nczXCHjsdW135ajR/wiHZNBgA6wyNigL+KBoBg==}
+
+  '@dcmjs-org/imaging@1.1.1':
+    resolution: {integrity: sha512-SIFvHQtDTusvKtokuRvI7BuscE4pkmyvtm6GNFmT5udFbVC7o27CJJ2GZaFC4ktIEj3r5RpAOpd/j2N4IwE6PQ==}
+
+  '@dcmjs-org/legacy@1.1.1':
+    resolution: {integrity: sha512-saOps/MTaqNlCM8pVuWL9gq7Sp4OCCofwaT6viFk8hRckFT3IxQo4lMr1dc9bi0K222N8UqMmN4Juf7ROzuyNQ==}
+
+  '@dcmjs-org/media@1.1.1':
+    resolution: {integrity: sha512-IzQZ61Wq+MTr/z46xQ8bkQyQi8HXKVXf9embLOK6EgipLlMOtEBEpL1lLxOrlMrczDBogL4ZvX7DJdahTWiRcQ==}
+
+  '@dcmjs-org/parser@1.1.1':
+    resolution: {integrity: sha512-+Az/hX5HmRYdJOFk6+cVt1X7/0I7Ryvbw2BF5WnhPLOc7I3b5TKnewYzmhrZH1Nqmh9pChYClWhAU0FygDjnLw==}
+
+  '@dcmjs-org/video@1.1.1':
+    resolution: {integrity: sha512-vfvB9slxRWqMGc30DJbJUMIjKusXlBm67BBZhoiwlkxUv+YNiKsh/fkK/WVwrRZFx9XwnTorUzqP2ff2835iuw==}
 
   '@emnapi/core@1.11.3':
     resolution: {integrity: sha512-zLpS5asjEb7lq8jYLq37N6XKaE41DIexlY1rF/z4/tIl3wo13Sqm28fRyfIsKZD+NZ8mM5RoKkpW/rBcuoSZSg==}
@@ -418,10 +454,6 @@ packages:
   '@types/webxr@0.5.5':
     resolution: {integrity: sha512-HVOsSRTQYx3zpVl0c0FBmmmcY/60BkQLzVnpE9M1aG4f2Z0aKlBWfj4XZ2zr++XNBfkQWYcwhGlmuu44RJPDqg==}
 
-  adm-zip@0.5.17:
-    resolution: {integrity: sha512-+Ut8d9LLqwEvHHJl1+PIHqoyDxFgVN847JTVM3Izi3xHDWPE4UtzzXysMZQs64DMcrJfBeS/uoEP4AD3HQHnQQ==}
-    engines: {node: '>=12.0'}
-
   agent-base@6.0.2:
     resolution: {integrity: sha512-RZNwNclF7+MS/8bDg70amg32dyeZGZxiDuQmZxKLAlQjr3jGyLx+4Kkk58UO7D2QdgFIQCovuSuZESne6RG6XQ==}
     engines: {node: '>= 6.0.0'}
@@ -534,10 +566,6 @@ packages:
   d3-time@3.1.1:
     resolution: {integrity: sha512-Ze7rjrhMzdeulh0/hjcfFj7XLAHOfowtEMfsoG6DU866HPynQNW7Wfen6hzXcqKTv8XzxvF6Hzr5XD6bMHr2ug==}
     engines: {node: '>=12'}
-
-  dcmjs@0.52.0:
-    resolution: {integrity: sha512-0/mT9NACKnwnOnkUx7JAqmWxRcUr7HiCoptw1KhN2StNYE0Hy6+tmpI7CU+lJuBc4rFpcMCalvI8QO6JkJ+7Fg==}
-    engines: {node: '>=22.13'}
 
   debug@4.4.3:
     resolution: {integrity: sha512-RGwwWnwQvkVfavKVt22FGLw+xYSdzARwm0ru6DhTVA3umU5hZc28V3kO4stgYryrTlLpuvgI9GiijltAjNbcqA==}
@@ -826,23 +854,25 @@ snapshots:
 
   '@babel/runtime@7.29.7': {}
 
-  '@cornerstonejs/adapters@5.24.0(@cornerstonejs/core@5.24.0(@cornerstonejs/metadata@5.24.0)(@cornerstonejs/utils@5.24.0)(autoprefixer@10.7.1(postcss@8.5.34))(wslink@2.5.0))(@cornerstonejs/metadata@5.24.0)(@cornerstonejs/tools@5.24.0(@cornerstonejs/core@5.24.0(@cornerstonejs/metadata@5.24.0)(@cornerstonejs/utils@5.24.0)(autoprefixer@10.7.1(postcss@8.5.34))(wslink@2.5.0))(@kitware/vtk.js@36.4.1(autoprefixer@10.7.1(postcss@8.5.34))(wslink@2.5.0))(@types/d3-array@3.2.1)(@types/d3-interpolate@3.0.4)(d3-array@3.2.4)(d3-interpolate@3.0.1)(gl-matrix@3.4.3))':
+  '@cornerstonejs/adapters@5.29.8(@cornerstonejs/core@5.29.8(@cornerstonejs/metadata@5.29.8(@dcmjs-org/core@1.1.1)(@dcmjs-org/legacy@1.1.1))(@cornerstonejs/utils@5.29.8(loglevel@1.9.2))(autoprefixer@10.7.1(postcss@8.5.34))(wslink@2.5.0))(@cornerstonejs/metadata@5.29.8(@dcmjs-org/core@1.1.1)(@dcmjs-org/legacy@1.1.1))(@cornerstonejs/tools@5.29.8(@cornerstonejs/core@5.29.8(@cornerstonejs/metadata@5.29.8(@dcmjs-org/core@1.1.1)(@dcmjs-org/legacy@1.1.1))(@cornerstonejs/utils@5.29.8(loglevel@1.9.2))(autoprefixer@10.7.1(postcss@8.5.34))(wslink@2.5.0))(@kitware/vtk.js@36.4.1(autoprefixer@10.7.1(postcss@8.5.34))(wslink@2.5.0))(@types/d3-array@3.2.1)(@types/d3-interpolate@3.0.4)(d3-array@3.2.4)(d3-interpolate@3.0.1)(gl-matrix@3.4.3))(@dcmjs-org/core@1.1.1)(@dcmjs-org/dcmjs@1.1.1)(@dcmjs-org/legacy@1.1.1)':
     dependencies:
       '@babel/runtime-corejs2': 7.26.10
-      '@cornerstonejs/core': 5.24.0(@cornerstonejs/metadata@5.24.0)(@cornerstonejs/utils@5.24.0)(autoprefixer@10.7.1(postcss@8.5.34))(wslink@2.5.0)
-      '@cornerstonejs/metadata': 5.24.0
-      '@cornerstonejs/tools': 5.24.0(@cornerstonejs/core@5.24.0(@cornerstonejs/metadata@5.24.0)(@cornerstonejs/utils@5.24.0)(autoprefixer@10.7.1(postcss@8.5.34))(wslink@2.5.0))(@kitware/vtk.js@36.4.1(autoprefixer@10.7.1(postcss@8.5.34))(wslink@2.5.0))(@types/d3-array@3.2.1)(@types/d3-interpolate@3.0.4)(d3-array@3.2.4)(d3-interpolate@3.0.1)(gl-matrix@3.4.3)
+      '@cornerstonejs/core': 5.29.8(@cornerstonejs/metadata@5.29.8(@dcmjs-org/core@1.1.1)(@dcmjs-org/legacy@1.1.1))(@cornerstonejs/utils@5.29.8(loglevel@1.9.2))(autoprefixer@10.7.1(postcss@8.5.34))(wslink@2.5.0)
+      '@cornerstonejs/metadata': 5.29.8(@dcmjs-org/core@1.1.1)(@dcmjs-org/legacy@1.1.1)
+      '@cornerstonejs/tools': 5.29.8(@cornerstonejs/core@5.29.8(@cornerstonejs/metadata@5.29.8(@dcmjs-org/core@1.1.1)(@dcmjs-org/legacy@1.1.1))(@cornerstonejs/utils@5.29.8(loglevel@1.9.2))(autoprefixer@10.7.1(postcss@8.5.34))(wslink@2.5.0))(@kitware/vtk.js@36.4.1(autoprefixer@10.7.1(postcss@8.5.34))(wslink@2.5.0))(@types/d3-array@3.2.1)(@types/d3-interpolate@3.0.4)(d3-array@3.2.4)(d3-interpolate@3.0.1)(gl-matrix@3.4.3)
+      '@dcmjs-org/core': 1.1.1
+      '@dcmjs-org/dcmjs': 1.1.1
+      '@dcmjs-org/legacy': 1.1.1
       buffer: 6.0.3
-      dcmjs: 0.52.0
       gl-matrix: 3.4.3
       ndarray: 1.0.19
 
   '@cornerstonejs/calculate-suv@1.0.3': {}
 
-  '@cornerstonejs/core@5.24.0(@cornerstonejs/metadata@5.24.0)(@cornerstonejs/utils@5.24.0)(autoprefixer@10.7.1(postcss@8.5.34))(wslink@2.5.0)':
+  '@cornerstonejs/core@5.29.8(@cornerstonejs/metadata@5.29.8(@dcmjs-org/core@1.1.1)(@dcmjs-org/legacy@1.1.1))(@cornerstonejs/utils@5.29.8(loglevel@1.9.2))(autoprefixer@10.7.1(postcss@8.5.34))(wslink@2.5.0)':
     dependencies:
-      '@cornerstonejs/metadata': 5.24.0
-      '@cornerstonejs/utils': 5.24.0
+      '@cornerstonejs/metadata': 5.29.8(@dcmjs-org/core@1.1.1)(@dcmjs-org/legacy@1.1.1)
+      '@cornerstonejs/utils': 5.29.8(loglevel@1.9.2)
       '@kitware/vtk.js': 36.4.1(autoprefixer@10.7.1(postcss@8.5.34))(wslink@2.5.0)
       comlink: 4.4.2
       gl-matrix: 3.4.3
@@ -851,16 +881,18 @@ snapshots:
       - autoprefixer
       - wslink
 
-  '@cornerstonejs/metadata@5.24.0':
+  '@cornerstonejs/metadata@5.29.8(@dcmjs-org/core@1.1.1)(@dcmjs-org/legacy@1.1.1)':
     dependencies:
       '@cornerstonejs/calculate-suv': 1.0.3
-      '@cornerstonejs/utils': 5.24.0
-      dcmjs: 0.52.0
+      '@cornerstonejs/utils': 5.29.8(loglevel@1.9.2)
+      '@dcmjs-org/core': 1.1.1
+      '@dcmjs-org/legacy': 1.1.1
       gl-matrix: 3.4.3
+      loglevel: 1.9.2
 
-  '@cornerstonejs/tools@5.24.0(@cornerstonejs/core@5.24.0(@cornerstonejs/metadata@5.24.0)(@cornerstonejs/utils@5.24.0)(autoprefixer@10.7.1(postcss@8.5.34))(wslink@2.5.0))(@kitware/vtk.js@36.4.1(autoprefixer@10.7.1(postcss@8.5.34))(wslink@2.5.0))(@types/d3-array@3.2.1)(@types/d3-interpolate@3.0.4)(d3-array@3.2.4)(d3-interpolate@3.0.1)(gl-matrix@3.4.3)':
+  '@cornerstonejs/tools@5.29.8(@cornerstonejs/core@5.29.8(@cornerstonejs/metadata@5.29.8(@dcmjs-org/core@1.1.1)(@dcmjs-org/legacy@1.1.1))(@cornerstonejs/utils@5.29.8(loglevel@1.9.2))(autoprefixer@10.7.1(postcss@8.5.34))(wslink@2.5.0))(@kitware/vtk.js@36.4.1(autoprefixer@10.7.1(postcss@8.5.34))(wslink@2.5.0))(@types/d3-array@3.2.1)(@types/d3-interpolate@3.0.4)(d3-array@3.2.4)(d3-interpolate@3.0.1)(gl-matrix@3.4.3)':
     dependencies:
-      '@cornerstonejs/core': 5.24.0(@cornerstonejs/metadata@5.24.0)(@cornerstonejs/utils@5.24.0)(autoprefixer@10.7.1(postcss@8.5.34))(wslink@2.5.0)
+      '@cornerstonejs/core': 5.29.8(@cornerstonejs/metadata@5.29.8(@dcmjs-org/core@1.1.1)(@dcmjs-org/legacy@1.1.1))(@cornerstonejs/utils@5.29.8(loglevel@1.9.2))(autoprefixer@10.7.1(postcss@8.5.34))(wslink@2.5.0)
       '@kitware/vtk.js': 36.4.1(autoprefixer@10.7.1(postcss@8.5.34))(wslink@2.5.0)
       '@types/d3-array': 3.2.1
       '@types/d3-interpolate': 3.0.4
@@ -872,9 +904,64 @@ snapshots:
       gl-matrix: 3.4.3
       lodash.get: 4.4.2
 
-  '@cornerstonejs/utils@5.24.0':
+  '@cornerstonejs/utils@5.29.8(loglevel@1.9.2)':
     dependencies:
-      dcmjs: 0.52.0
+      loglevel: 1.9.2
+
+  '@dcmjs-org/core@1.1.1':
+    dependencies:
+      loglevel: 1.9.2
+      pako: 2.1.0
+
+  '@dcmjs-org/dcmjs@1.1.1':
+    dependencies:
+      '@babel/runtime-corejs3': 7.29.2
+      '@dcmjs-org/core': 1.1.1
+      '@dcmjs-org/encapsulated': 1.1.1
+      '@dcmjs-org/imaging': 1.1.1
+      '@dcmjs-org/media': 1.1.1
+      '@dcmjs-org/parser': 1.1.1
+      '@dcmjs-org/video': 1.1.1
+      gl-matrix: 3.4.4
+      lodash.clonedeep: 4.5.0
+      loglevel: 1.9.2
+      ndarray: 1.0.19
+      pako: 2.1.0
+
+  '@dcmjs-org/dicomdir@1.1.1':
+    dependencies:
+      '@dcmjs-org/core': 1.1.1
+
+  '@dcmjs-org/encapsulated@1.1.1':
+    dependencies:
+      '@dcmjs-org/core': 1.1.1
+
+  '@dcmjs-org/imaging@1.1.1':
+    dependencies:
+      '@dcmjs-org/core': 1.1.1
+
+  '@dcmjs-org/legacy@1.1.1':
+    dependencies:
+      '@dcmjs-org/core': 1.1.1
+      pako: 2.1.0
+
+  '@dcmjs-org/media@1.1.1':
+    dependencies:
+      '@dcmjs-org/dicomdir': 1.1.1
+      '@dcmjs-org/encapsulated': 1.1.1
+      '@dcmjs-org/imaging': 1.1.1
+      '@dcmjs-org/video': 1.1.1
+
+  '@dcmjs-org/parser@1.1.1':
+    dependencies:
+      '@dcmjs-org/core': 1.1.1
+      pako: 2.1.0
+
+  '@dcmjs-org/video@1.1.1':
+    dependencies:
+      '@dcmjs-org/core': 1.1.1
+      '@dcmjs-org/imaging': 1.1.1
+      '@dcmjs-org/parser': 1.1.1
 
   '@emnapi/core@1.11.3':
     dependencies:
@@ -1023,8 +1110,6 @@ snapshots:
 
   '@types/webxr@0.5.5': {}
 
-  adm-zip@0.5.17: {}
-
   agent-base@6.0.2:
     dependencies:
       debug: 4.4.3
@@ -1138,16 +1223,6 @@ snapshots:
   d3-time@3.1.1:
     dependencies:
       d3-array: 3.2.5
-
-  dcmjs@0.52.0:
-    dependencies:
-      '@babel/runtime-corejs3': 7.29.2
-      adm-zip: 0.5.17
-      gl-matrix: 3.4.4
-      lodash.clonedeep: 4.5.0
-      loglevel: 1.9.2
-      ndarray: 1.0.19
-      pako: 2.1.0
 
   debug@4.4.3:
     dependencies:

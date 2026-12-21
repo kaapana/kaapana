@@ -2,7 +2,7 @@ const fs = require('fs')
 const path = require('path')
 
 const dist = path.resolve(__dirname, 'dist')
-const coreVersionRange = '>=3.14.0-beta.0 <4'
+const coreVersionRange = '>=3.14.0 <4'
 
 const descriptor = (directory) => {
   const { name } = require(`./${directory}/package.json`)

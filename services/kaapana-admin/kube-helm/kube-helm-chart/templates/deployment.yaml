@@ -45,6 +45,8 @@ spec:
           value: {{ $.Values.global.helm_release_name }}
         - name: HELM_NAMESPACE
           value: {{ $.Values.global.helm_namespace }}
+        - name: PLATFORM_PREFIX
+          value: "{{ required `global.platform_prefix is required` $.Values.global.platform_prefix }}"
         - name: REGISTRY_URL
           value: {{ $.Values.global.registry_url }}
         - name: KAAPANA_BUILD_VERSION

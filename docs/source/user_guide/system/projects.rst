@@ -14,6 +14,7 @@ Archived projects are read-only, their data is preserved and these projects can 
 Deleting a project tears down its MinIO bucket, OpenSearch index, roles, and its Kubernetes namespace with its volumes (workflow data, models, TensorBoard logs and the storage of applications started in the project).
 Workflows and applications still running in the project are stopped.
 On Longhorn storage, application storage of the *slow* storage class stays on disk after the delete.
+If the namespace cannot be deleted, the project is still deleted and the access-information-interface logs a warning naming the namespace; an admin then deletes it by hand with ``kubectl delete namespace <namespace>``.
 Every series a project receives is also held by the admin project.
 Deleting the project permanently removes each series that no other project holds, including the admin project's copy.
 Series that other projects also hold stay with them.

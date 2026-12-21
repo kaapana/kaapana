@@ -20,6 +20,7 @@ _TEST_ENVIRONMENT = {
     "APPLICATION_ROOT": "/kube-helm-api",
     "HELM_PATH": "helm",
     "HELM_NAMESPACE": "default",
+    "PLATFORM_PREFIX": "kaapana",
     "HELM_EXTENSIONS_CACHE": "/nonexistent/extensions",
     "HELM_PLATFORMS_CACHE": "/nonexistent/platforms",
     "KAAPANA_COLLECTIONS": "",

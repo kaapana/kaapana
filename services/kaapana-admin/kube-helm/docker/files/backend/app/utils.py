@@ -903,12 +903,17 @@ def delete_namespace(namespace: str) -> str:
     Start deleting the namespace and everything in it, without waiting for it to be
     gone. A namespace that does not exist or is already being deleted counts as
     deleted. Returns a short message saying which case applied.
+
+    Only project namespaces (<platform_prefix>-project-<short_id>) are deleted, and
+    not the admin project's, the platform's default one: kube-helm runs as
+    cluster-admin, so a wrong name must never reach a platform namespace.
     """
+    project_prefix = f"{settings.platform_prefix}-project-"
     if (
-        not isinstance(namespace, str)
-        or not namespace
-        or namespace in (settings.helm_namespace, "default")
-        or namespace.startswith("kube-")
+        not settings.platform_prefix
+        or not isinstance(namespace, str)
+        or not namespace.startswith(project_prefix)
+        or namespace[len(project_prefix) :] in ("", "admin")
     ):
         raise NamespaceDeleteRefused(f"Refusing to delete namespace {namespace!r}")
 

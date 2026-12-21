@@ -15,9 +15,8 @@ NAMESPACE = "kaapana-project-1234abcd"
 
 
 @pytest.fixture(autouse=True)
-def helm_namespace():
-    # conftest.py configures another namespace; these tests name kube-helm's own "admin".
-    with patch.object(utils.settings, "helm_namespace", "admin"):
+def platform_prefix():
+    with patch.object(utils.settings, "platform_prefix", "kaapana"):
         yield
 
 
@@ -57,10 +56,10 @@ def test_namespace_being_deleted_counts_as_deleted(core_v1):
     assert "already being deleted" in utils.delete_namespace(NAMESPACE)
 
 
-def test_refuses_the_configured_helm_namespace(core_v1):
-    with patch.object(utils.settings, "helm_namespace", "charts"):
+def test_refuses_everything_without_a_platform_prefix(core_v1):
+    with patch.object(utils.settings, "platform_prefix", None):
         with pytest.raises(utils.NamespaceDeleteRefused):
-            utils.delete_namespace("charts")
+            utils.delete_namespace(NAMESPACE)
     core_v1.delete_namespace.assert_not_called()
 
 
@@ -76,8 +75,30 @@ def test_other_api_errors_are_raised(core_v1):
         utils.delete_namespace(NAMESPACE)
 
 
-@pytest.mark.parametrize("namespace", ["admin", "default", "kube-system", "kube-public", "", None, 3])
-def test_refuses_protected_or_invalid_names(core_v1, namespace):
+@pytest.mark.parametrize(
+    "namespace",
+    [
+        # Platform namespaces: only project namespaces may be deleted.
+        "admin",
+        "services",
+        "extensions",
+        "kaapana-system",
+        "gpu-operator-resources",
+        "default",
+        "kube-system",
+        "kube-public",
+        # The admin project's namespace is the platform's default project namespace.
+        "kaapana-project-admin",
+        # Not a project namespace of this platform.
+        "kaapana-project-",
+        "other-project-1234abcd",
+        "kaapana-projects-1234abcd",
+        "",
+        None,
+        3,
+    ],
+)
+def test_refuses_everything_but_project_namespaces(core_v1, namespace):
     with pytest.raises(utils.NamespaceDeleteRefused):
         utils.delete_namespace(namespace)
     core_v1.delete_namespace.assert_not_called()
@@ -99,7 +120,10 @@ def test_route_status_codes(http, core_v1, side_effect, status):
     assert response.status_code == status
 
 
-@pytest.mark.parametrize("payload", [{}, {"namespace": "admin"}, {"namespace": "kube-system"}])
+@pytest.mark.parametrize(
+    "payload",
+    [{}, {"namespace": "admin"}, {"namespace": "services"}, {"namespace": "kaapana-project-admin"}],
+)
 def test_route_rejects_bad_requests(http, core_v1, payload):
     response = http.post("/delete-namespace", json=payload)
     assert response.status_code == 400

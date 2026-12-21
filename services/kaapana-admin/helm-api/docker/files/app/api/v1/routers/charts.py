@@ -19,7 +19,7 @@ ChartId = Annotated[
         description="Chosen by the caller. Lowercase letters, digits, dots, underscores and hyphens.",
     ),
 ]
-ChartFile = Annotated[UploadFile, File(description="The folder `helm-chart-content` as a tar.gz file.")]
+ChartFile = Annotated[UploadFile, File(description="A tar.gz file that holds exactly `helm-chart-content.json` and the `chart/` folder at its root.")]
 Database = Annotated[AsyncSession, Depends(get_db)]
 HelmClient = Annotated[Helm, Depends(get_helm)]
 

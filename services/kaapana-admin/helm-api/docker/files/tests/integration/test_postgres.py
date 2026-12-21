@@ -14,8 +14,7 @@ from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from app import crud
 from app.config import settings
-from app.dependencies import get_db, get_helm
-from app.helm import HelmResult
+from app.dependencies import get_db
 from app.main import app
 from app.models import Base, Chart, Release
 from httpx import ASGITransport, AsyncClient
@@ -152,19 +151,13 @@ async def test_a_helm_release_name_longer_than_helm_allows_is_rejected(database)
         await _store(database, _release(helm_release_name="a" * 54))
 
 
-class _PassingHelm:
-    async def lint(self, chart, *, values_file=None, timeout_s=60):
-        return HelmResult(ok=True, message="")
-
-
 @pytest_asyncio.fixture
-async def client(database):
+async def client(database, helm):
     async def _session_per_request():
         async with database() as db:
             yield db
 
     app.dependency_overrides[get_db] = _session_per_request
-    app.dependency_overrides[get_helm] = _PassingHelm
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as test_client:
         yield test_client
     app.dependency_overrides.clear()

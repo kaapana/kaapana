@@ -10,9 +10,7 @@ from uuid import uuid4
 import pytest
 from app import crud
 from app.config import settings
-from app.dependencies import get_helm
 from app.helm import HelmError, HelmResult
-from app.main import app
 from app.models import Chart, Release
 from app.schemas import HelmChartContent
 from sqlalchemy.exc import IntegrityError
@@ -23,23 +21,8 @@ pytestmark = pytest.mark.asyncio
 EXAMPLE_DIR = Path(__file__).resolve().parent.parent / "examples/jupyterlab/helm-chart-content"
 
 
-class FakeHelm:
-    def __init__(self):
-        self.lint_result = HelmResult(ok=True, message="")
-        self.linted_files = []
-
-    async def lint(self, chart, *, values_file=None, timeout_s=60):
-        self.linted_files.append(sorted(path.relative_to(chart).as_posix() for path in chart.rglob("*")))
-        if isinstance(self.lint_result, HelmError):
-            raise self.lint_result
-        return self.lint_result
-
-
-@pytest.fixture
-def helm(client, monkeypatch):
-    fake_helm = FakeHelm()
-    monkeypatch.setitem(app.dependency_overrides, get_helm, lambda: fake_helm)
-    return fake_helm
+def linted_files(helm):
+    return [call.chart_files for call in helm.calls if call.method == "lint"]
 
 
 @pytest.fixture
@@ -101,7 +84,7 @@ async def test_a_chart_is_registered(client, database, helm):
 async def test_helm_lint_checks_the_unpacked_chart(client, helm):
     await register(client, pack_folder())
 
-    assert helm.linted_files == [["Chart.yaml", "templates", "templates/configmap.yaml", "values.yaml"]]
+    assert linted_files(helm) == [["Chart.yaml", "templates", "templates/configmap.yaml", "values.yaml"]]
 
 
 async def test_the_caller_chooses_the_id(client, database, helm):
@@ -289,7 +272,7 @@ async def test_a_parameter_that_points_nowhere_answers_400(client, helm, example
         "detail": "The parameter 'memory' sets the chart value 'resources.limits.memory', "
         "which does not exist in the values.yaml of the chart."
     }
-    assert helm.linted_files == []
+    assert helm.calls == []
 
 
 async def test_a_parameter_of_a_chart_without_values_file_answers_400(client, helm, example_dir):
@@ -311,7 +294,7 @@ async def test_a_values_file_that_is_no_yaml_answers_400(client, helm, example_d
 
 
 async def test_a_chart_that_helm_lint_rejects_answers_400(client, database, helm):
-    helm.lint_result = HelmResult(ok=False, message="[ERROR] Chart.yaml: version is required")
+    helm.results["lint"] = HelmResult(ok=False, message="[ERROR] Chart.yaml: version is required")
 
     response = await register(client, pack_folder())
 
@@ -321,7 +304,7 @@ async def test_a_chart_that_helm_lint_rejects_answers_400(client, database, helm
 
 
 async def test_a_chart_that_helm_cannot_check_answers_503(client, database, helm):
-    helm.lint_result = HelmError("helm lint did not finish within 60 seconds.")
+    helm.errors["lint"] = HelmError("helm lint did not finish within 60 seconds.")
 
     response = await register(client, pack_folder())
 

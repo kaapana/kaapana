@@ -74,6 +74,19 @@ dcm4chee_tests:
         - dcm4chee_report.xml
 
 ##############################################
+# Chart Tests
+##############################################
+chart_tests:
+  extends: .test_template
+  image: $CI_BASE_IMAGE
+  script:
+    - pytest $KAAPANA_DIR/tests/charts/ --junitxml=chart_report.xml
+  artifacts:
+    reports:
+      junit:
+        - chart_report.xml
+
+##############################################
 # Task API Tests
 ##############################################
 task_api_tests:

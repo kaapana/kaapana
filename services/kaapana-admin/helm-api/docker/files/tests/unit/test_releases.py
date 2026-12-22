@@ -5,10 +5,9 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-import yaml
 from app.aii import AiiError, AiiProject
-from app.dependencies import get_aii, get_helm
-from app.helm import HelmError, HelmResult
+from app.dependencies import get_aii
+from app.helm import HelmError, HelmFailureReason, HelmResult
 from app.main import app
 from app.models import Chart, Release
 from sqlalchemy import select
@@ -20,33 +19,6 @@ PROJECT_ID = uuid4()
 NAMESPACE = "site-a-project-12345678"
 
 
-class FakeHelm:
-    def __init__(self):
-        self.dry_run_result = HelmResult(ok=True, message="")
-        self.install_result = HelmResult(ok=True, message="")
-        self.calls = []
-
-    async def dry_run(self, release, chart, namespace, *, values_file=None, timeout_s=60):
-        self._record("dry_run", release, chart, namespace, values_file)
-        return self.dry_run_result
-
-    async def install(self, release, chart, namespace, *, values_file=None, timeout_s=300):
-        self._record("install", release, chart, namespace, values_file)
-        return self.install_result
-
-    def _record(self, method, release, chart, namespace, values_file):
-        self.calls.append(
-            {
-                "method": method,
-                "release": release,
-                "namespace": namespace,
-                "chart_files": sorted(path.relative_to(chart).as_posix() for path in chart.rglob("*")),
-                "chart_dir": chart,
-                "values": yaml.safe_load(values_file.read_text()),
-            }
-        )
-
-
 class FakeAii:
     def __init__(self):
         self.projects = {PROJECT_ID: AiiProject(namespace=NAMESPACE, is_archived=False)}
@@ -56,13 +28,6 @@ class FakeAii:
         if self.error:
             raise self.error
         return self.projects.get(project_id)
-
-
-@pytest.fixture
-def helm(client, monkeypatch):
-    fake_helm = FakeHelm()
-    monkeypatch.setitem(app.dependency_overrides, get_helm, lambda: fake_helm)
-    return fake_helm
 
 
 @pytest.fixture
@@ -141,12 +106,12 @@ async def test_helm_gets_the_release_the_namespace_and_the_values(client, databa
 
     release = (await install(client, parameters={"dataFolder": "/data", "memory": 16})).json()
 
-    assert [call["method"] for call in helm.calls] == ["dry_run", "install"]
+    assert [call.method for call in helm.calls] == ["dry_run", "install"]
     for call in helm.calls:
-        assert call["release"] == release["helm_release_name"]
-        assert call["namespace"] == NAMESPACE
-        assert call["chart_files"] == ["Chart.yaml", "templates", "templates/configmap.yaml", "values.yaml"]
-        assert call["values"] == {
+        assert call.release == release["helm_release_name"]
+        assert call.namespace == NAMESPACE
+        assert call.chart_files == ["Chart.yaml", "templates", "templates/configmap.yaml", "values.yaml"]
+        assert call.values == {
             "data": {"projectFolder": "/data"},
             "resources": {"limits": {"memory": 16}},
             "global": {
@@ -156,7 +121,7 @@ async def test_helm_gets_the_release_the_namespace_and_the_values(client, databa
                 }
             },
         }
-    assert not helm.calls[0]["chart_dir"].exists()
+    assert not helm.calls[0].chart.exists()
 
 
 async def test_a_parameter_without_a_value_gets_its_default(client, database, helm, aii):
@@ -166,8 +131,8 @@ async def test_a_parameter_without_a_value_gets_its_default(client, database, he
 
     assert response.status_code == 201
     assert response.json()["parameters"] == {}
-    assert helm.calls[0]["values"]["data"] == {"projectFolder": "/"}
-    assert helm.calls[0]["values"]["resources"] == {"limits": {"memory": 8}}
+    assert helm.calls[0].values["data"] == {"projectFolder": "/"}
+    assert helm.calls[0].values["resources"] == {"limits": {"memory": 8}}
 
 
 async def test_the_values_of_the_platform_win_over_a_parameter(client, database, helm, aii):
@@ -181,7 +146,7 @@ async def test_the_values_of_the_platform_win_over_a_parameter(client, database,
 
     await install(client, parameters={"release": "other"})
 
-    assert helm.calls[0]["values"]["global"]["kaapana"]["release"]["name"] == "my-notebook"
+    assert helm.calls[0].values["global"]["kaapana"]["release"]["name"] == "my-notebook"
 
 
 async def test_the_helm_release_name_has_at_most_53_characters(client, database, helm, aii):
@@ -307,19 +272,23 @@ async def test_the_value_must_fit_the_type_of_its_parameter(client, database, he
 
 async def test_a_rejected_dry_run_answers_400_and_stores_nothing(client, database, helm, aii):
     await add_chart(database)
-    helm.dry_run_result = HelmResult(ok=False, message="Error: template is invalid")
+    helm.results["dry_run"] = HelmResult(
+        ok=False, message="Error: template is invalid", reason=HelmFailureReason.UNKNOWN
+    )
 
     response = await install(client)
 
     assert response.status_code == 400
     assert "Error: template is invalid" in response.json()["detail"]
-    assert [call["method"] for call in helm.calls] == ["dry_run"]
+    assert [call.method for call in helm.calls] == ["dry_run"]
     assert await stored_releases(database) == []
 
 
 async def test_an_install_that_helm_rejects_keeps_the_release_with_the_message(client, database, helm, aii):
     await add_chart(database)
-    helm.install_result = HelmResult(ok=False, message="Error: cluster unreachable")
+    helm.results["install"] = HelmResult(
+        ok=False, message="Error: cluster unreachable", reason=HelmFailureReason.CLUSTER_UNREACHABLE
+    )
 
     response = await install(client)
 
@@ -332,8 +301,9 @@ async def test_an_install_that_helm_rejects_keeps_the_release_with_the_message(c
 async def test_the_messages_of_helm_do_not_show_the_temporary_folder(client, database, helm, aii):
     await add_chart(database)
 
-    async def dry_run(release, chart, namespace, *, values_file=None, timeout_s=60):
-        return HelmResult(ok=False, message=f"Error: see {chart.parent}/chart/templates/a.yaml")
+    async def dry_run(release, chart, namespace, *, values_file=None, timeout_s=None):
+        message = f"Error: see {chart.parent}/chart/templates/a.yaml"
+        return HelmResult(ok=False, message=message, reason=HelmFailureReason.UNKNOWN)
 
     helm.dry_run = dry_run
 
@@ -367,11 +337,7 @@ async def test_an_archived_project_answers_409(client, database, helm, aii):
 
 async def test_a_dry_run_that_helm_cannot_run_answers_502_and_stores_nothing(client, database, helm, aii):
     await add_chart(database)
-
-    async def dry_run(release, chart, namespace, *, values_file=None, timeout_s=60):
-        raise HelmError("the helm binary is missing")
-
-    helm.dry_run = dry_run
+    helm.errors["dry_run"] = HelmError("the helm binary is missing")
 
     response = await install(client)
 
@@ -382,11 +348,7 @@ async def test_a_dry_run_that_helm_cannot_run_answers_502_and_stores_nothing(cli
 
 async def test_an_install_that_helm_cannot_run_keeps_the_release_with_the_message(client, database, helm, aii):
     await add_chart(database)
-
-    async def install_that_fails(release, chart, namespace, *, values_file=None, timeout_s=300):
-        raise HelmError("helm timed out")
-
-    helm.install = install_that_fails
+    helm.errors["install"] = HelmError("helm timed out")
 
     response = await install(client)
 

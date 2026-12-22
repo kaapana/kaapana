@@ -16,9 +16,9 @@ from app.schemas import HelmChartContent
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import undefer
 
-pytestmark = pytest.mark.asyncio
+from tests.helpers import EXAMPLE_DIR, pack_folder, register
 
-EXAMPLE_DIR = Path(__file__).resolve().parent.parent / "examples/jupyterlab/helm-chart-content"
+pytestmark = pytest.mark.asyncio
 
 
 def linted_files(helm):
@@ -28,14 +28,6 @@ def linted_files(helm):
 @pytest.fixture
 def example_dir(tmp_path):
     return Path(shutil.copytree(EXAMPLE_DIR, tmp_path / "helm-chart-content"))
-
-
-def pack_folder(folder=EXAMPLE_DIR):
-    buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
-        for entry in sorted(folder.iterdir()):
-            tar.add(entry, arcname=entry.name)
-    return buffer.getvalue()
 
 
 def pack_entries(*entries):
@@ -50,14 +42,6 @@ def file_entry(name, file_bytes=b""):
     entry = tarfile.TarInfo(name)
     entry.size = len(file_bytes)
     return entry, file_bytes
-
-
-async def register(client, chart_bytes, chart_id="jupyterlab"):
-    return await client.post(
-        "/v1/charts",
-        data={"chart_id": chart_id},
-        files={"chart_file": ("chart.tar.gz", chart_bytes, "application/gzip")},
-    )
 
 
 async def load_chart(database, chart_id="jupyterlab"):

@@ -1,7 +1,4 @@
-import io
 import json
-import tarfile
-from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -12,9 +9,10 @@ from app.main import app
 from app.models import Chart, Release
 from sqlalchemy import select
 
+from tests.helpers import EXAMPLE_DIR, pack_folder
+
 pytestmark = pytest.mark.asyncio
 
-EXAMPLE_DIR = Path(__file__).resolve().parent.parent / "examples/jupyterlab/helm-chart-content"
 PROJECT_ID = uuid4()
 NAMESPACE = "site-a-project-12345678"
 
@@ -43,17 +41,6 @@ def example_content(**changes):
     return content
 
 
-def pack(content):
-    buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
-        content_bytes = json.dumps(content).encode()
-        entry = tarfile.TarInfo("helm-chart-content.json")
-        entry.size = len(content_bytes)
-        tar.addfile(entry, io.BytesIO(content_bytes))
-        tar.add(EXAMPLE_DIR / "chart", arcname="chart")
-    return buffer.getvalue()
-
-
 async def add_chart(database, chart_id="jupyterlab", **changes):
     content = example_content(**changes)
     async with database() as db:
@@ -63,7 +50,7 @@ async def add_chart(database, chart_id="jupyterlab", **changes):
                 name=content["name"],
                 version=content["version"],
                 content=content,
-                chart_archive=pack(content),
+                chart_archive=pack_folder(),
             )
         )
         await db.commit()

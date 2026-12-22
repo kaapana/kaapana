@@ -42,24 +42,13 @@ RUN python3 -m venv /opt/venv
 RUN /opt/venv/bin/pip install --upgrade pip
 # Make venv's python and pip accessible in the PATH
 ENV PATH="/opt/venv/bin:$PATH"
-# Keep pip's download cache out of every layer built on this image (the cache of a
-# large package set weighs GBs and is never read again). Inherited by derived images.
 ENV PIP_NO_CACHE_DIR=1
-
-# No compilers: every pinned package ships a wheel. An image that has to compile a
-# package installs build-essential itself. bzip2, xz-utils and make are listed above
-# because they used to arrive with build-essential and derived images rely on them
-# (tar unpacking .bz2/.xz archives, installers, `make html`). torch lives in
-# base-python-gpu; base this image's derivatives on that one when they import torch
-# (also through monai or kaapana_federated).
 
 # Install requirements
 COPY files/requirements.txt /app/
 COPY --from=constraints 0.7.0.txt /constraints.txt
 RUN python3 -m pip install --upgrade setuptools pip && pip3 install -c /constraints.txt -r /app/requirements.txt
 
-# No code-server here: a development server gets it from the code-server-init
-# container of dev-server-chart (install in base-images/base-code-server).
 
 # Install kaapanapy pip package
 COPY files/kaapanapy-shim /app/kaapanapy-shim

@@ -7,7 +7,6 @@ LABEL BUILD_IGNORE="False"
 COPY files/ /kaapana/app/
 WORKDIR /kaapana/app/
 
-# gcc and the Python headers: nnU-Net trains with torch.compile, which builds C code at run time.
 RUN apt update && apt install -y --no-install-recommends --allow-unauthenticated gcc python3-dev \
     && rm -rf /var/lib/apt/lists/*
 # ENV TORCHDYNAMO_DISABLE=1

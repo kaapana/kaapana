@@ -1,4 +1,3 @@
-# base-python-gpu: this image needs torch (kaapana_federated / monai), which the CPU base no longer carries.
 FROM local-only/base-python-gpu:latest
 
 LABEL IMAGE="seg-eval"

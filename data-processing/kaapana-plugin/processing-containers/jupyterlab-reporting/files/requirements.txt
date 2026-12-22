@@ -1,6 +1,4 @@
 jupyterlab==4.2.5
 kaleido==0.2.1
-# The report notebooks of other workflows run in this image and plot with these (and with
-# matplotlib, which seaborn brings); the base images carry no plotting libraries.
 plotly==5.24.1
 seaborn==0.13.2

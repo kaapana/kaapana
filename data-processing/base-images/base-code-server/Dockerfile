@@ -5,12 +5,6 @@ LABEL IMAGE="base-code-server"
 LABEL VERSION="latest"
 LABEL BUILD_IGNORE="False"
 
-# The one place code-server is installed. It is no longer part of base-python-cpu
-# (0.7 GB in every processing image, used only when a development server is
-# requested): code-server-init (services/applications/dev-server/docker) copies this
-# install into a task pod's shared volumes at start-up, and the code-server
-# applications copy it in at build time with a multi-stage FROM.
-
 ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update -y && apt-get install -y --no-install-recommends \
@@ -22,9 +16,6 @@ RUN apt-get update -y && apt-get install -y --no-install-recommends \
 # Install code server and python extension
 RUN wget https://code-server.dev/install.sh
 RUN /bin/bash install.sh --version 4.127.0
-# Only the per-platform builds of the Python extension carry its environment helper
-# (pet); without it every code-server window after the first falls back to the
-# system Python. The test fails the build when Open VSX serves a build without it.
 RUN code-server --install-extension ms-python.python && \
     test -x /root/.local/share/code-server/extensions/ms-python.python-*/python-env-tools/bin/pet
 

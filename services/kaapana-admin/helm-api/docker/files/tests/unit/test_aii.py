@@ -10,20 +10,20 @@ PROJECT_ID = uuid4()
 
 
 def _aii(handler):
-    return Aii(transport=httpx.MockTransport(handler))
+    return Aii("http://aii.test", transport=httpx.MockTransport(handler))
 
 
 async def test_the_namespace_of_a_project_is_read_from_aii():
     requested = []
 
     def handler(request):
-        requested.append(request.url.path)
+        requested.append(str(request.url))
         return httpx.Response(200, json={"id": str(PROJECT_ID), "kubernetes_namespace": "site-a-project-12345678"})
 
     project = await _aii(handler).get_project(PROJECT_ID)
 
     assert project == AiiProject(namespace="site-a-project-12345678", is_archived=False)
-    assert requested == [f"/projects/{PROJECT_ID}"]
+    assert requested == [f"http://aii.test/projects/{PROJECT_ID}"]
 
 
 async def test_an_archived_project_is_marked_as_archived():

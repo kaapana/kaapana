@@ -26,5 +26,8 @@ def get_helm() -> Helm:
 
 
 def get_aii() -> Aii:
-    """The routes receive AII through this dependency, so that a test can replace it."""
-    return Aii()
+    """The routes receive AII through this dependency, so that a test can replace it.
+
+    The AII client does not read the settings itself, so the address is passed on here.
+    """
+    return Aii(settings.AII_SERVICE_URL)

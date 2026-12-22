@@ -3,36 +3,16 @@ from uuid import uuid4
 
 import pytest
 from app.aii import AiiError, AiiProject
-from app.dependencies import get_aii
 from app.helm import HelmError, HelmFailureReason, HelmReleaseState, HelmReleaseStatus, HelmResult
-from app.main import app
 from app.models import Chart, Release
 from sqlalchemy import select
 
+from tests.fake_aii import NAMESPACE
 from tests.helpers import EXAMPLE_DIR, pack_folder
 
 pytestmark = pytest.mark.asyncio
 
 PROJECT_ID = uuid4()
-NAMESPACE = "site-a-project-12345678"
-
-
-class FakeAii:
-    def __init__(self):
-        self.projects = {PROJECT_ID: AiiProject(namespace=NAMESPACE, is_archived=False)}
-        self.error = None
-
-    async def get_project(self, project_id):
-        if self.error:
-            raise self.error
-        return self.projects.get(project_id)
-
-
-@pytest.fixture
-def aii(client, monkeypatch):
-    fake_aii = FakeAii()
-    monkeypatch.setitem(app.dependency_overrides, get_aii, lambda: fake_aii)
-    return fake_aii
 
 
 def example_content(**changes):
@@ -153,7 +133,6 @@ async def test_an_unknown_chart_answers_409(client, database, helm, aii):
 async def test_a_chart_that_is_not_multi_deployable_is_installed_once_per_project(client, database, helm, aii):
     await add_chart(database, multi_deployable=False)
     other_project_id = uuid4()
-    aii.projects[other_project_id] = AiiProject(namespace="site-a-project-87654321", is_archived=False)
 
     first = await install(client)
     second = await install(client, name="second-notebook")
@@ -329,12 +308,12 @@ async def test_the_messages_of_helm_do_not_show_the_temporary_folder(client, dat
 
 async def test_an_unknown_project_answers_404(client, database, helm, aii):
     await add_chart(database)
-    unknown_project_id = uuid4()
+    aii.projects[PROJECT_ID] = None
 
-    response = await install(client, project_id=str(unknown_project_id))
+    response = await install(client)
 
     assert response.status_code == 404
-    assert str(unknown_project_id) in response.json()["detail"]
+    assert str(PROJECT_ID) in response.json()["detail"]
     assert helm.calls == []
 
 

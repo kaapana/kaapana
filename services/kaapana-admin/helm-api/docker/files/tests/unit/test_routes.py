@@ -72,6 +72,13 @@ async def test_the_routes_get_a_helm_with_the_time_limits_of_the_settings(monkey
     assert dependencies.get_helm() == {"change_timeout_s": 600, "check_timeout_s": 20, "grace_s": 5}
 
 
+async def test_the_routes_get_an_aii_with_the_address_of_the_settings(monkeypatch):
+    monkeypatch.setattr(settings, "AII_SERVICE_URL", "http://aii.test")
+    monkeypatch.setattr(dependencies, "Aii", lambda url: url)
+
+    assert dependencies.get_aii() == "http://aii.test"
+
+
 async def test_the_error_answers_of_the_chart_routes_have_a_type(client):
     paths = (await client.get("/openapi.json")).json()["paths"]
 

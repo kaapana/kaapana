@@ -5,6 +5,8 @@ metadata:
   namespace: "{{ .Values.global.services_namespace }}"
 data:
    statsd_mapping.yaml: |+
+    defaults:
+      ttl: 1h
     mappings:
       # Airflow StatsD metrics mappings (https://airflow.apache.org/docs/apache-airflow/stable/logging-monitoring/metrics.html)
       # === Counters ===

@@ -17,6 +17,7 @@ os.environ.update(
     BUILD_VERSION="0.7.0",
     PULL_POLICY="IfNotPresent",
     INTERNAL_CIDRS='["10.1.0.0/16"]',
+    LEGACY_GLOBAL='{"registry_url": "registry.example"}',
 )
 sys.path.insert(0, str(FILES))
 

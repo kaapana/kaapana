@@ -7,7 +7,8 @@ from pydantic import ValidationError
 
 from app.api.v1.services.errors import InvalidChartError
 from app.helm import Helm
-from app.parameters import InvalidParametersError, check_declarations
+from app.helm_values import build_example_values, get_platform_paths, write_values_file
+from app.parameters import InvalidParametersError, check_declarations, get_defaults
 from app.schemas import HelmChartContent
 from app.utils.chart_files import CHART_FOLDER_NAME, CONTENT_FILE_NAME, unpack_chart_file
 from app.utils.tar_files import InvalidTarFileError
@@ -20,7 +21,7 @@ async def validate_chart_file(chart_bytes: bytes, helm: Helm) -> HelmChartConten
         unpack_dir = Path(temp_dir)
         # A large file takes seconds. Without the thread, the server could not answer other requests in this time.
         chart_content = await asyncio.to_thread(_unpack_and_check, chart_bytes, unpack_dir)
-        await _lint(helm, unpack_dir / CHART_FOLDER_NAME)
+        await _lint(helm, unpack_dir / CHART_FOLDER_NAME, chart_content)
 
     return chart_content
 
@@ -68,7 +69,7 @@ def _describe_field_error(field_error: dict) -> str:
 
 def _check_declarations(chart_content: HelmChartContent, chart_dir: Path) -> None:
     try:
-        check_declarations(chart_content, _read_values_file(chart_dir / VALUES_FILE_NAME))
+        check_declarations(chart_content, _read_values_file(chart_dir / VALUES_FILE_NAME), get_platform_paths())
     except InvalidParametersError as error:
         raise InvalidChartError(str(error)) from None
 
@@ -84,8 +85,10 @@ def _read_values_file(values_file: Path) -> object:
         raise InvalidChartError(f"The {VALUES_FILE_NAME} of the chart is not valid YAML: {error}") from None
 
 
-async def _lint(helm: Helm, chart_dir: Path) -> None:
-    result = await helm.lint(chart_dir)
+async def _lint(helm: Helm, chart_dir: Path, content: HelmChartContent) -> None:
+    # A template can read any value that an install passes, so without these values helm would refuse a valid chart.
+    values = build_example_values(content.name, content.version, get_defaults(content))
+    result = await helm.lint(chart_dir, values_file=write_values_file(chart_dir.parent, values))
     if not result.ok:
         message = result.message.replace(str(chart_dir), CHART_FOLDER_NAME)
         raise InvalidChartError(f"helm lint rejects the chart:\n{message}")

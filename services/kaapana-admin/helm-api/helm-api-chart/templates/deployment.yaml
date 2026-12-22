@@ -17,6 +17,8 @@ spec:
       labels:
         app.kubernetes.io/name: helm-api
         app.kubernetes.io/component: api
+      annotations:
+        checksum/legacy-global: {{ include (print $.Template.BasePath "/legacy_global_secret.yaml") . | sha256sum }}
     spec:
       serviceAccountName: helm-api
       initContainers:
@@ -75,6 +77,11 @@ spec:
               value: "{{ .Values.global.pull_policy_images }}"
             - name: INTERNAL_CIDRS
               value: {{ .Values.global.internalCidrs | toJson | quote }}
+            - name: LEGACY_GLOBAL
+              valueFrom:
+                secretKeyRef:
+                  name: helm-api-legacy-global
+                  key: LEGACY_GLOBAL
 {{- if .Values.global.dev_files }}
             - name: DEV_FILES
               value: "True"

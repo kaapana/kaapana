@@ -4,7 +4,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID, uuid4
 
-import yaml
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,7 +22,15 @@ from app.api.v1.services.errors import (
     UpstreamError,
 )
 from app.helm import Helm, HelmError, HelmFailureReason
-from app.helm_values import ChartValues, ProjectValues, ReleaseValues, build_values, get_platform_values
+from app.helm_values import (
+    ChartValues,
+    ProjectValues,
+    ReleaseValues,
+    build_values,
+    get_legacy_values,
+    get_platform_values,
+    write_values_file,
+)
 from app.models import Chart
 from app.models import Release as ReleaseRow
 from app.parameters import InvalidParametersError, check_values
@@ -31,7 +38,6 @@ from app.schemas import HelmChartContent, ParameterValue, Release, ReleaseCreate
 from app.utils.chart_files import CHART_FOLDER_NAME, unpack_chart_file
 from app.utils.tar_files import InvalidTarFileError
 
-VALUES_FILE_NAME = "release-values.yaml"
 # Helm allows 53 characters for the name of a release. The hyphen and the part of the release id need 9 of them.
 MAX_CHART_NAME_LENGTH = 44
 
@@ -50,8 +56,7 @@ async def install_release(db: AsyncSession, helm: Helm, aii: Aii, request: Relea
         unpack_dir = Path(temp_dir)
         await _unpack(chart, unpack_dir)
         chart_dir = unpack_dir / CHART_FOLDER_NAME
-        values_file = unpack_dir / VALUES_FILE_NAME
-        values_file.write_text(yaml.safe_dump(values))
+        values_file = write_values_file(unpack_dir, values)
 
         await _dry_run(helm, release, chart_dir, values_file)
         await _store(db, release, chart)
@@ -113,18 +118,16 @@ def _new_release(request: ReleaseCreate, content: HelmChartContent, project: Aii
 def _build_values(
     release: ReleaseRow, content: HelmChartContent, project: AiiProject, chart_values: dict[str, ParameterValue]
 ) -> dict:
+    project_values = ProjectValues(
+        id=str(release.project_id), short_id=project.short_id, namespace=project.namespace, bucket=project.bucket
+    )
     platform_values = get_platform_values(
         ReleaseValues(id=str(release.id), name=release.name),
         release.helm_release_name,
         ChartValues(id=release.chart_id, version=content.version),
-        ProjectValues(
-            id=str(release.project_id),
-            short_id=project.short_id,
-            namespace=project.namespace,
-            bucket=project.bucket,
-        ),
+        project_values,
     )
-    return build_values(chart_values, platform_values)
+    return build_values(chart_values, platform_values, get_legacy_values(project_values, project.name))
 
 
 async def _unpack(chart: Chart, unpack_dir: Path) -> None:

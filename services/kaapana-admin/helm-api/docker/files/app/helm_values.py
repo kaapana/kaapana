@@ -1,3 +1,8 @@
+from pathlib import Path
+from typing import Any
+from uuid import UUID
+
+import yaml
 from pydantic import Field
 
 from app.config import settings
@@ -5,6 +10,8 @@ from app.schemas import ParameterValue, Strict
 
 # Every namespace in which charts create pods has this secret.
 IMAGE_PULL_SECRET = "registry-secret"
+VALUES_FILE_NAME = "release-values.yaml"
+EXAMPLE_ID = str(UUID(int=0))
 
 
 class ReleaseValues(Strict):
@@ -71,7 +78,44 @@ def get_platform_values(
     )
 
 
-def build_values(chart_values: dict[str, ParameterValue], platform_values: PlatformValues) -> dict:
+def get_legacy_values(project: ProjectValues, project_name: str) -> dict[str, Any]:
+    """Return the values of the platform under their old names, for charts that do not read `global.kaapana` yet."""
+    return {
+        **settings.LEGACY_GLOBAL,
+        "project_id": project.id,
+        "project_name": project_name,
+        "project_short_id": project.short_id,
+        "project_namespace": project.namespace,
+    }
+
+
+def build_example_values(content_name: str, content_version: str, chart_values: dict[str, ParameterValue]) -> dict:
+    """Build values like those of an install, for the check of a chart that has no release yet."""
+    short_id = EXAMPLE_ID[:8]
+    project = ProjectValues(
+        id=EXAMPLE_ID,
+        short_id=short_id,
+        namespace=f"{settings.PLATFORM_PREFIX}-project-{short_id}",
+        bucket=f"project-{short_id}",
+    )
+    platform_values = get_platform_values(
+        ReleaseValues(id=EXAMPLE_ID, name="example"),
+        f"{content_name}-{short_id}",
+        ChartValues(id=content_name, version=content_version),
+        project,
+    )
+    return build_values(chart_values, platform_values, get_legacy_values(project, "example"))
+
+
+def get_platform_paths() -> list[str]:
+    """Return the paths of the chart values that only the platform sets."""
+    example_global = build_example_values("example", "1", {})["global"]
+    return [f"global.{key}" for key in example_global]
+
+
+def build_values(
+    chart_values: dict[str, ParameterValue], platform_values: PlatformValues, legacy_values: dict[str, Any]
+) -> dict:
     """Build the values that helm puts over the values.yaml of the chart.
 
     The keys of `chart_values` are dotted paths. No path overlaps with another one or with the values of the
@@ -84,5 +128,13 @@ def build_values(chart_values: dict[str, ParameterValue], platform_values: Platf
         for parent in parents:
             node = node.setdefault(parent, {})
         node[key] = value
-    values.setdefault("global", {})["kaapana"] = platform_values.model_dump()
+    global_values = values.setdefault("global", {})
+    global_values.update(legacy_values)
+    global_values["kaapana"] = platform_values.model_dump()
     return values
+
+
+def write_values_file(folder: Path, values: dict) -> Path:
+    values_file = folder / VALUES_FILE_NAME
+    values_file.write_text(yaml.safe_dump(values))
+    return values_file

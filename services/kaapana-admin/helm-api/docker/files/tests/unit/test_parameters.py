@@ -3,6 +3,7 @@ from app.parameters import MAX_INTEGER, InvalidParametersError, check_declaratio
 from app.schemas import HelmChartContent
 
 CHART_VALUES = {"text": "/", "number": 8, "empty": None, "group": {"a": 1, "b": 2}, "items": ["x"]}
+PLATFORM_PATHS = ["global.kaapana", "global.registry_url"]
 CHOICES = [{"value": "small", "label": "Small"}, {"value": "large", "label": "Large"}]
 
 
@@ -16,7 +17,7 @@ def content(*parameters):
 
 def declaration_problems(*parameters):
     try:
-        check_declarations(content(*parameters), CHART_VALUES)
+        check_declarations(content(*parameters), CHART_VALUES, PLATFORM_PATHS)
     except InvalidParametersError as error:
         return str(error).splitlines()
     return []
@@ -58,6 +59,7 @@ def test_a_declaration_that_can_be_used_is_accepted(parameter):
         ({"type": "string", "chart_value": "global"}, "the platform sets"),
         ({"type": "string", "chart_value": "global.kaapana"}, "the platform sets"),
         ({"type": "string", "chart_value": "global.kaapana.release.name"}, "the platform sets"),
+        ({"type": "string", "chart_value": "global.registry_url"}, "the platform sets"),
         ({"type": "string", "pattern": "("}, "The pattern"),
         ({"type": "string", "pattern": "a)|(b"}, "The pattern"),
         ({"type": "string", "pattern": "(?x)a # b"}, "The pattern"),
@@ -100,7 +102,7 @@ def test_two_parameters_cannot_share_a_key_or_a_chart_value():
 def test_a_chart_value_beside_the_platform_values_can_be_set():
     chart_values = {"global": {"kaapana_color": "blue"}}
 
-    check_declarations(content({"type": "string", "chart_value": "global.kaapana_color"}), chart_values)
+    check_declarations(content({"type": "string", "chart_value": "global.kaapana_color"}), chart_values, PLATFORM_PATHS)
 
 
 def test_all_problems_of_the_declarations_are_reported():

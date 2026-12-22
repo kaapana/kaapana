@@ -40,6 +40,7 @@ services:
       - BUILD_VERSION=0.0.0-latest
       - PULL_POLICY=IfNotPresent
       - INTERNAL_CIDRS=["10.1.0.0/16"]
+      - LEGACY_GLOBAL={}
     depends_on:
       postgres:
         condition: service_healthy

@@ -71,6 +71,19 @@ async def test_helm_lint_checks_the_unpacked_chart(client, helm):
     assert linted_files(helm) == [["Chart.yaml", "templates", "templates/configmap.yaml", "values.yaml"]]
 
 
+async def test_helm_lint_gets_the_defaults_and_the_values_that_an_install_passes(client, helm):
+    await register(client, pack_folder())
+
+    [call] = helm.calls
+    assert call.values["data"] == {"projectFolder": "/"}
+    assert call.values["resources"] == {"limits": {"memory": 8}}
+    platform_values = call.values["global"]["kaapana"]
+    assert platform_values["registry_url"] == "registry.example"
+    assert platform_values["project"]["namespace"] == "site-a-project-00000000"
+    assert call.values["global"]["registry_url"] == "registry.example"
+    assert call.values["global"]["project_namespace"] == "site-a-project-00000000"
+
+
 async def test_the_caller_chooses_the_id(client, database, helm):
     response = await register(client, pack_folder(), chart_id="jupyterlab-4.3.0")
 

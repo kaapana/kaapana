@@ -9,6 +9,7 @@ pytestmark = pytest.mark.asyncio
 PROJECT_ID = uuid4()
 BODY = {
     "id": str(PROJECT_ID),
+    "name": "lung-ct",
     "short_id": "12345678",
     "kubernetes_namespace": "site-a-project-12345678",
     "s3_bucket": "project-12345678",
@@ -30,7 +31,11 @@ async def test_a_project_is_read_from_aii():
     project = await _aii(handler).get_project(PROJECT_ID)
 
     assert project == AiiProject(
-        short_id="12345678", namespace="site-a-project-12345678", bucket="project-12345678", is_archived=False
+        name="lung-ct",
+        short_id="12345678",
+        namespace="site-a-project-12345678",
+        bucket="project-12345678",
+        is_archived=False,
     )
     assert requested == [f"http://aii.test/projects/{PROJECT_ID}"]
 

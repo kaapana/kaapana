@@ -224,7 +224,7 @@ async def test_soft_delete_hides_workflow_and_other_resources():
             "labels": [],
             "workflow_parameters": [],
         }
-        run_resp = await client.post("/workflow-runs", json=run_payload)
+        run_resp = await client.post("/workflow-runs", json=run_payload, headers=common.PROJECT_HEADERS)
         assert run_resp.status_code == 404
 
     # GET /workflows should not return deleted workflow

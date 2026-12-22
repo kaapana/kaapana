@@ -18,6 +18,7 @@ CLIENT_ID = os.getenv("CLIENT_ID", "kaapana")
 CLIENT_SECRET = os.getenv("CLIENT_SECRET")
 
 API_BASE_URL = "http://localhost:8080/v1"
+PROJECT_HEADERS = {"Project": json.dumps({"name": "test-project", "id": "test-id"})}
 
 
 async def create_workflow(workflow_create: schemas.WorkflowCreate) -> httpx.Response:
@@ -59,15 +60,15 @@ async def create_workflow_run(
             json=workflow_run_create.model_dump(),
             # Mirror the enriched header the traefik forward-auth middleware
             # injects on the platform; the endpoint now requires it.
-            headers={"Project": json.dumps({"name": "test-project", "id": "test-id"})},
+            headers=PROJECT_HEADERS,
         )
 
 
 async def get_all_workflow_runs(params: Optional[dict] = None) -> httpx.Response:
     async with httpx.AsyncClient(base_url=API_BASE_URL, verify=False) as client:
-        return await client.get("/workflow-runs", params=params)
+        return await client.get("/workflow-runs", params=params, headers=PROJECT_HEADERS)
 
 
 async def delete_workflow_run(workflow_run_id: int) -> httpx.Response:
     async with httpx.AsyncClient(base_url=API_BASE_URL, verify=False) as client:
-        return await client.delete(f"/workflow-runs/{workflow_run_id}")
+        return await client.delete(f"/workflow-runs/{workflow_run_id}", headers=PROJECT_HEADERS)

@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from app import models  # noqa: E402
 from app.adapters.adapters.dummy_adapter import DummyAdapter  # noqa: E402
 from app.config import settings  # noqa: E402
+from app.crud import PROJECT_ID_LABEL_KEY  # noqa: E402
 from test_data import (  # noqa: E402
     CREATE_WORKFLOW_TEST_CASES,
     VALIDATION_ERROR_TEST_CASES,
@@ -1119,7 +1120,10 @@ async def test_patch_extension_workflow_allowed_when_dev_mode_off(
 
     wf = _r.json()
     _r = await client.get(f"/v1/workflows/{wf['id']}/revisions/1")
-    run = models.WorkflowRun(workflow_revision_id=uuid.UUID(_r.json()["id"]))
+    run = models.WorkflowRun(
+        workflow_revision_id=uuid.UUID(_r.json()["id"]),
+        labels=[models.Label(key=PROJECT_ID_LABEL_KEY, value="test-id")],
+    )
     session.add(run)
     await session.commit()
 

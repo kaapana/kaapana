@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 import uuid as _uuid
 
-from app import models, schemas  # noqa: E402
+from app import crud, models, schemas  # noqa: E402
 from test_data import LABEL_ENVIRONMENT_PROD, LABEL_TEAM, PARAM_LIST_ORGAN  # noqa: E402
 
 
@@ -32,6 +32,10 @@ async def _first_revision_id(client: AsyncClient, wf: dict) -> _uuid.UUID:
     r = await client.get(f"/v1/workflows/{wf['id']}/revisions")
     revs = r.json()
     return _uuid.UUID(min(revs, key=lambda x: x["increment"])["id"])
+
+
+async def _project_labels(session: AsyncSession) -> list[models.Label]:
+    return await crud.upsert_labels(session, [schemas.Label(key=crud.PROJECT_ID_LABEL_KEY, value="test-id")])
 
 
 # ============================================================
@@ -226,7 +230,7 @@ async def test_get_workflow_runs(session: AsyncSession, client: AsyncClient):
     wf = _r.json()
     rev_id = await _first_revision_id(client, wf)
     for _ in range(3):
-        session.add(models.WorkflowRun(workflow_revision_id=rev_id))
+        session.add(models.WorkflowRun(labels=await _project_labels(session), workflow_revision_id=rev_id))
     await session.commit()
 
     response = await client.get("/v1/workflow-runs")
@@ -266,8 +270,16 @@ async def test_get_workflow_runs_filter_by_workflow_id(session: AsyncSession, cl
     assert _r.status_code == 201, _r.text
 
     wf2 = _r.json()
-    session.add(models.WorkflowRun(workflow_revision_id=await _first_revision_id(client, wf1)))
-    session.add(models.WorkflowRun(workflow_revision_id=await _first_revision_id(client, wf2)))
+    session.add(
+        models.WorkflowRun(
+            labels=await _project_labels(session), workflow_revision_id=await _first_revision_id(client, wf1)
+        )
+    )
+    session.add(
+        models.WorkflowRun(
+            labels=await _project_labels(session), workflow_revision_id=await _first_revision_id(client, wf2)
+        )
+    )
     await session.commit()
 
     response = await client.get(f"/v1/workflow-runs?workflow_id={wf1['id']}")
@@ -302,8 +314,12 @@ async def test_get_workflow_runs_filter_by_workflow_id_and_increment(session: As
     # Look up the revision id for increment=2 separately.
     _r = await client.get(f"/v1/workflows/{wf['id']}/revisions/2")
     rev2_id = _uuid.UUID(_r.json()["id"])
-    session.add(models.WorkflowRun(workflow_revision_id=await _first_revision_id(client, wf)))
-    session.add(models.WorkflowRun(workflow_revision_id=rev2_id))
+    session.add(
+        models.WorkflowRun(
+            labels=await _project_labels(session), workflow_revision_id=await _first_revision_id(client, wf)
+        )
+    )
+    session.add(models.WorkflowRun(labels=await _project_labels(session), workflow_revision_id=rev2_id))
     await session.commit()
 
     response = await client.get(f"/v1/workflow-runs?workflow_id={wf['id']}&workflow_increment=2")
@@ -335,7 +351,9 @@ async def test_get_workflow_run_by_id(session: AsyncSession, client: AsyncClient
     assert _r.status_code == 201, _r.text
 
     wf = _r.json()
-    run = models.WorkflowRun(workflow_revision_id=await _first_revision_id(client, wf))
+    run = models.WorkflowRun(
+        labels=await _project_labels(session), workflow_revision_id=await _first_revision_id(client, wf)
+    )
     session.add(run)
     await session.commit()
     await session.refresh(run)
@@ -377,6 +395,7 @@ async def test_cancel_workflow_run(session: AsyncSession, client: AsyncClient):
 
     wf = _r.json()
     run = models.WorkflowRun(
+        labels=await _project_labels(session),
         workflow_revision_id=await _first_revision_id(client, wf),
         external_id="test-external-id",
         lifecycle_status=schemas.WorkflowRunStatus.RUNNING,
@@ -418,6 +437,7 @@ async def test_retry_workflow_run(session: AsyncSession, client: AsyncClient):
     wf = _r.json()
     rev_id = await _first_revision_id(client, wf)
     workflow_run = models.WorkflowRun(
+        labels=await _project_labels(session),
         workflow_revision_id=rev_id,
         lifecycle_status=schemas.WorkflowRunStatus.ERROR,
         external_id="retry-external-id",
@@ -503,6 +523,7 @@ async def test_get_workflow_run_task_runs(session: AsyncSession, client: AsyncCl
     await session.refresh(task)
 
     run = models.WorkflowRun(
+        labels=await _project_labels(session),
         workflow_revision_id=rev_id,
         lifecycle_status=schemas.WorkflowRunStatus.COMPLETED,
         external_id="test-external-id",
@@ -553,6 +574,7 @@ async def test_get_workflow_run_task_runs_filter_by_title(session: AsyncSession,
     await session.refresh(t2)
 
     run = models.WorkflowRun(
+        labels=await _project_labels(session),
         workflow_revision_id=rev_id,
         lifecycle_status=schemas.WorkflowRunStatus.COMPLETED,
         external_id="test-external-id",
@@ -603,7 +625,7 @@ async def test_get_task_run(session: AsyncSession, client: AsyncClient):
     await session.commit()
     await session.refresh(task)
 
-    run = models.WorkflowRun(workflow_revision_id=rev_id)
+    run = models.WorkflowRun(labels=await _project_labels(session), workflow_revision_id=rev_id)
     session.add(run)
     await session.commit()
     await session.refresh(run)
@@ -637,7 +659,9 @@ async def test_get_task_run_not_found(session: AsyncSession, client: AsyncClient
     assert _r.status_code == 201, _r.text
 
     wf = _r.json()
-    run = models.WorkflowRun(workflow_revision_id=await _first_revision_id(client, wf))
+    run = models.WorkflowRun(
+        labels=await _project_labels(session), workflow_revision_id=await _first_revision_id(client, wf)
+    )
     session.add(run)
     await session.commit()
     await session.refresh(run)
@@ -663,7 +687,9 @@ async def test_get_task_run_logs_not_found(session: AsyncSession, client: AsyncC
     assert _r.status_code == 201, _r.text
 
     wf = _r.json()
-    run = models.WorkflowRun(workflow_revision_id=await _first_revision_id(client, wf))
+    run = models.WorkflowRun(
+        labels=await _project_labels(session), workflow_revision_id=await _first_revision_id(client, wf)
+    )
     session.add(run)
     await session.commit()
     await session.refresh(run)
@@ -695,7 +721,7 @@ async def test_get_task_run_logs(session: AsyncSession, client: AsyncClient):
     await session.commit()
     await session.refresh(task)
 
-    run = models.WorkflowRun(workflow_revision_id=rev_id)
+    run = models.WorkflowRun(labels=await _project_labels(session), workflow_revision_id=rev_id)
     session.add(run)
     await session.commit()
     await session.refresh(run)
@@ -778,6 +804,7 @@ async def test_retry_workflow_run_from_any_status(
 
     wf = _r.json()
     run = models.WorkflowRun(
+        labels=await _project_labels(session),
         workflow_revision_id=await _first_revision_id(client, wf),
         external_id=external_id,
         lifecycle_status=initial_status,
@@ -833,6 +860,7 @@ async def test_cancel_workflow_run_from_any_status(
 
     wf = _r.json()
     run = models.WorkflowRun(
+        labels=await _project_labels(session),
         workflow_revision_id=await _first_revision_id(client, wf),
         external_id="test-external-id" if expect_external_id else None,
         lifecycle_status=initial_status,
@@ -914,11 +942,13 @@ async def test_task_run_belongs_to_correct_workflow_run(session: AsyncSession, c
     await session.refresh(task)
 
     r1 = models.WorkflowRun(
+        labels=await _project_labels(session),
         workflow_revision_id=rev_id,
         lifecycle_status=schemas.WorkflowRunStatus.COMPLETED,
         external_id="run1",
     )
     r2 = models.WorkflowRun(
+        labels=await _project_labels(session),
         workflow_revision_id=rev_id,
         lifecycle_status=schemas.WorkflowRunStatus.COMPLETED,
         external_id="run2",
@@ -971,14 +1001,14 @@ async def test_get_workflow_run_with_labels(session: AsyncSession, client: Async
     session.add_all([l1, l2])
     await session.commit()
 
-    run.labels = [l1, l2]
+    run.labels = [l1, l2, *await _project_labels(session)]
     await session.commit()
     await session.refresh(run)
 
     response = await client.get(f"/v1/workflow-runs/{run.id}")
     data = response.json()
     assert response.status_code == 200
-    assert len(data["labels"]) == 2
+    assert len(data["labels"]) == 3
     label_dict = {label["key"]: label["value"] for label in data["labels"]}
     assert label_dict["env"] == "prod"
     assert label_dict["team"] == "ml"
@@ -1008,6 +1038,7 @@ async def test_get_workflow_runs_with_status_filter(session: AsyncSession, clien
     ]:
         session.add(
             models.WorkflowRun(
+                labels=await _project_labels(session),
                 workflow_revision_id=rev_id,
                 lifecycle_status=status,
                 external_id=f"ext-{status.value}",
@@ -1044,7 +1075,7 @@ async def test_task_run_lifecycle_status(session: AsyncSession, client: AsyncCli
     await session.commit()
     await session.refresh(task)
 
-    run = models.WorkflowRun(workflow_revision_id=rev_id)
+    run = models.WorkflowRun(labels=await _project_labels(session), workflow_revision_id=rev_id)
     session.add(run)
     await session.commit()
     await session.refresh(run)

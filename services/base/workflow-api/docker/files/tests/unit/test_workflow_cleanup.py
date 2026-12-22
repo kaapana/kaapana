@@ -192,7 +192,7 @@ async def _make_workflow_and_run(
     policy: schemas.CleanupPolicy = schemas.CleanupPolicy.ON_SUCCESS,
     lifecycle: schemas.WorkflowRunStatus = schemas.WorkflowRunStatus.RUNNING,
     external_id: str | None = "test-extid::run-1",
-    project_id: str | None = "proj-123",
+    project_id: str | None = "test-id",
 ) -> models.WorkflowRun:
     revision = await _ensure_workflow(session)
     labels = [await _project_label(session, project_id)] if project_id is not None else []

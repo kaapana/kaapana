@@ -55,6 +55,7 @@ export default defineConfig(() => ({
       ? {
           '/workflow-api': {
             target: workflowApiTarget,
+            headers: { Project: JSON.stringify({ id: 'dev-project', name: 'dev-project' }) },
             rewrite: (path: string) => path.replace(/^\/workflow-api/, ''),
           },
         }

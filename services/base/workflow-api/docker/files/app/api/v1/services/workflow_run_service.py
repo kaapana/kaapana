@@ -216,14 +216,21 @@ async def _run_cleanup(workflow_run_id: int) -> None:
         logger.exception(f"Unexpected error while opening session for cleanup of run {workflow_run_id}")
 
 
+async def require_run_in_project(db: AsyncSession, workflow_run_id: int, project_id: str) -> None:
+    """Raise NotFoundError if the run does not exist or belongs to another project."""
+    if not await crud.workflow_run_belongs_to_project(db, workflow_run_id, project_id):
+        raise NotFoundError("Workflow run not found")
+
+
 async def get_workflow_runs(
     db: AsyncSession,
+    project_id: str,
     workflow_id: Optional[uuid.UUID],
     workflow_increment: Optional[int],
     lifecycle_status: Optional[str] = None,
     cleanup_status: Optional[str] = None,
 ) -> List[schemas.WorkflowRun]:
-    """List workflow runs, optionally filtered by source workflow id and/or revision increment."""
+    """List the workflow runs of a project, optionally filtered by source workflow id and/or revision increment."""
     filters: dict[str, Any] = {}
     if workflow_id:
         filters["workflow_revision.workflow_id"] = workflow_id
@@ -234,7 +241,7 @@ async def get_workflow_runs(
     if cleanup_status:
         filters["cleanup_status"] = schemas.CleanupStatus(cleanup_status)
 
-    db_runs: List[models.WorkflowRun] = await crud.get_workflow_runs(db, filters=filters)
+    db_runs: List[models.WorkflowRun] = await crud.get_workflow_runs(db, project_id, filters=filters)
     if not db_runs:
         logger.warning(f"No workflow runs found for {filters=}")
         return []

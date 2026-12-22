@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple, Type
 
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import Select, delete, select, text, update
+from sqlalchemy import ColumnElement, Select, and_, delete, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -346,8 +346,20 @@ async def get_active_workflow_runs(
     return list(result.scalars().all())
 
 
+def _belongs_to_project(project_id: str) -> ColumnElement[bool]:
+    return models.WorkflowRun.labels.any(
+        and_(models.Label.key == PROJECT_ID_LABEL_KEY, models.Label.value == project_id)
+    )
+
+
+async def workflow_run_belongs_to_project(db: AsyncSession, run_id: int, project_id: str) -> bool:
+    query = select(models.WorkflowRun.id).where(models.WorkflowRun.id == run_id, _belongs_to_project(project_id))
+    return await db.scalar(query) is not None
+
+
 async def get_workflow_runs(
     db: AsyncSession,
+    project_id: str,
     filters: Optional[Dict[str, Any]] = None,
     order_by: Optional[Any] = None,
     skip: int = 0,
@@ -360,7 +372,7 @@ async def get_workflow_runs(
         order_by=order_by or models.WorkflowRun.id.desc(),
         skip=skip,
         limit=limit,
-    )
+    ).where(_belongs_to_project(project_id))
 
     result = await db.execute(query)
     return list(result.scalars().all())

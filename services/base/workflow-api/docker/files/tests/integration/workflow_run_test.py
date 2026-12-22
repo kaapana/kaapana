@@ -35,7 +35,7 @@ async def test_create_and_get_workflow_run():
     assert run.workflow.increment == wf.increment
 
     # fetch all runs
-    async with httpx.AsyncClient(base_url=API_BASE_URL) as client:
+    async with httpx.AsyncClient(base_url=API_BASE_URL, headers=common.PROJECT_HEADERS) as client:
         print(f"type of title {wf.title=} is {type(wf.title)}")
         runs = await client.get("/workflow-runs", params={"workflow_title": wf.title})
         assert runs.status_code == 200
@@ -58,7 +58,7 @@ async def test_get_workflow_run_by_id():
         workflow=schemas.WorkflowRef(id=wf.id, increment=wf.increment),
         labels=[schemas.Label(key="test", value="true")],
     )
-    async with httpx.AsyncClient(base_url=API_BASE_URL) as client:
+    async with httpx.AsyncClient(base_url=API_BASE_URL, headers=common.PROJECT_HEADERS) as client:
         create_resp = await client.post("/workflow-runs", json=new_run.model_dump())
         assert create_resp.status_code == 201
         run = schemas.WorkflowRun(**create_resp.json())
@@ -87,7 +87,7 @@ async def test_cancel_workflow_run():
         workflow=schemas.WorkflowRef(id=wf.id, increment=wf.increment),
         labels=[schemas.Label(key="test", value="true")],
     )
-    async with httpx.AsyncClient(base_url=API_BASE_URL) as client:
+    async with httpx.AsyncClient(base_url=API_BASE_URL, headers=common.PROJECT_HEADERS) as client:
         create_resp = await client.post("/workflow-runs", json=new_run.model_dump())
         run = schemas.WorkflowRun(**create_resp.json())
 
@@ -113,7 +113,7 @@ async def test_get_workflow_run_task_runs():
         labels=[schemas.Label(key="test", value="true")],
     )
 
-    async with httpx.AsyncClient(base_url=API_BASE_URL) as client:
+    async with httpx.AsyncClient(base_url=API_BASE_URL, headers=common.PROJECT_HEADERS) as client:
         # create and get the workflow run
         create_resp = await client.post("/workflow-runs", json=new_run.model_dump())
         assert create_resp.status_code == 201
@@ -139,7 +139,7 @@ async def test_get_workflow_runs_perf_under_200ms():
     """
     Measure GET /workflow-runs with limit=100 and ensure response time is under 200ms
     """
-    async with httpx.AsyncClient(base_url=API_BASE_URL, timeout=5.0) as client:
+    async with httpx.AsyncClient(base_url=API_BASE_URL, headers=common.PROJECT_HEADERS, timeout=5.0) as client:
         import time
 
         start = time.perf_counter()

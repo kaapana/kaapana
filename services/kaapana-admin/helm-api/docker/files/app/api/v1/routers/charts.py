@@ -1,12 +1,10 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, Form, UploadFile, status
-from sqlalchemy.ext.asyncio import AsyncSession
+from fastapi import APIRouter, File, Form, UploadFile, status
 
 from app.api.v1.services import chart_service
 from app.config import settings
-from app.dependencies import get_db, get_helm
-from app.helm import Helm
+from app.dependencies import Database, HelmClient
 from app.schemas import ChartId, ErrorDetail, RegisteredChart
 
 router = APIRouter(tags=["Charts"])
@@ -19,8 +17,6 @@ ChartFile = Annotated[
     UploadFile,
     File(description="A tar.gz file that holds exactly `helm-chart-content.json` and the `chart/` folder at its root."),
 ]
-Database = Annotated[AsyncSession, Depends(get_db)]
-HelmClient = Annotated[Helm, Depends(get_helm)]
 
 CHART_NOT_FOUND = {"model": ErrorDetail, "description": "No chart with this id is registered."}
 DATABASE_UNREACHABLE = {"model": ErrorDetail, "description": "The database does not answer."}

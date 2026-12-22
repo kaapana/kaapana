@@ -4,19 +4,16 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID, uuid4
 
-import yaml
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import crud
 from app.aii import Aii, AiiError, AiiProject
 from app.api.v1.services import release_validation
-from app.api.v1.services.chart_validation import CHART_FOLDER_NAME, unpack_chart_file
 from app.api.v1.services.errors import (
     ChartNotRegisteredError,
     ConflictError,
     InstallFailedError,
-    InvalidChartError,
     InvalidObjectError,
     InvalidReleaseError,
     ProjectArchivedError,
@@ -26,10 +23,13 @@ from app.api.v1.services.errors import (
     UpstreamError,
 )
 from app.helm import Helm, HelmError, HelmFailureReason
+from app.helm_values import ProjectValues, ReleaseValues, build_values, write_values_file
 from app.models import Release as ReleaseRow
-from app.schemas import HelmChartContent, ParameterValue, Release, ReleaseCreate
+from app.schemas import HelmChartContent, Release, ReleaseCreate
+from app.utils.chart_files import CHART_FOLDER_NAME, unpack_chart_file
+from app.utils.tar_files import InvalidTarFileError
 
-VALUES_FILE_NAME = "release-values.yaml"
+# Helm allows 53 characters for the name of a release. The hyphen and the part of the release id need 9 of them.
 MAX_CHART_NAME_LENGTH = 44
 
 
@@ -48,36 +48,24 @@ async def install_release(db: AsyncSession, helm: Helm, aii: Aii, request: Relea
     await _release_connection(db)
 
     namespace = await _get_namespace(aii, request)
-    release_id = uuid4()
-    helm_release_name = _helm_release_name(content.name, release_id)
-    values = _build_values(chart_values, release_id, request, namespace)
+    release = _new_release(request, content, namespace)
+    values = build_values(
+        chart_values,
+        ReleaseValues(id=str(release.id), name=release.name),
+        ProjectValues(id=str(release.project_id), namespace=release.namespace),
+    )
 
     with tempfile.TemporaryDirectory() as temp_dir:
         unpack_dir = Path(temp_dir)
-        try:
-            await asyncio.to_thread(unpack_chart_file, chart_archive, unpack_dir)
-        except InvalidChartError as error:
-            raise StoredChartError(request.chart_id, str(error)) from None
+        await _unpack(request.chart_id, chart_archive, unpack_dir)
         chart_dir = unpack_dir / CHART_FOLDER_NAME
-        values_file = unpack_dir / VALUES_FILE_NAME
-        values_file.write_text(yaml.safe_dump(values))
+        values_file = write_values_file(unpack_dir, values)
 
-        await _dry_run(helm, helm_release_name, chart_dir, namespace, values_file)
-        release = ReleaseRow(
-            id=release_id,
-            chart_id=request.chart_id,
-            name=request.name,
-            helm_release_name=helm_release_name,
-            namespace=namespace,
-            parameters=request.parameters,
-            installed_at=datetime.now(UTC),
-            project_id=request.project_id,
-            multi_deployable=content.multi_deployable,
-        )
+        await _dry_run(helm, release, chart_dir, values_file)
         await _store(db, release)
         await _install(db, helm, release, chart_dir, values_file)
 
-    return _to_release(release)
+    return Release.model_validate(release, from_attributes=True)
 
 
 async def _release_connection(db: AsyncSession) -> None:
@@ -100,33 +88,31 @@ def _helm_release_name(content_name: str, release_id: UUID) -> str:
     return f"{content_name[:MAX_CHART_NAME_LENGTH].rstrip('-')}-{release_id.hex[:8]}"
 
 
-def _build_values(
-    chart_values: dict[str, ParameterValue], release_id: UUID, request: ReleaseCreate, namespace: str
-) -> dict:
-    values: dict = {}
-    for dotted_path, value in chart_values.items():
-        *parents, key = dotted_path.split(".")
-        node = values
-        for parent in parents:
-            if not isinstance(node.get(parent), dict):
-                node[parent] = {}
-            node = node[parent]
-        node[key] = value
-
-    platform_values = {
-        "release": {"id": str(release_id), "name": request.name},
-        "project": {"id": str(request.project_id), "namespace": namespace},
-    }
-    values["global"] = {
-        **(values["global"] if isinstance(values.get("global"), dict) else {}),
-        "kaapana": platform_values,
-    }
-    return values
+def _new_release(request: ReleaseCreate, content: HelmChartContent, namespace: str) -> ReleaseRow:
+    release_id = uuid4()
+    return ReleaseRow(
+        id=release_id,
+        chart_id=request.chart_id,
+        name=request.name,
+        helm_release_name=_helm_release_name(content.name, release_id),
+        namespace=namespace,
+        parameters=request.parameters,
+        installed_at=datetime.now(UTC),
+        project_id=request.project_id,
+        multi_deployable=content.multi_deployable,
+    )
 
 
-async def _dry_run(helm: Helm, helm_release_name: str, chart_dir: Path, namespace: str, values_file: Path) -> None:
+async def _unpack(chart_id: str, chart_archive: bytes, unpack_dir: Path) -> None:
     try:
-        dry_run = await helm.dry_run(helm_release_name, chart_dir, namespace, values_file=values_file)
+        await asyncio.to_thread(unpack_chart_file, chart_archive, unpack_dir)
+    except InvalidTarFileError as error:
+        raise StoredChartError(chart_id, str(error)) from None
+
+
+async def _dry_run(helm: Helm, release: ReleaseRow, chart_dir: Path, values_file: Path) -> None:
+    try:
+        dry_run = await helm.dry_run(release.helm_release_name, chart_dir, release.namespace, values_file=values_file)
     except HelmError as error:
         raise UpstreamError(f"helm cannot run the dry run: {error}") from None
     if dry_run.ok:
@@ -190,16 +176,3 @@ async def _is_unknown_to_helm(helm: Helm, release: ReleaseRow) -> bool:
 
 def _without_path(message: str, unpack_dir: Path) -> str:
     return message.replace(f"{unpack_dir}/", "")
-
-
-def _to_release(release: ReleaseRow) -> Release:
-    return Release(
-        id=release.id,
-        chart_id=release.chart_id,
-        name=release.name,
-        helm_release_name=release.helm_release_name,
-        namespace=release.namespace,
-        parameters=release.parameters,
-        installed_at=release.installed_at,
-        project_id=release.project_id,
-    )

@@ -3152,27 +3152,36 @@ function check_system() {
 }
 
 function mask_secrets {
-    # Copies stdin to stdout line by line, with <masked> in place of: the value of a variable,
-    # key or flag whose name contains pass, secret, token, credential or key(s) (not followed by
-    # a letter, so keycloak names stay readable), the password inside a URL, and the value of -p
-    # (the password flag of kaapanactl and of helm/docker login). A value is masked to the end
-    # of the line when its name starts the line, else one word. kubectl describe prints each
-    # container argument on its own line, and the further lines of a multi-line env value
-    # deeper indented without the name: a secret flag alone on its line masks the next argument
-    # at its indentation, and the further lines of a masked value are dropped.
+    # Copies stdin to stdout and replaces secret values with <masked>.
+
+    # The letter check after "key" keeps keycloak names readable.
     local name='[A-Za-z0-9_.-]*(pass[A-Za-z0-9_.-]*|secret[A-Za-z0-9_.-]*|token[A-Za-z0-9_.-]*|credential[A-Za-z0-9_.-]*|keys?([0-9_.-][A-Za-z0-9_.-]*)?)'
     local start='(^|[^A-Za-z0-9_.-])'
     local flag="[[:space:]]*(-${name}|-p)[[:space:]]*"
-    sed -u -E \
-        -e 's#([A-Za-z][A-Za-z0-9+.-]*://[^/:@[:space:]]*):[^@[:space:]]*@#\1:<masked>@#g' \
-        -e "s/${start}(${name})=(\"[^\"]*\"?|'[^']*'?|[^[:space:]]+)/\1\2=<masked>/gI" \
-        -e "s/(^|[[:space:]])(-${name})([[:space:]]+)[^[:space:]]+/\1\2\5<masked>/gI" \
-        -e "s/(^|[[:space:]])-p([[:space:]]+)[^[:space:]]+/\1-p\2<masked>/g" \
-        -e "s/(\\\\?[\"'])(${name})\1(:[[:space:]]*)[^[:space:]].*/\1\2\1\5<masked>/I" \
+    local -a rules=(
+        # URL password: postgresql://kaapana:<masked>@postgres:5432/db
+        -e 's#([A-Za-z][A-Za-z0-9+.-]*://[^/:@[:space:]]*):[^@[:space:]]*@#\1:<masked>@#g'
+
+        # Name with "=": --secret=<masked>
+        -e "s/${start}(${name})=(\"[^\"]*\"?|'[^']*'?|[^[:space:]]+)/\1\2=<masked>/gI"
+
+        # Flag with a space: --password <masked>
+        -e "s/(^|[[:space:]])(-${name})([[:space:]]+)[^[:space:]]+/\1\2\5<masked>/gI"
+
+        # Password flag of kaapanactl and helm login: -p <masked>
+        -e "s/(^|[[:space:]])-p([[:space:]]+)[^[:space:]]+/\1-p\2<masked>/g"
+
+        # JSON, masked to the end of the line: "password": <masked>
+        -e "s/(\\\\?[\"'])(${name})\1(:[[:space:]]*)[^[:space:]].*/\1\2\1\5<masked>/I"
+
+        # Name with ":". Masks the whole value at the line start, else one word.
+        # Lines that only name the source of a value are kept.
         -e "/<set to the key '[^']*' (in secret|of config map) '[^']*'>/! {
                 s/^([[:space:]]*)(${name}):([[:space:]]+)[^[:space:]].*/\1\2:\5<masked>/I
                 s/([^A-Za-z0-9_.-])(${name}):([[:space:]]+)[^[:space:]]+/\1\2:\5<masked>/gI
-            }" \
+            }"
+
+        # Multi-line value, e.g. a private key: drops the deeper indented lines after a masked line.
         -e "/^[[:space:]]*${name}:[[:space:]]+<masked>$/I {
                 t more
                 :more
@@ -3181,13 +3190,17 @@ function mask_secrets {
                 t more
                 P
                 D
-            }" \
+            }"
+
+        # Flag alone on its line: masks the next line, where kubectl describe prints the value.
         -e "/^${flag}$/I {
                 \$!N
                 /\n${flag}$/I! s/^([[:space:]]*)(-[^\n]*\n)\1[^[:space:]].*/\1\2\1<masked>/
                 P
                 D
             }"
+    )
+    sed -u -E "${rules[@]}"
 }
 
 function create_report {

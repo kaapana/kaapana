@@ -2,7 +2,7 @@ import pytest
 from alembic import command
 from app.config import settings
 from app.models import Base
-from sqlalchemy import UniqueConstraint, create_engine, inspect
+from sqlalchemy import create_engine, inspect
 
 
 def _tables_in_database(path):
@@ -33,12 +33,7 @@ def _tables_of_the_models():
             "foreign_keys": {
                 ((key.parent.name,), key.column.table.name, (key.column.name,)) for key in table.foreign_keys
             },
-            "unique": {(column.name,) for column in table.columns if column.unique}
-            | {
-                tuple(column.name for column in constraint.columns)
-                for constraint in table.constraints
-                if isinstance(constraint, UniqueConstraint) and len(constraint.columns) > 1
-            },
+            "unique": {(column.name,) for column in table.columns if column.unique},
         }
         for table in Base.metadata.sorted_tables
     }

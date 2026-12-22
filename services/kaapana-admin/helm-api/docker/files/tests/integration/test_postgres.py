@@ -67,16 +67,16 @@ def _chart(chart_id="jupyterlab"):
     return Chart(id=chart_id, name="jupyterlab", version="4.3.0", content={}, chart_archive=b"archive")
 
 
-def _release(chart_id="jupyterlab", helm_release_name="jupyterlab-1", name="My notebook", project_id=None):
+def _release(chart_id="jupyterlab", helm_release_name="jupyterlab-1"):
     return Release(
         id=uuid4(),
         chart_id=chart_id,
-        name=name,
+        name="My notebook",
         helm_release_name=helm_release_name,
         namespace="project-a",
         parameters={},
         installed_at=datetime.now(UTC),
-        project_id=project_id or uuid4(),
+        project_id=uuid4(),
     )
 
 
@@ -141,17 +141,6 @@ async def test_two_releases_cannot_share_a_helm_release_name(database):
 
     with pytest.raises(IntegrityError):
         await _store(database, _release())
-
-
-async def test_two_releases_of_a_project_cannot_share_a_name(database):
-    project_id = uuid4()
-    await _store(database, _chart())
-    await _store(database, _release(helm_release_name="jupyterlab-1", project_id=project_id))
-
-    with pytest.raises(IntegrityError):
-        await _store(database, _release(helm_release_name="jupyterlab-2", project_id=project_id))
-
-    await _store(database, _release(helm_release_name="jupyterlab-3"))
 
 
 async def test_a_release_keeps_the_reason_of_a_failure(database):
@@ -289,15 +278,15 @@ async def test_a_release_is_installed_and_stored(client, database):
     assert stored.failure_reason is None
 
 
-async def test_installs_with_one_name_at_the_same_time_store_one_release(client, database):
+async def test_installs_with_one_name_at_the_same_time_are_all_stored(client, database):
     await register(client, pack_folder())
     project_id = uuid4()
 
     responses = await asyncio.gather(*(_install(client, project_id=project_id) for _ in range(5)))
 
-    assert sorted(response.status_code for response in responses) == [201, 409, 409, 409, 409]
+    assert [response.status_code for response in responses] == [201] * 5
     async with database() as db:
-        assert await db.scalar(select(func.count()).select_from(Release)) == 1
+        assert await db.scalar(select(func.count()).select_from(Release)) == 5
 
 
 async def test_a_chart_that_is_not_multi_deployable_is_installed_once_in_a_project(client, database):

@@ -49,11 +49,6 @@ class ReleaseLimitReachedError(ConflictError):
         )
 
 
-class ReleaseNameTakenError(ConflictError):
-    def __init__(self, name: str):
-        super().__init__(f"The project has a release with the name '{name}' already.")
-
-
 class ProjectNotFoundError(NotFoundError):
     def __init__(self, project_id: object):
         super().__init__(f"No project with the id '{project_id}' exists.")

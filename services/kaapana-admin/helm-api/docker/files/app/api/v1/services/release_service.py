@@ -18,7 +18,6 @@ from app.api.v1.services.errors import (
     ProjectArchivedError,
     ProjectNotFoundError,
     ReleaseLimitReachedError,
-    ReleaseNameTakenError,
     UpstreamError,
 )
 from app.helm import Helm, HelmError
@@ -36,7 +35,7 @@ async def install_release(db: AsyncSession, helm: Helm, aii: Aii, request: Relea
     content = HelmChartContent.model_validate(chart.content)
     chart_archive = chart.chart_archive
 
-    await _check_limits(db, content, request.project_id, request.name)
+    await _check_limit(db, content, request.project_id)
     chart_values = release_validation.validate_parameters(content, request.parameters)
     await _release_connection(db)
 
@@ -86,11 +85,9 @@ async def _release_connection(db: AsyncSession) -> None:
     await db.rollback()
 
 
-async def _check_limits(db: AsyncSession, content: HelmChartContent, project_id: UUID, name: str) -> None:
+async def _check_limit(db: AsyncSession, content: HelmChartContent, project_id: UUID) -> None:
     if not content.multi_deployable and await crud.count_releases_of_content(db, project_id, content.name):
         raise ReleaseLimitReachedError(content.name)
-    if await crud.release_name_exists(db, project_id, name):
-        raise ReleaseNameTakenError(name)
 
 
 async def _get_namespace(aii: Aii, request: ReleaseCreate) -> str:
@@ -136,12 +133,10 @@ def _build_values(
 async def _store(db: AsyncSession, content: HelmChartContent, release: ReleaseRow) -> None:
     await crud.lock_project_content(db, release.project_id, content.name)
     try:
-        await _check_limits(db, content, release.project_id, release.name)
+        await _check_limit(db, content, release.project_id)
         await crud.create_release(db, release)
     except IntegrityError:
         await db.rollback()
-        if await crud.release_name_exists(db, release.project_id, release.name):
-            raise ReleaseNameTakenError(release.name) from None
         if await crud.get_chart(db, release.chart_id) is None:
             raise ChartNotRegisteredError(release.chart_id) from None
         raise

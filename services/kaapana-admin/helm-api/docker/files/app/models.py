@@ -1,7 +1,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import JSON, DateTime, ForeignKey, String, UniqueConstraint
+from sqlalchemy import JSON, DateTime, ForeignKey, String
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -35,11 +35,11 @@ class Release(Base):
     """
 
     __tablename__ = "releases"
-    __table_args__ = (UniqueConstraint("project_id", "name", name="uq_releases_project_id_name"),)
 
     id: Mapped[UUID] = mapped_column(primary_key=True)
     chart_id: Mapped[str] = mapped_column(ForeignKey("charts.id"))
-    # The user chooses the name. Only helm_release_name identifies the release in the cluster.
+    # The user chooses the name as a label, so several releases can have the same one. The id identifies the
+    # release in the Helm API, and helm_release_name identifies it in the cluster.
     name: Mapped[str]
     # Helm allows at most 53 characters for the name of a release.
     helm_release_name: Mapped[str] = mapped_column(String(53), unique=True)

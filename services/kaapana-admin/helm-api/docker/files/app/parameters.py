@@ -3,16 +3,19 @@ from collections.abc import Iterable
 from typing import Annotated, Any, Literal
 
 from pydantic import Field, TypeAdapter, ValidationError
-from pydantic_core import SchemaError
+from pydantic_core import ErrorDetails, SchemaError
 
 from app.schemas import (
-    BooleanParameter,
-    ChoiceParameter,
+    BooleanType,
+    ChoiceType,
     HelmChartContent,
-    IntegerParameter,
+    IntegerType,
+    ItemType,
+    ListParameter,
     ParameterDeclaration,
     ParameterValue,
     StringParameter,
+    StringType,
 )
 
 PLATFORM_VALUES_PATH = "global.kaapana"
@@ -67,30 +70,32 @@ def check_values(content: HelmChartContent, values: dict[str, ParameterValue]) -
     return chart_values
 
 
-def _value_type(parameter: ParameterDeclaration) -> Any:
+def _value_type(declaration: ParameterDeclaration | ItemType) -> Any:
     """Return the type that a value must have.
 
     The default of a parameter and the value of a request are checked with it, so both follow the same rules.
     """
-    match parameter:
-        case StringParameter(pattern=str(pattern)):
+    match declaration:
+        case ListParameter(items=items, required=required):
+            return Annotated[list[_value_type(items)], Field(min_length=1 if required else 0)]
+        case StringType(pattern=str(pattern)):
             return Annotated[str, Field(pattern=f"^(?:{pattern})$")]
         case StringParameter(required=True):
             return Annotated[str, Field(min_length=1)]
-        case StringParameter():
+        case StringType():
             return str
-        case IntegerParameter():
-            lowest, highest = _limits(parameter)
+        case IntegerType():
+            lowest, highest = _limits(declaration)
             return Annotated[int, Field(ge=lowest, le=highest)]
-        case ChoiceParameter(choices=choices):
+        case ChoiceType(choices=choices):
             return Literal[tuple(choice.value for choice in choices)]
-        case BooleanParameter():
+        case BooleanType():
             return bool
 
 
-def _limits(parameter: IntegerParameter) -> tuple[int, int]:
-    lowest = -MAX_INTEGER if parameter.minimum is None else max(parameter.minimum, -MAX_INTEGER)
-    highest = MAX_INTEGER if parameter.maximum is None else min(parameter.maximum, MAX_INTEGER)
+def _limits(item: IntegerType) -> tuple[int, int]:
+    lowest = -MAX_INTEGER if item.minimum is None else max(item.minimum, -MAX_INTEGER)
+    highest = MAX_INTEGER if item.maximum is None else min(item.maximum, MAX_INTEGER)
     return lowest, highest
 
 
@@ -98,31 +103,38 @@ def _value_problems(parameter: ParameterDeclaration, value: ParameterValue, name
     try:
         TypeAdapter(_value_type(parameter)).validate_python(value, strict=True)
     except ValidationError as error:
-        return [f"The {name} of the parameter '{parameter.key}' is not valid: {e['msg']}." for e in error.errors()]
+        return [
+            f"The {name} of the parameter '{parameter.key}' is not valid{_entry(field_error)}: {field_error['msg']}."
+            for field_error in error.errors()
+        ]
     return []
 
 
+def _entry(field_error: ErrorDetails) -> str:
+    return f" at entry {field_error['loc'][0] + 1}" if field_error["loc"] else ""
+
+
 def _rule_problems(parameter: ParameterDeclaration) -> list[str]:
-    match parameter:
-        case StringParameter(pattern=str()) if not _is_pattern_valid(parameter):
+    match parameter.items if isinstance(parameter, ListParameter) else parameter:
+        case StringType(pattern=str()) as item if not _is_pattern_valid(item):
             return [f"The pattern of the parameter '{parameter.key}' is not a regular expression that can be used."]
-        case IntegerParameter():
-            lowest, highest = _limits(parameter)
+        case IntegerType() as item:
+            lowest, highest = _limits(item)
             if lowest > highest:
                 return [f"The minimum and the maximum of the parameter '{parameter.key}' allow no value."]
-        case ChoiceParameter(choices=choices) if _duplicates(choice.value for choice in choices):
+        case ChoiceType(choices=choices) if _duplicates(choice.value for choice in choices):
             return [f"Several choices of the parameter '{parameter.key}' have the same value."]
     if parameter.default is None:
         return []
     return _value_problems(parameter, parameter.default, "default")
 
 
-def _is_pattern_valid(parameter: StringParameter) -> bool:
+def _is_pattern_valid(item: StringType) -> bool:
     # A pattern such as `a)|(b` is valid only inside the group that `_value_type` puts around it. It would then accept a
     # value that matches only in part.
     try:
-        TypeAdapter(Annotated[str, Field(pattern=parameter.pattern)])
-        TypeAdapter(_value_type(parameter))
+        TypeAdapter(Annotated[str, Field(pattern=item.pattern)])
+        TypeAdapter(_value_type(item))
     except SchemaError:
         return False
     return True
@@ -138,7 +150,12 @@ def _chart_value_problems(parameter: ParameterDeclaration, values_yaml: object) 
         if not isinstance(value, dict) or key not in value:
             return [f"{subject} does not exist in the values.yaml of the chart."]
         value = value[key]
-    if isinstance(value, dict | list):
+    # Helm does not compare the type of a new value with the type in the values.yaml. A template that expects a list
+    # would fail on a single value, and the other way round. An empty value has no type, so it is allowed.
+    if isinstance(parameter, ListParameter):
+        if value is not None and not isinstance(value, list):
+            return [f"{subject} is not a list in the values.yaml of the chart."]
+    elif isinstance(value, dict | list):
         return [f"{subject} is not a single value in the values.yaml of the chart."]
     return []
 

@@ -40,6 +40,8 @@ def accepts(parameter, value):
         {"type": "integer", "minimum": 2, "maximum": 2, "default": 2, "chart_value": "group.a"},
         {"type": "boolean", "default": False},
         {"type": "choice", "choices": CHOICES, "default": "large"},
+        {"type": "list", "items": {"type": "choice", "choices": CHOICES}, "default": ["large"], "chart_value": "items"},
+        {"type": "list", "items": {"type": "integer"}, "default": [], "chart_value": "empty"},
     ],
 )
 def test_a_declaration_that_can_be_used_is_accepted(parameter):
@@ -69,6 +71,14 @@ def test_a_declaration_that_can_be_used_is_accepted(parameter):
         ({"type": "integer", "default": MAX_INTEGER + 1}, "The default"),
         ({"type": "choice", "choices": CHOICES, "default": "medium"}, "The default"),
         ({"type": "choice", "choices": [CHOICES[0], CHOICES[0]]}, "Several choices"),
+        ({"type": "list", "items": {"type": "string"}}, "is not a list"),
+        ({"type": "list", "items": {"type": "string"}, "chart_value": "group"}, "is not a list"),
+        ({"type": "list", "items": {"type": "string", "pattern": "("}, "chart_value": "items"}, "The pattern"),
+        ({"type": "list", "items": {"type": "integer"}, "default": ["1"], "chart_value": "items"}, "The default"),
+        (
+            {"type": "list", "items": {"type": "string"}, "required": True, "default": [], "chart_value": "items"},
+            "The default",
+        ),
     ],
 )
 def test_a_declaration_that_cannot_be_used_is_refused(parameter, problem):
@@ -128,6 +138,19 @@ def test_all_problems_of_the_declarations_are_reported():
         ({"type": "boolean"}, 1, False),
         ({"type": "choice", "choices": CHOICES}, "small", True),
         ({"type": "choice", "choices": CHOICES}, "medium", False),
+        ({"type": "choice", "choices": CHOICES}, ["small"], False),
+        ({"type": "list", "items": {"type": "string"}}, ["b", "a", "b"], True),
+        ({"type": "list", "items": {"type": "string"}}, [], True),
+        ({"type": "list", "items": {"type": "string"}, "required": True}, [], False),
+        ({"type": "list", "items": {"type": "string"}}, "a", False),
+        ({"type": "list", "items": {"type": "string"}}, ["a", 1], False),
+        ({"type": "list", "items": {"type": "string", "pattern": "[a-z]+"}}, ["a", "1"], False),
+        ({"type": "list", "items": {"type": "integer", "maximum": 3}}, [1, 3], True),
+        ({"type": "list", "items": {"type": "integer", "maximum": 3}}, [1, 4], False),
+        ({"type": "list", "items": {"type": "integer"}}, [True], False),
+        ({"type": "list", "items": {"type": "boolean"}}, [True, False], True),
+        ({"type": "list", "items": {"type": "choice", "choices": CHOICES}}, ["small", "large"], True),
+        ({"type": "list", "items": {"type": "choice", "choices": CHOICES}}, ["small", "medium"], False),
     ],
 )
 def test_a_value_must_follow_the_rules_of_its_parameter(parameter, value, accepted):
@@ -166,6 +189,13 @@ def test_all_problems_of_the_values_are_reported():
         "The parameter 'p0' is required and has no value.",
         "The value of the parameter 'p1' is not valid: Input should be less than or equal to 64.",
     ]
+
+
+def test_a_wrong_entry_of_a_list_is_named():
+    parameters = content({"type": "list", "items": {"type": "integer"}, "chart_value": "items"})
+
+    with pytest.raises(InvalidParametersError, match="at entry 2: Input should be a valid integer"):
+        check_values(parameters, {"p0": [1, "2"]})
 
 
 @pytest.mark.parametrize("key", ["model_config", "_private", "model_dump", "with space"])

@@ -43,6 +43,9 @@ def test_a_content_without_parameters_is_valid():
         {"parameters": [_parameter(default=True)]},
         {"parameters": [_parameter(required="no")]},
         {"parameters": [_parameter(type="choice", choices=[])]},
+        {"parameters": [_parameter(type="list")]},
+        {"parameters": [_parameter(type="list", items={"type": "list", "items": {"type": "string"}})]},
+        {"parameters": [_parameter(type="list", items={"type": "string", "key": "a"})]},
     ],
     ids=[
         "unknown field",
@@ -56,6 +59,9 @@ def test_a_content_without_parameters_is_valid():
         "integer default as a boolean",
         "required as text",
         "choice without choices",
+        "list without a type for its entries",
+        "list of lists",
+        "unknown field in the type of the entries",
     ],
 )
 def test_a_content_that_breaks_the_format_is_rejected(changes):

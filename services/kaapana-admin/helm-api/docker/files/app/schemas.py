@@ -10,38 +10,22 @@ class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
-class ParameterBase(Strict):
-    key: str
-    label: str
-    description: str = ""
-    required: bool = Field(
-        False, description="A required parameter needs a value. It can be empty only if a pattern allows it."
-    )
-    chart_value: str = Field(
-        description="Dotted path of the chart value that receives the parameter. It must exist in the values.yaml of "
-        "the chart. It cannot be a chart value whose own name contains a dot."
-    )
-
-
-class StringParameter(ParameterBase):
+class StringType(Strict):
     type: Literal["string"]
-    default: str | None = None
     pattern: str | None = Field(
         None,
         description="Regular expression that the whole value must match, without lookarounds and backreferences.",
     )
 
 
-class IntegerParameter(ParameterBase):
+class IntegerType(Strict):
     type: Literal["integer"]
-    default: int | None = None
     minimum: int | None = None
     maximum: int | None = None
 
 
-class BooleanParameter(ParameterBase):
+class BooleanType(Strict):
     type: Literal["boolean"]
-    default: bool | None = None
 
 
 class Choice(Strict):
@@ -49,14 +33,57 @@ class Choice(Strict):
     label: str
 
 
-class ChoiceParameter(ParameterBase):
+class ChoiceType(Strict):
     type: Literal["choice"]
-    default: str | None = None
     choices: list[Choice] = Field(min_length=1)
 
 
+class ParameterBase(Strict):
+    key: str
+    label: str
+    description: str = ""
+    required: bool = Field(
+        False,
+        description="A required parameter needs a value. A text can be empty only if a pattern allows it, and a list "
+        "needs at least one entry.",
+    )
+    chart_value: str = Field(
+        description="Dotted path of the chart value that receives the parameter. It must exist in the values.yaml of "
+        "the chart. It cannot be a chart value whose own name contains a dot."
+    )
+
+
+class StringParameter(StringType, ParameterBase):
+    default: str | None = None
+
+
+class IntegerParameter(IntegerType, ParameterBase):
+    default: int | None = None
+
+
+class BooleanParameter(BooleanType, ParameterBase):
+    default: bool | None = None
+
+
+class ChoiceParameter(ChoiceType, ParameterBase):
+    default: str | None = None
+
+
+ItemType = Annotated[StringType | IntegerType | BooleanType | ChoiceType, Field(discriminator="type")]
+ItemValue = str | int | bool
+
+
+class ListParameter(ParameterBase):
+    """The value of the user replaces the whole list in the chart value."""
+
+    type: Literal["list"]
+    items: ItemType = Field(description="The type of every entry, with its rules.")
+    default: list[ItemValue] | None = None
+
+
 ParameterDeclaration = Annotated[
-    StringParameter | IntegerParameter | BooleanParameter | ChoiceParameter, Field(discriminator="type")
+    StringParameter | IntegerParameter | BooleanParameter | ChoiceParameter | ListParameter,
+    Field(discriminator="type"),
 ]
 
 
@@ -87,7 +114,7 @@ class ErrorDetail(Strict):
     detail: str
 
 
-ParameterValue = str | int | bool
+ParameterValue = ItemValue | list[ItemValue]
 
 ChartId = Annotated[str, Field(max_length=253, pattern=r"^[a-z0-9][a-z0-9._-]*$")]
 

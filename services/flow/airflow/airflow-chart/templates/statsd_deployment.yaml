@@ -50,11 +50,14 @@ spec:
           - --statsd.mapping-config=/tmp/statsd_mapping.yaml
           - --web.listen-address=:9102
           - --statsd.listen-udp=:8125
+        env:
+        - name: GOMEMLIMIT
+          value: "100MiB"
         resources:
           requests:
-            memory: 50Mi
+            memory: 64Mi
           limits:
-            memory: 50Mi
+            memory: 128Mi
         volumeMounts:
         - name: airflow-statsd-config
           mountPath: /tmp/statsd_mapping.yaml

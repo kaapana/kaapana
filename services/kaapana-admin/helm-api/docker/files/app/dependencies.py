@@ -1,5 +1,7 @@
 from collections.abc import AsyncGenerator
+from typing import Annotated
 
+from fastapi import Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.aii import Aii
@@ -31,3 +33,8 @@ def get_aii() -> Aii:
     The AII client does not read the settings itself, so the address is passed on here.
     """
     return Aii(settings.AII_SERVICE_URL)
+
+
+Database = Annotated[AsyncSession, Depends(get_db)]
+HelmClient = Annotated[Helm, Depends(get_helm)]
+AiiClient = Annotated[Aii, Depends(get_aii)]

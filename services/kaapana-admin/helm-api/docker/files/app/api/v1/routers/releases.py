@@ -1,19 +1,10 @@
-from typing import Annotated
+from fastapi import APIRouter, status
 
-from fastapi import APIRouter, Depends, status
-from sqlalchemy.ext.asyncio import AsyncSession
-
-from app.aii import Aii
 from app.api.v1.services import release_service
-from app.dependencies import get_aii, get_db, get_helm
-from app.helm import Helm
+from app.dependencies import AiiClient, Database, HelmClient
 from app.schemas import ErrorDetail, Release, ReleaseCreate
 
 router = APIRouter(tags=["Releases"])
-
-Database = Annotated[AsyncSession, Depends(get_db)]
-HelmClient = Annotated[Helm, Depends(get_helm)]
-AiiClient = Annotated[Aii, Depends(get_aii)]
 
 
 @router.post(

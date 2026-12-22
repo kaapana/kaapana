@@ -5,13 +5,11 @@ import yaml
 from pydantic import ValidationError
 
 from app.api.v1.services.errors import InvalidChartError
-from app.config import settings
 from app.helm import Helm
 from app.schemas import HelmChartContent
-from app.utils.tar_files import InvalidTarFileError, unpack_tar_gz
+from app.utils.chart_files import CHART_FOLDER_NAME, CONTENT_FILE_NAME, unpack_chart_file
+from app.utils.tar_files import InvalidTarFileError
 
-CONTENT_FILE_NAME = "helm-chart-content.json"
-CHART_FOLDER_NAME = "chart"
 VALUES_FILE_NAME = "values.yaml"
 
 
@@ -20,26 +18,16 @@ async def validate_chart_file(chart_bytes: bytes, helm: Helm) -> HelmChartConten
         unpack_dir = Path(temp_dir)
         chart_dir = unpack_dir / CHART_FOLDER_NAME
 
-        unpack_chart_file(chart_bytes, unpack_dir)
+        try:
+            unpack_chart_file(chart_bytes, unpack_dir)
+        except InvalidTarFileError as error:
+            raise InvalidChartError(str(error)) from None
         _check_root_entries(unpack_dir)
         chart_content = _read_content_file(unpack_dir / CONTENT_FILE_NAME)
         _check_parameters(chart_content, chart_dir)
         await _lint(helm, chart_dir)
 
     return chart_content
-
-
-def unpack_chart_file(chart_bytes: bytes, unpack_dir: Path) -> None:
-    try:
-        unpack_tar_gz(
-            chart_bytes,
-            unpack_dir,
-            max_file_bytes=settings.MAX_CHART_FILE_BYTES,
-            max_unpacked_bytes=settings.MAX_UNPACKED_CHART_BYTES,
-            max_entries=settings.MAX_CHART_FILE_ENTRIES,
-        )
-    except InvalidTarFileError as error:
-        raise InvalidChartError(str(error)) from None
 
 
 def _check_root_entries(unpack_dir: Path) -> None:

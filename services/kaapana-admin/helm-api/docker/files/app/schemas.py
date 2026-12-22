@@ -105,4 +105,3 @@ class Release(Strict):
     parameters: dict[str, ParameterValue]
     installed_at: datetime = Field(description="The time of the install request.")
     project_id: UUID
-    failure_reason: str | None = Field(None, description="The message of helm if it did not install the release.")

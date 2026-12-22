@@ -49,6 +49,14 @@ class ReleaseLimitReachedError(ConflictError):
         )
 
 
+class InstallFailedError(UpstreamError):
+    def __init__(self, release_id: object, message: str):
+        super().__init__(
+            f"The install of the release '{release_id}' failed. Objects of it can exist in the cluster, so the "
+            f"release stays stored until you uninstall it.\n{message}"
+        )
+
+
 class ProjectNotFoundError(NotFoundError):
     def __init__(self, project_id: object):
         super().__init__(f"No project with the id '{project_id}' exists.")

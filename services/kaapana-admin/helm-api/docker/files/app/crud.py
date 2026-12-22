@@ -45,6 +45,6 @@ async def create_release(db: AsyncSession, release: Release) -> None:
     await db.commit()
 
 
-async def set_release_failure(db: AsyncSession, release: Release, failure_reason: str) -> None:
-    release.failure_reason = failure_reason
+async def delete_release(db: AsyncSession, release_id: UUID) -> None:
+    await db.execute(delete(Release).where(Release.id == release_id))
     await db.commit()

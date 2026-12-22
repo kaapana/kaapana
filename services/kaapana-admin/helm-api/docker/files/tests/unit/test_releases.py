@@ -4,7 +4,7 @@ from uuid import uuid4
 import pytest
 from app.aii import AiiError, AiiProject
 from app.dependencies import get_aii
-from app.helm import HelmError, HelmFailureReason, HelmResult
+from app.helm import HelmError, HelmFailureReason, HelmReleaseState, HelmReleaseStatus, HelmResult
 from app.main import app
 from app.models import Chart, Release
 from sqlalchemy import select
@@ -81,11 +81,9 @@ async def test_a_release_is_installed(client, database, helm, aii):
     assert release["namespace"] == NAMESPACE
     assert release["parameters"] == {"dataFolder": "/data", "memory": 16}
     assert release["project_id"] == str(PROJECT_ID)
-    assert release["failure_reason"] is None
     [row] = await stored_releases(database)
     assert str(row.id) == release["id"]
     assert row.parameters == {"dataFolder": "/data", "memory": 16}
-    assert row.failure_reason is None
 
 
 async def test_helm_gets_the_release_the_namespace_and_the_values(client, database, helm, aii):
@@ -268,18 +266,52 @@ async def test_a_rejected_dry_run_answers_400_and_stores_nothing(client, databas
     assert await stored_releases(database) == []
 
 
-async def test_an_install_that_helm_rejects_keeps_the_release_with_the_message(client, database, helm, aii):
+async def test_a_failed_install_that_helm_did_not_record_is_not_stored(client, database, helm, aii):
+    await add_chart(database, multi_deployable=False)
+    helm.results["install"] = HelmResult(
+        ok=False, message="Error: namespace not found", reason=HelmFailureReason.NAMESPACE_NOT_FOUND
+    )
+
+    failed = await install(client)
+
+    assert failed.status_code == 502
+    assert "Error: namespace not found" in failed.json()["detail"]
+    assert await stored_releases(database) == []
+    del helm.results["install"]
+    assert (await install(client)).status_code == 201
+
+
+async def test_a_failed_install_that_helm_recorded_stays_stored(client, database, helm, aii):
+    await add_chart(database, multi_deployable=False)
+
+    async def install_in_part(release, chart, namespace, *, values_file=None, timeout_s=None):
+        helm.releases[release, namespace] = HelmReleaseState(status=HelmReleaseStatus.FAILED, revision=1, manifest="")
+        return HelmResult(ok=False, message="Error: exceeded quota", reason=HelmFailureReason.QUOTA_EXCEEDED)
+
+    helm.install = install_in_part
+
+    failed = await install(client)
+
+    assert failed.status_code == 502
+    [row] = await stored_releases(database)
+    assert str(row.id) in failed.json()["detail"]
+    assert "Error: exceeded quota" in failed.json()["detail"]
+    assert "uninstall" not in [call.method for call in helm.calls]
+    assert (await install(client)).status_code == 409
+
+
+async def test_a_failed_install_stays_stored_when_helm_cannot_read_its_status(client, database, helm, aii):
     await add_chart(database)
     helm.results["install"] = HelmResult(
         ok=False, message="Error: cluster unreachable", reason=HelmFailureReason.CLUSTER_UNREACHABLE
     )
+    helm.errors["status"] = HelmError("cluster unreachable")
 
     response = await install(client)
 
-    assert response.status_code == 201
-    assert response.json()["failure_reason"] == "Error: cluster unreachable"
+    assert response.status_code == 502
     [row] = await stored_releases(database)
-    assert row.failure_reason == "Error: cluster unreachable"
+    assert str(row.id) in response.json()["detail"]
 
 
 async def test_the_messages_of_helm_do_not_show_the_temporary_folder(client, database, helm, aii):
@@ -330,16 +362,16 @@ async def test_a_dry_run_that_helm_cannot_run_answers_502_and_stores_nothing(cli
     assert await stored_releases(database) == []
 
 
-async def test_an_install_that_helm_cannot_run_keeps_the_release_with_the_message(client, database, helm, aii):
+async def test_an_install_without_an_answer_of_helm_stays_stored(client, database, helm, aii):
     await add_chart(database)
     helm.errors["install"] = HelmError("helm timed out")
 
     response = await install(client)
 
-    assert response.status_code == 201
-    assert response.json()["failure_reason"] == "helm timed out"
+    assert response.status_code == 502
     [row] = await stored_releases(database)
-    assert row.failure_reason == "helm timed out"
+    assert str(row.id) in response.json()["detail"]
+    assert "helm timed out" in response.json()["detail"]
 
 
 async def test_an_unreadable_aii_answers_502(client, database, helm, aii):

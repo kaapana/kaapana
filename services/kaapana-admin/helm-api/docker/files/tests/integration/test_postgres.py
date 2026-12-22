@@ -144,17 +144,6 @@ async def test_two_releases_cannot_share_a_helm_release_name(database):
         await _store(database, _release())
 
 
-async def test_a_release_keeps_the_reason_of_a_failure(database):
-    release = _release()
-    release.failure_reason = "helm cannot install the release"
-    await _store(database, _chart())
-    await _store(database, release)
-
-    async with database() as db:
-        stored = await db.get(Release, release.id)
-    assert stored.failure_reason == "helm cannot install the release"
-
-
 async def test_a_helm_release_name_longer_than_helm_allows_is_rejected(database):
     await _store(database, _chart())
 
@@ -276,7 +265,6 @@ async def test_a_release_is_installed_and_stored(client, database):
         stored = await db.scalar(select(Release))
     assert str(stored.id) == response.json()["id"]
     assert stored.namespace == "site-a-project-12345678"
-    assert stored.failure_reason is None
 
 
 async def test_installs_with_one_name_at_the_same_time_are_all_stored(client, database):

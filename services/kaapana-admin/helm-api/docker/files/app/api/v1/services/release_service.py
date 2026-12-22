@@ -14,6 +14,7 @@ from app.api.v1.services import release_validation
 from app.api.v1.services.chart_validation import CHART_FOLDER_NAME, unpack_chart_file
 from app.api.v1.services.errors import (
     ChartNotRegisteredError,
+    InstallFailedError,
     InvalidReleaseError,
     ProjectArchivedError,
     ProjectNotFoundError,
@@ -73,14 +74,7 @@ async def install_release(db: AsyncSession, helm: Helm, aii: Aii, request: Relea
             multi_deployable=content.multi_deployable,
         )
         await _store(db, release)
-
-        try:
-            install = await helm.install(helm_release_name, chart_dir, namespace, values_file=values_file)
-        except HelmError as error:
-            await crud.set_release_failure(db, release, str(error))
-        else:
-            if not install.ok:
-                await crud.set_release_failure(db, release, _without_path(install.message, unpack_dir))
+        await _install(db, helm, release, chart_dir, values_file)
 
     return _to_release(release)
 
@@ -141,6 +135,34 @@ async def _store(db: AsyncSession, release: ReleaseRow) -> None:
         raise
 
 
+async def _install(db: AsyncSession, helm: Helm, release: ReleaseRow, chart_dir: Path, values_file: Path) -> None:
+    """Install a stored release with helm.
+
+    A failed install can leave objects in the cluster. The release then stays stored, so that the user can find
+    and uninstall it. The service does not uninstall it, because other applications can already use its objects.
+    """
+    try:
+        install = await helm.install(release.helm_release_name, chart_dir, release.namespace, values_file=values_file)
+    except HelmError as error:
+        raise InstallFailedError(release.id, str(error)) from None
+    if install.ok:
+        return
+
+    message = _without_path(install.message, chart_dir.parent)
+    if await _is_unknown_to_helm(helm, release):
+        await crud.delete_release(db, release.id)
+        raise UpstreamError(f"helm does not install the release:\n{message}")
+    raise InstallFailedError(release.id, message)
+
+
+async def _is_unknown_to_helm(helm: Helm, release: ReleaseRow) -> bool:
+    # Helm records a release before it creates the objects of its templates, so without a record there are none.
+    try:
+        return await helm.status(release.helm_release_name, release.namespace) is None
+    except HelmError:
+        return False
+
+
 def _without_path(message: str, unpack_dir: Path) -> str:
     return message.replace(f"{unpack_dir}/", "")
 
@@ -155,5 +177,4 @@ def _to_release(release: ReleaseRow) -> Release:
         parameters=release.parameters,
         installed_at=release.installed_at,
         project_id=release.project_id,
-        failure_reason=release.failure_reason,
     )

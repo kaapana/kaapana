@@ -1,3 +1,4 @@
+import asyncio
 import tempfile
 from pathlib import Path
 
@@ -16,17 +17,21 @@ VALUES_FILE_NAME = "values.yaml"
 async def validate_chart_file(chart_bytes: bytes, helm: Helm) -> HelmChartContent:
     with tempfile.TemporaryDirectory() as temp_dir:
         unpack_dir = Path(temp_dir)
-        chart_dir = unpack_dir / CHART_FOLDER_NAME
+        # A large file takes seconds. Without the thread, the server could not answer other requests in this time.
+        chart_content = await asyncio.to_thread(_unpack_and_check, chart_bytes, unpack_dir)
+        await _lint(helm, unpack_dir / CHART_FOLDER_NAME)
 
-        try:
-            unpack_chart_file(chart_bytes, unpack_dir)
-        except InvalidTarFileError as error:
-            raise InvalidChartError(str(error)) from None
-        _check_root_entries(unpack_dir)
-        chart_content = _read_content_file(unpack_dir / CONTENT_FILE_NAME)
-        _check_parameters(chart_content, chart_dir)
-        await _lint(helm, chart_dir)
+    return chart_content
 
+
+def _unpack_and_check(chart_bytes: bytes, unpack_dir: Path) -> HelmChartContent:
+    try:
+        unpack_chart_file(chart_bytes, unpack_dir)
+    except InvalidTarFileError as error:
+        raise InvalidChartError(str(error)) from None
+    _check_root_entries(unpack_dir)
+    chart_content = _read_content_file(unpack_dir / CONTENT_FILE_NAME)
+    _check_parameters(chart_content, unpack_dir / CHART_FOLDER_NAME)
     return chart_content
 
 

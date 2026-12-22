@@ -305,27 +305,21 @@ async def unarchive_project(
 
 
 def project_system_user_name(project: schemas.Project) -> str:
-    # Must match the name the project-namespace chart gives the user
-    # (project-namespace-chart/templates/project-user-secret.yaml).
+    # Same name as in project-namespace-chart/templates/project-user-secret.yaml
     return f"{project.kubernetes_namespace}-system-user"
 
 
 async def delete_project_system_user(session: AsyncSession, project: schemas.Project) -> None:
     """
-    Delete the project's Keycloak system user and its roles in every project.
-    Errors are only logged, so Keycloak never blocks a project delete.
+    Delete the project's Keycloak system user and its roles in every project. Errors are only logged.
     """
     username = project_system_user_name(project)
     try:
         kc_client = await run_in_threadpool(KeycloakHelper)
         user = await run_in_threadpool(kc_client.get_user_by_name, username)
         if user is None:
-            # Warning: a missing user can mean the name no longer matches the chart,
-            # which would leave the real user behind.
             logger.warning(f"Keycloak user {username} not found, nothing to delete")
             return
-        # Roles first: if the Keycloak delete fails, what is left is a user that can
-        # still be found by name, not role rows pointing at a deleted login.
         await crud.delete_user_roles_in_all_projects(session, user["id"])
         await run_in_threadpool(kc_client.delete_user, user["id"])
     except Exception as e:
@@ -373,7 +367,6 @@ async def delete_project(
     kubehelm.uninstall_project_helm_chart(project)
     await crud.delete_project(session, project_id)
 
-    # After the database delete: while the project exists, its workflows need the user.
     await delete_project_system_user(session, project)
     kubehelm.delete_project_namespace(project)
 

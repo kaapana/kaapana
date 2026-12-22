@@ -71,8 +71,6 @@ class KeycloakHelper:
             "grant_type": "client_credentials",
         }
         url = f"{protocol}://{host}:{port}/auth/realms/{realm}/protocol/openid-connect/token"
-        # Bounded, so a Keycloak that accepts the connection but never answers cannot
-        # hold up the caller, e.g. a project delete, indefinitely.
         r = requests.post(url, verify=ssl_check, data=payload, timeout=30)
         r.raise_for_status()
         return r.json()["access_token"]

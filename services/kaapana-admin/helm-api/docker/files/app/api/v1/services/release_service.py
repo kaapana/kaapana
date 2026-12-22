@@ -14,6 +14,7 @@ from app.api.v1.services.errors import (
     ChartNotRegisteredError,
     ConflictError,
     InstallFailedError,
+    InvalidObjectError,
     InvalidReleaseError,
     ProjectArchivedError,
     ProjectNotFoundError,
@@ -148,7 +149,7 @@ async def _dry_run(helm: Helm, release: ReleaseRow, chart_dir: Path, values_file
     message = _without_path(dry_run.message, chart_dir.parent)
     match dry_run.reason:
         # An error in a template has the reason UNKNOWN. The parameters of the request can cause such an error.
-        case HelmFailureReason.INVALID_VALUES | HelmFailureReason.UNKNOWN:
+        case HelmFailureReason.INVALID_VALUES | HelmFailureReason.INVALID_OBJECT | HelmFailureReason.UNKNOWN:
             raise InvalidReleaseError(f"helm rejects the release:\n{message}")
         case HelmFailureReason.OBJECT_EXISTS:
             raise ConflictError(f"The release has an object that exists already:\n{message}")
@@ -183,10 +184,15 @@ async def _install(db: AsyncSession, helm: Helm, release: ReleaseRow, chart_dir:
         return
 
     message = _without_path(install.message, chart_dir.parent)
+    # The dry run of helm does not send the objects to the cluster, so only the install finds a wrong object.
+    is_object_invalid = install.reason is HelmFailureReason.INVALID_OBJECT
     if await _is_unknown_to_helm(helm, release):
         async with db.begin():
             await crud.delete_release(db, release.id)
-        raise UpstreamError(f"helm does not install the release:\n{message}")
+        error = InvalidReleaseError if is_object_invalid else UpstreamError
+        raise error(f"helm does not install the release:\n{message}")
+    if is_object_invalid:
+        raise InvalidObjectError(release.id, message)
     raise InstallFailedError(release.id, message)
 
 

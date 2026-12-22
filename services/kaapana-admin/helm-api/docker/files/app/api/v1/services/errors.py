@@ -67,6 +67,15 @@ class InstallFailedError(UpstreamError):
         )
 
 
+class InvalidObjectError(InvalidReleaseError):
+    def __init__(self, release_id: object, message: str):
+        super().__init__(
+            f"The install of the release '{release_id}' failed, because Kubernetes does not accept one of its "
+            "objects. A parameter has a value that does not fit, or the chart has an error. Other objects of the "
+            f"release can exist in the cluster, so the release stays stored until you uninstall it.\n{message}"
+        )
+
+
 class ProjectNotFoundError(ConflictError):
     def __init__(self, project_id: object):
         super().__init__(f"No project with the id '{project_id}' exists.")

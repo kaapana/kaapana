@@ -15,6 +15,7 @@ class HelmFailureReason(StrEnum):
     QUOTA_EXCEEDED = "quota_exceeded"
     OBJECT_EXISTS = "object_exists"
     INVALID_VALUES = "invalid_values"
+    INVALID_OBJECT = "invalid_object"
     TIMED_OUT = "timed_out"
     UNKNOWN = "unknown"
 

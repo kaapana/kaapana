@@ -275,6 +275,7 @@ async def test_a_rejected_dry_run_answers_400_and_stores_nothing(client, databas
     ("reason", "status_code"),
     [
         (HelmFailureReason.INVALID_VALUES, 400),
+        (HelmFailureReason.INVALID_OBJECT, 400),
         (HelmFailureReason.UNKNOWN, 400),
         (HelmFailureReason.OBJECT_EXISTS, 409),
         (HelmFailureReason.CLUSTER_UNREACHABLE, 503),
@@ -307,36 +308,48 @@ async def test_a_stored_chart_that_does_not_fit_the_limits_any_more_answers_500(
     assert helm.calls == []
 
 
-async def test_a_failed_install_that_helm_did_not_record_is_not_stored(client, database, helm, aii):
+@pytest.mark.parametrize(
+    ("reason", "status_code"),
+    [(HelmFailureReason.NAMESPACE_NOT_FOUND, 503), (HelmFailureReason.INVALID_OBJECT, 400)],
+)
+async def test_a_failed_install_that_helm_did_not_record_is_not_stored(
+    client, database, helm, aii, reason, status_code
+):
     await add_chart(database, multi_deployable=False)
-    helm.results["install"] = HelmResult(
-        ok=False, message="Error: namespace not found", reason=HelmFailureReason.NAMESPACE_NOT_FOUND
-    )
+    helm.results["install"] = HelmResult(ok=False, message="Error: refused", reason=reason)
 
     failed = await install(client)
 
-    assert failed.status_code == 503
-    assert "Error: namespace not found" in failed.json()["detail"]
+    assert failed.status_code == status_code
+    assert "Error: refused" in failed.json()["detail"]
     assert await stored_releases(database) == []
     del helm.results["install"]
     assert (await install(client)).status_code == 201
 
 
-async def test_a_failed_install_that_helm_recorded_stays_stored(client, database, helm, aii):
+@pytest.mark.parametrize(
+    ("reason", "status_code"),
+    [
+        (HelmFailureReason.QUOTA_EXCEEDED, 503),
+        (HelmFailureReason.UNKNOWN, 503),
+        (HelmFailureReason.INVALID_OBJECT, 400),
+    ],
+)
+async def test_a_failed_install_that_helm_recorded_stays_stored(client, database, helm, aii, reason, status_code):
     await add_chart(database, multi_deployable=False)
 
     async def install_in_part(release, chart, namespace, *, values_file=None, timeout_s=None):
         helm.releases[release, namespace] = HelmReleaseState(status=HelmReleaseStatus.FAILED, revision=1, manifest="")
-        return HelmResult(ok=False, message="Error: exceeded quota", reason=HelmFailureReason.QUOTA_EXCEEDED)
+        return HelmResult(ok=False, message="Error: refused", reason=reason)
 
     helm.install = install_in_part
 
     failed = await install(client)
 
-    assert failed.status_code == 503
+    assert failed.status_code == status_code
     [row] = await stored_releases(database)
     assert str(row.id) in failed.json()["detail"]
-    assert "Error: exceeded quota" in failed.json()["detail"]
+    assert "Error: refused" in failed.json()["detail"]
     assert "uninstall" not in [call.method for call in helm.calls]
     assert (await install(client)).status_code == 409
 

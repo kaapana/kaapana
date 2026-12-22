@@ -2,8 +2,9 @@ from collections import Counter
 from collections.abc import Iterable
 
 from pydantic import TypeAdapter, ValidationError
+from pydantic_core import ErrorDetails
 
-from app.parameter_types import ParameterDeclaration
+from app.parameter_types import ListParameter, ParameterDeclaration
 from app.schemas import HelmChartContent, ParameterValue
 
 PLATFORM_VALUES_PATH = "global.kaapana"
@@ -62,8 +63,15 @@ def _value_problems(parameter: ParameterDeclaration, value: ParameterValue, name
     try:
         TypeAdapter(parameter.value_type()).validate_python(value, strict=True)
     except ValidationError as error:
-        return [f"The {name} of the parameter '{parameter.key}' is not valid: {e['msg']}." for e in error.errors()]
+        return [
+            f"The {name} of the parameter '{parameter.key}' is not valid{_entry(field_error)}: {field_error['msg']}."
+            for field_error in error.errors()
+        ]
     return []
+
+
+def _entry(field_error: ErrorDetails) -> str:
+    return f" at entry {field_error['loc'][0] + 1}" if field_error["loc"] else ""
 
 
 def _chart_value_problems(parameter: ParameterDeclaration, values_yaml: object) -> list[str]:
@@ -76,7 +84,12 @@ def _chart_value_problems(parameter: ParameterDeclaration, values_yaml: object) 
         if not isinstance(value, dict) or key not in value:
             return [f"{subject} does not exist in the values.yaml of the chart."]
         value = value[key]
-    if isinstance(value, dict | list):
+    # Helm does not compare the type of a new value with the type in the values.yaml. A template that expects a list
+    # would fail on a single value, and the other way round. An empty value has no type, so it is allowed.
+    if isinstance(parameter, ListParameter):
+        if value is not None and not isinstance(value, list):
+            return [f"{subject} is not a list in the values.yaml of the chart."]
+    elif isinstance(value, dict | list):
         return [f"{subject} is not a single value in the values.yaml of the chart."]
     return []
 

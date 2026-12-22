@@ -112,6 +112,25 @@ async def test_two_parameters_can_set_values_below_the_same_parent(client, datab
     assert helm.calls[0].values["resources"] == {"limits": {"cpu": 2, "memory": 4}}
 
 
+async def test_a_list_of_the_user_replaces_the_default_list(client, database, helm, aii):
+    parameter = {
+        "key": "tasks",
+        "label": "Tasks",
+        "type": "list",
+        "items": {"type": "choice", "choices": [{"value": value, "label": value} for value in ("organs", "bones")]},
+        "default": ["organs", "bones"],
+        "chart_value": "tasks",
+    }
+    await add_chart(database, parameters=[parameter])
+
+    response = await install(client, parameters={"tasks": ["bones"]})
+
+    assert response.json()["parameters"] == {"tasks": ["bones"]}
+    assert helm.calls[0].values["tasks"] == ["bones"]
+    [row] = await stored_releases(database)
+    assert row.parameters == {"tasks": ["bones"]}
+
+
 async def test_the_helm_release_name_has_at_most_53_characters(client, database, helm, aii):
     await add_chart(database, name="a" * 40 + "-" + "b" * 30)
 
@@ -178,6 +197,7 @@ async def test_two_releases_of_a_project_can_have_the_same_name(client, database
         ({"dataFolder": ""}, "dataFolder"),
         ({"memory": "8"}, "memory"),
         ({"memory": True}, "memory"),
+        ({"memory": [8]}, "memory"),
         ({"memory": 1}, "greater than or equal to 2"),
         ({"memory": 65}, "less than or equal to 64"),
         ({"dataFolder": 3}, "dataFolder"),
@@ -406,7 +426,8 @@ async def test_the_parameters_are_checked_before_the_project_is_read(client, dat
         {"name": "my\x85notebook"},
         {"chart_id": "jupyter\x00lab"},
         {"project_id": "not-a-uuid"},
-        {"parameters": {"memory": [8]}},
+        {"parameters": {"memory": [[8]]}},
+        {"parameters": {"memory": {"limit": 8}}},
         {"parameters": {"memory": 1.5}},
         {"unknown_field": 1},
     ],

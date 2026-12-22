@@ -4,7 +4,7 @@ from uuid import UUID
 
 from pydantic import Field
 
-from app.parameter_types import ParameterDeclaration, Strict
+from app.parameter_types import ItemValue, ParameterDeclaration, Strict
 
 
 class HelmChartContent(Strict):
@@ -34,7 +34,7 @@ class ErrorDetail(Strict):
     detail: str
 
 
-ParameterValue = str | int | bool
+ParameterValue = ItemValue | list[ItemValue]
 
 ChartId = Annotated[str, Field(max_length=253, pattern=r"^[a-z0-9][a-z0-9._-]*$")]
 

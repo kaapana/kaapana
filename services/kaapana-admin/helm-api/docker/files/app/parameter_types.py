@@ -87,7 +87,9 @@ class ParameterBase(Strict):
     label: str
     description: str = ""
     required: bool = Field(
-        False, description="A required parameter needs a value. It can be empty only if a pattern allows it."
+        False,
+        description="A required parameter needs a value. A text can be empty only if a pattern allows it, and a list "
+        "needs at least one entry.",
     )
     chart_value: str = Field(
         description="Dotted path of the chart value that receives the parameter. It must exist in the values.yaml of "
@@ -116,6 +118,25 @@ class ChoiceParameter(ChoiceType, ParameterBase):
     default: str | None = None
 
 
+ItemType = Annotated[StringType | IntegerType | BooleanType | ChoiceType, Field(discriminator="type")]
+ItemValue = str | int | bool
+
+
+class ListParameter(ParameterBase):
+    """The value of the user replaces the whole list in the chart value."""
+
+    type: Literal["list"]
+    items: ItemType = Field(description="The type of every entry, with its rules.")
+    default: list[ItemValue] | None = None
+
+    def value_type(self) -> Any:
+        return Annotated[list[self.items.value_type()], Field(min_length=1 if self.required else 0)]
+
+    def rule_problem(self) -> str | None:
+        return self.items.rule_problem()
+
+
 ParameterDeclaration = Annotated[
-    StringParameter | IntegerParameter | BooleanParameter | ChoiceParameter, Field(discriminator="type")
+    StringParameter | IntegerParameter | BooleanParameter | ChoiceParameter | ListParameter,
+    Field(discriminator="type"),
 ]

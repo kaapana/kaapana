@@ -430,3 +430,26 @@ async def test_a_malformed_request_answers_422(client, database, helm, aii, chan
 
     assert response.status_code == 422
     assert helm.calls == []
+
+
+async def test_the_log_tells_why_the_platform_could_not_install_a_release(client, database, helm, aii, caplog):
+    await add_chart(database)
+    helm.errors["install"] = HelmError("helm install did not finish within 330 seconds.")
+
+    response = await install(client)
+
+    assert response.status_code == 503
+    assert response.json()["detail"] in caplog.text
+
+
+async def test_the_log_does_not_repeat_the_values_of_a_refused_request(client, database, helm, aii, caplog):
+    await add_chart(database)
+    helm.results["dry_run"] = HelmResult(
+        ok=False, message="invalid value: my-secret-value", reason=HelmFailureReason.INVALID_VALUES
+    )
+
+    response = await install(client)
+
+    assert response.status_code == 400
+    assert "my-secret-value" in response.json()["detail"]
+    assert "my-secret-value" not in caplog.text

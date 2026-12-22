@@ -170,7 +170,7 @@ Dockerfiles start with `FROM local-only/base-ui:latest AS base-ui` and copy
 ```dockerfile
 FROM local-only/base-ui:latest AS base-ui
 
-FROM docker.io/node:lts-alpine3.23 AS build-stage
+FROM docker.io/node:26-alpine3.24 AS build-stage
 # plus the usual LABEL IMAGE / VERSION / BUILD_IGNORE that kaapana-build reads
 WORKDIR /kaapana/<app>/docker/files
 COPY --from=base-ui /kaapana/base-ui/docker/files/package.json /kaapana/base-ui/docker/files/package.json

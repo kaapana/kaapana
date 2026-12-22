@@ -40,6 +40,13 @@ def _run_setup(keycloak, oidc_client_secret, kaapana_init_password):
         logger.debug(f"{payload=}")
         keycloak.post_realm(payload)
 
+    ### Brute force detection in the master realm
+    # PUT writes every field it sends, so master-realm.json holds only the brute force settings.
+    file = Path(REALM_OBJECTS_ROOT_DIR, "master-realm.json")
+    with open(file, "r") as f:
+        payload = json.load(f)
+        keycloak.make_authorized_request(keycloak.auth_url + "master", requests.put, payload=payload, timeout=120)
+
     ### Add user role to default-roles-kaapana
     keycloak.post_composite_role("default-roles-kaapana", ["user"])
 

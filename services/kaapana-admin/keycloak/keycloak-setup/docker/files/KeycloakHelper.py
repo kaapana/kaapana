@@ -200,6 +200,11 @@ class KeycloakHelper:
             reset_response = self.make_authorized_request(url, requests.put, reset_payload, **kwargs)
             reset_response.raise_for_status()
             logger.info(f"Reset password for user {user_id} ")
+            # Clear login failures counted before the reset.
+            self.make_authorized_request(
+                self.auth_url + f"kaapana/attack-detection/brute-force/users/{user_id}",
+                requests.delete,
+            )
 
     def get_client_id(self, client_name: str):
         all_clients = self.make_authorized_request(self.auth_url + "kaapana/clients", requests.get).json()

@@ -12,8 +12,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         jq \
         nmap \
         dcmtk \
-        nodejs \
-        npm \
     && curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc \
     && echo "deb [signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian bookworm stable" \
         > /etc/apt/sources.list.d/docker.list \
@@ -42,6 +40,11 @@ COPY ci-code/integration_tests /tmp/integration_tests
 RUN pip install --no-cache-dir /tmp/integration_tests \
     && pip uninstall -y integration-tests \
     && rm -rf /tmp/integration_tests
+
+ARG NODE_VERSION=26.15.1
+RUN curl -fsSL "https://deb.nodesource.com/setup_${NODE_VERSION%%.*}.x" | bash - \
+    && apt-get install -y --no-install-recommends "nodejs=${NODE_VERSION}-1nodesource1" \
+    && rm -rf /var/lib/apt/lists/*
 
 # Chromium + its system libraries for the playwright-based integration tests
 RUN python -m playwright install --with-deps chromium \

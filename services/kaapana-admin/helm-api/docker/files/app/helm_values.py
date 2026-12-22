@@ -25,24 +25,18 @@ def build_values(chart_values: dict[str, ParameterValue], release: ReleaseValues
     1. The values.yaml of the chart. Helm merges it with the result of this function.
     2. `chart_values`, by their dotted path. Each one is the value of the user, or else the default of the parameter.
        A parameter with neither is left out, so the values.yaml of the chart applies.
-       If one path contains another, such as `a` and `a.b`, the later one replaces the earlier one.
-    3. The values of the platform under `global.kaapana`. A chart cannot replace them.
+    3. The values of the platform under `global.kaapana`.
+
+    The registration of a chart refuses parameters that overlap with each other or with the values of the platform.
     """
     values: dict = {}
     for dotted_path, value in chart_values.items():
         *parents, key = dotted_path.split(".")
         node = values
         for parent in parents:
-            if not isinstance(node.get(parent), dict):
-                node[parent] = {}
-            node = node[parent]
+            node = node.setdefault(parent, {})
         node[key] = value
-
-    platform_values = {"release": release.model_dump(), "project": project.model_dump()}
-    values["global"] = {
-        **(values["global"] if isinstance(values.get("global"), dict) else {}),
-        "kaapana": platform_values,
-    }
+    values.setdefault("global", {})["kaapana"] = {"release": release.model_dump(), "project": project.model_dump()}
     return values
 
 

@@ -1,55 +1,10 @@
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
-
-class Strict(BaseModel):
-    # Without strict mode pydantic converts values, so "8" would pass as the integer 8.
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-
-class ParameterBase(Strict):
-    key: str
-    label: str
-    description: str = ""
-    required: bool = Field(False, description="A required parameter cannot be left empty.")
-    chart_value: str = Field(description="Dotted path of the chart value that receives the parameter.")
-
-
-class StringParameter(ParameterBase):
-    type: Literal["string"]
-    default: str | None = None
-    pattern: str | None = Field(None, description="Regular expression that the value must match.")
-
-
-class IntegerParameter(ParameterBase):
-    type: Literal["integer"]
-    default: int | None = None
-    minimum: int | None = None
-    maximum: int | None = None
-
-
-class BooleanParameter(ParameterBase):
-    type: Literal["boolean"]
-    default: bool | None = None
-
-
-class Choice(Strict):
-    value: str
-    label: str
-
-
-class ChoiceParameter(ParameterBase):
-    type: Literal["choice"]
-    default: str | None = None
-    choices: list[Choice] = Field(min_length=1)
-
-
-ParameterDeclaration = Annotated[
-    StringParameter | IntegerParameter | BooleanParameter | ChoiceParameter, Field(discriminator="type")
-]
+from app.parameter_types import ParameterDeclaration, Strict
 
 
 class HelmChartContent(Strict):

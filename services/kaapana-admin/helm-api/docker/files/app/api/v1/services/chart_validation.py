@@ -7,6 +7,7 @@ from pydantic import ValidationError
 
 from app.api.v1.services.errors import InvalidChartError
 from app.helm import Helm
+from app.parameters import InvalidParametersError, check_declarations
 from app.schemas import HelmChartContent
 from app.utils.chart_files import CHART_FOLDER_NAME, CONTENT_FILE_NAME, unpack_chart_file
 from app.utils.tar_files import InvalidTarFileError
@@ -31,7 +32,7 @@ def _unpack_and_check(chart_bytes: bytes, unpack_dir: Path) -> HelmChartContent:
         raise InvalidChartError(str(error)) from None
     _check_root_entries(unpack_dir)
     chart_content = _read_content_file(unpack_dir / CONTENT_FILE_NAME)
-    _check_parameters(chart_content, unpack_dir / CHART_FOLDER_NAME)
+    _check_declarations(chart_content, unpack_dir / CHART_FOLDER_NAME)
     return chart_content
 
 
@@ -65,19 +66,11 @@ def _describe_field_error(field_error: dict) -> str:
     return f"{field}: {field_error['msg']}"
 
 
-def _check_parameters(chart_content: HelmChartContent, chart_dir: Path) -> None:
-    chart_values = _read_values_file(chart_dir / VALUES_FILE_NAME)
-    unknown = [
-        parameter for parameter in chart_content.parameters if not _has_value(chart_values, parameter.chart_value)
-    ]
-    if unknown:
-        raise InvalidChartError(
-            "\n".join(
-                f"The parameter '{parameter.key}' sets the chart value '{parameter.chart_value}', "
-                f"which does not exist in the {VALUES_FILE_NAME} of the chart."
-                for parameter in unknown
-            )
-        )
+def _check_declarations(chart_content: HelmChartContent, chart_dir: Path) -> None:
+    try:
+        check_declarations(chart_content, _read_values_file(chart_dir / VALUES_FILE_NAME))
+    except InvalidParametersError as error:
+        raise InvalidChartError(str(error)) from None
 
 
 def _read_values_file(values_file: Path) -> object:
@@ -89,15 +82,6 @@ def _read_values_file(values_file: Path) -> object:
     except Exception as error:
         # The parser raises errors of many kinds for a wrong value, for example a ValueError for an impossible date.
         raise InvalidChartError(f"The {VALUES_FILE_NAME} of the chart is not valid YAML: {error}") from None
-
-
-def _has_value(chart_values: object, dotted_path: str) -> bool:
-    current = chart_values
-    for key in dotted_path.split("."):
-        if not isinstance(current, dict) or key not in current:
-            return False
-        current = current[key]
-    return True
 
 
 async def _lint(helm: Helm, chart_dir: Path) -> None:

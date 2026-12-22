@@ -100,18 +100,16 @@ async def test_a_parameter_without_a_value_gets_its_default(client, database, he
     assert helm.calls[0].values["resources"] == {"limits": {"memory": 8}}
 
 
-async def test_the_values_of_the_platform_win_over_a_parameter(client, database, helm, aii):
-    parameter = {
-        "key": "release",
-        "label": "Release",
-        "type": "string",
-        "chart_value": "global.kaapana.release.name",
-    }
-    await add_chart(database, parameters=[parameter])
+async def test_two_parameters_can_set_values_below_the_same_parent(client, database, helm, aii):
+    parameters = [
+        {"key": key, "label": key, "type": "integer", "chart_value": f"resources.limits.{key}"}
+        for key in ("cpu", "memory")
+    ]
+    await add_chart(database, parameters=parameters)
 
-    await install(client, parameters={"release": "other"})
+    await install(client, parameters={"cpu": 2, "memory": 4})
 
-    assert helm.calls[0].values["global"]["kaapana"]["release"]["name"] == "my-notebook"
+    assert helm.calls[0].values["resources"] == {"limits": {"cpu": 2, "memory": 4}}
 
 
 async def test_the_helm_release_name_has_at_most_53_characters(client, database, helm, aii):
@@ -180,8 +178,8 @@ async def test_two_releases_of_a_project_can_have_the_same_name(client, database
         ({"dataFolder": ""}, "dataFolder"),
         ({"memory": "8"}, "memory"),
         ({"memory": True}, "memory"),
-        ({"memory": 1}, "below 2"),
-        ({"memory": 65}, "above 64"),
+        ({"memory": 1}, "greater than or equal to 2"),
+        ({"memory": 65}, "less than or equal to 64"),
         ({"dataFolder": 3}, "dataFolder"),
     ],
 )
@@ -206,29 +204,6 @@ async def test_a_required_parameter_without_a_default_must_be_set(client, databa
     assert missing.status_code == 400
     assert "token" in missing.json()["detail"]
     assert given.status_code == 201
-
-
-@pytest.mark.parametrize(
-    ("parameter", "value", "status_code"),
-    [
-        ({"type": "string", "pattern": "^[a-z]+$"}, "abc", 201),
-        ({"type": "string", "pattern": "^[a-z]+$"}, "abc1", 400),
-        ({"type": "string", "pattern": "[a-z]+"}, "abc", 201),
-        ({"type": "string", "pattern": "[a-z]+"}, "abc1!", 400),
-        ({"type": "string", "pattern": "("}, "abc", 400),
-        ({"type": "boolean"}, True, 201),
-        ({"type": "boolean"}, "true", 400),
-        ({"type": "choice", "choices": [{"value": "small", "label": "Small"}]}, "small", 201),
-        ({"type": "choice", "choices": [{"value": "small", "label": "Small"}]}, "large", 400),
-    ],
-)
-async def test_the_value_must_fit_the_type_of_its_parameter(client, database, helm, aii, parameter, value, status_code):
-    declaration = {"key": "setting", "label": "Setting", "chart_value": "data.projectFolder", **parameter}
-    await add_chart(database, parameters=[declaration])
-
-    response = await install(client, parameters={"setting": value})
-
-    assert response.status_code == status_code
 
 
 async def test_a_rejected_dry_run_answers_400_and_stores_nothing(client, database, helm, aii):

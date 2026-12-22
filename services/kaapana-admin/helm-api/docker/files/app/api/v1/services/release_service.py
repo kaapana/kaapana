@@ -9,7 +9,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import crud
 from app.aii import Aii, AiiError, AiiProject
-from app.api.v1.services import release_validation
 from app.api.v1.services.errors import (
     ChartChangedError,
     ChartNotRegisteredError,
@@ -27,7 +26,8 @@ from app.helm import Helm, HelmError, HelmFailureReason
 from app.helm_values import ProjectValues, ReleaseValues, build_values, write_values_file
 from app.models import Chart
 from app.models import Release as ReleaseRow
-from app.schemas import HelmChartContent, Release, ReleaseCreate
+from app.parameters import InvalidParametersError, check_values
+from app.schemas import HelmChartContent, ParameterValue, Release, ReleaseCreate
 from app.utils.chart_files import CHART_FOLDER_NAME, unpack_chart_file
 from app.utils.tar_files import InvalidTarFileError
 
@@ -46,7 +46,7 @@ async def install_release(db: AsyncSession, helm: Helm, aii: Aii, request: Relea
         # before AII and helm are called.
         if not content.multi_deployable and await crud.project_has_chart(db, request.project_id, request.chart_id):
             raise ReleaseLimitReachedError(request.chart_id)
-    chart_values = release_validation.validate_parameters(content, request.parameters)
+    chart_values = _check_values(content, request.parameters)
 
     namespace = await _get_namespace(aii, request)
     release = _new_release(request, content, namespace)
@@ -67,6 +67,13 @@ async def install_release(db: AsyncSession, helm: Helm, aii: Aii, request: Relea
         await _install(db, helm, release, chart_dir, values_file)
 
     return Release.model_validate(release, from_attributes=True)
+
+
+def _check_values(content: HelmChartContent, parameters: dict[str, ParameterValue]) -> dict[str, ParameterValue]:
+    try:
+        return check_values(content, parameters)
+    except InvalidParametersError as error:
+        raise InvalidReleaseError(str(error)) from None
 
 
 async def _get_namespace(aii: Aii, request: ReleaseCreate) -> str:

@@ -1,7 +1,8 @@
 import json
 
 import pytest
-from app.schemas import HelmChartContent, IntegerParameter, StringParameter
+from app.parameter_types import IntegerParameter, StringParameter
+from app.schemas import HelmChartContent
 from pydantic import ValidationError
 
 from tests.helpers import EXAMPLE_DIR

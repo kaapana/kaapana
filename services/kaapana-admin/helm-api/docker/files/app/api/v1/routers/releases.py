@@ -25,7 +25,9 @@ AiiClient = Annotated[Aii, Depends(get_aii)]
         },
         status.HTTP_400_BAD_REQUEST: {
             "model": ErrorDetail,
-            "description": "A parameter is invalid, or helm rejects the release in the dry run. Nothing is stored.",
+            "description": "A parameter is invalid, or helm rejects the release in the dry run. In these cases, "
+            "nothing is stored. The answer is also 400 when the cluster does not accept an object at the install. The "
+            "release then stays stored if objects of it can exist in the cluster.",
         },
         status.HTTP_409_CONFLICT: {
             "model": ErrorDetail,
@@ -38,8 +40,8 @@ AiiClient = Annotated[Aii, Depends(get_aii)]
         },
         status.HTTP_503_SERVICE_UNAVAILABLE: {
             "model": ErrorDetail,
-            "description": "AII, helm or the database gives no answer, or the install fails. After a failed "
-            "install, the release stays stored if objects of it can exist in the cluster.",
+            "description": "AII, helm or the database gives no answer, or the install fails for another reason. After "
+            "a failed install, the release stays stored if objects of it can exist in the cluster.",
         },
     },
 )

@@ -32,6 +32,10 @@ _REASONS = {
     r"exceeded quota": HelmFailureReason.QUOTA_EXCEEDED,
     r"exists and cannot be imported into the current release": HelmFailureReason.OBJECT_EXISTS,
     r"values don't meet the specifications of the schema": HelmFailureReason.INVALID_VALUES,
+    # The cluster checks an object in several steps, and each step has its own error text.
+    r'" is invalid: |failed to create typed patch object|failed to convert new object': (
+        HelmFailureReason.INVALID_OBJECT
+    ),
     r"context deadline exceeded": HelmFailureReason.TIMED_OUT,
 }
 

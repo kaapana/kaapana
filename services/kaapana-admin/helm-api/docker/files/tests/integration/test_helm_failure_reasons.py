@@ -81,6 +81,34 @@ spec:
           image: invalid.invalid/none:1
 """
 
+INVALID_LABEL = """\
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    name: "<not a label>"
+"""
+
+TEXT_AS_PORT = """\
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}
+spec:
+  ports:
+    - port: "http"
+"""
+
+INVALID_MEMORY_SIZE = (
+    POD
+    + """\
+      resources:
+        limits:
+          memory: "1 Gi"
+"""
+)
+
 TEMPLATE_THAT_FAILS = '{{ fail "The chart refuses to render." }}\n'
 
 
@@ -189,6 +217,14 @@ async def test_an_install_with_values_that_the_schema_of_the_chart_rejects(relea
 
     assert not result.ok
     assert result.reason is HelmFailureReason.INVALID_VALUES
+
+
+@pytest.mark.parametrize("template", [INVALID_LABEL, TEXT_AS_PORT, INVALID_MEMORY_SIZE])
+async def test_an_install_of_an_object_that_the_cluster_does_not_accept(release, tmp_path, template):
+    result = await helm.install(release, write_chart(tmp_path / "invalid", template), NAMESPACE)
+
+    assert not result.ok
+    assert result.reason is HelmFailureReason.INVALID_OBJECT
 
 
 async def test_an_install_that_runs_into_the_time_limit_of_helm(release, tmp_path):

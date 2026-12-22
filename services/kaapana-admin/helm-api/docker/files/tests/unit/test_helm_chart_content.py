@@ -1,15 +1,14 @@
 import json
-from pathlib import Path
 
 import pytest
 from app.schemas import HelmChartContent, IntegerParameter, StringParameter
 from pydantic import ValidationError
 
-EXAMPLE = Path(__file__).resolve().parent.parent / "examples/jupyterlab/helm-chart-content/helm-chart-content.json"
+from tests.helpers import EXAMPLE_DIR
 
 
 def _content(**changes):
-    return {**json.loads(EXAMPLE.read_text()), **changes}
+    return {**json.loads((EXAMPLE_DIR / "helm-chart-content.json").read_text()), **changes}
 
 
 def _parameter(**changes):

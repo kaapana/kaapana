@@ -1,10 +1,7 @@
 import asyncio
-import io
 import json
 import os
-import tarfile
 from datetime import UTC, datetime
-from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -24,8 +21,9 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import undefer
 
+from tests.helpers import EXAMPLE_DIR, pack_folder, register
+
 DATABASE_URL = os.environ.get("HELM_API_TEST_DATABASE_URL")
-EXAMPLE = Path(__file__).resolve().parent.parent / "examples/jupyterlab/helm-chart-content"
 
 pytestmark = [
     pytest.mark.asyncio,
@@ -192,38 +190,22 @@ async def client(database, helm):
     app.dependency_overrides.clear()
 
 
-def _pack_example():
-    buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
-        for entry in sorted(EXAMPLE.iterdir()):
-            tar.add(entry, arcname=entry.name)
-    return buffer.getvalue()
-
-
-async def _register(client, chart_bytes, chart_id="jupyterlab"):
-    return await client.post(
-        "/v1/charts",
-        data={"chart_id": chart_id},
-        files={"chart_file": ("chart.tar.gz", chart_bytes, "application/gzip")},
-    )
-
-
 async def test_a_registered_chart_is_stored_with_its_file(client, database):
-    chart_bytes = _pack_example()
+    chart_bytes = pack_folder()
 
-    response = await _register(client, chart_bytes)
+    response = await register(client, chart_bytes)
 
     assert response.status_code == 201
     async with database() as db:
         stored = await db.get(Chart, "jupyterlab", options=[undefer(Chart.chart_archive)])
     assert stored.chart_archive == chart_bytes
-    assert stored.content == json.loads((EXAMPLE / "helm-chart-content.json").read_text())
+    assert stored.content == json.loads((EXAMPLE_DIR / "helm-chart-content.json").read_text())
 
 
 async def test_two_registrations_of_one_id_at_the_same_time_store_one_chart(client, database):
-    chart_bytes = _pack_example()
+    chart_bytes = pack_folder()
 
-    responses = await asyncio.gather(*(_register(client, chart_bytes) for _ in range(5)))
+    responses = await asyncio.gather(*(register(client, chart_bytes) for _ in range(5)))
 
     assert sorted(response.status_code for response in responses) == [201, 409, 409, 409, 409]
     async with database() as db:
@@ -231,7 +213,7 @@ async def test_two_registrations_of_one_id_at_the_same_time_store_one_chart(clie
 
 
 async def test_a_chart_is_unregistered(client, database):
-    await _register(client, _pack_example())
+    await register(client, pack_folder())
 
     response = await client.delete("/v1/charts/jupyterlab")
 
@@ -241,7 +223,7 @@ async def test_a_chart_is_unregistered(client, database):
 
 
 async def test_a_chart_with_a_release_is_not_unregistered(client, database):
-    await _register(client, _pack_example())
+    await register(client, pack_folder())
     await _store(database, _release())
 
     response = await client.delete("/v1/charts/jupyterlab")
@@ -252,7 +234,7 @@ async def test_a_chart_with_a_release_is_not_unregistered(client, database):
 
 
 async def test_a_release_stored_during_the_unregistration_keeps_the_chart(client, database, monkeypatch):
-    await _register(client, _pack_example())
+    await register(client, pack_folder())
     await _store(database, _release())
 
     async def no_releases_yet(db, chart_id):
@@ -268,8 +250,8 @@ async def test_a_release_stored_during_the_unregistration_keeps_the_chart(client
 
 
 async def test_registered_charts_are_listed_by_id(client):
-    await _register(client, _pack_example(), chart_id="jupyterlab-b")
-    await _register(client, _pack_example(), chart_id="jupyterlab-a")
+    await register(client, pack_folder(), chart_id="jupyterlab-b")
+    await register(client, pack_folder(), chart_id="jupyterlab-a")
 
     response = await client.get("/v1/charts")
 
@@ -278,7 +260,7 @@ async def test_registered_charts_are_listed_by_id(client):
 
 
 async def test_a_chart_is_read_by_its_id(client):
-    registered = (await _register(client, _pack_example())).json()
+    registered = (await register(client, pack_folder())).json()
 
     response = await client.get("/v1/charts/jupyterlab")
 
@@ -295,7 +277,7 @@ async def _install(client, name="my-notebook", project_id=None, chart_id="jupyte
 
 
 async def test_a_release_is_installed_and_stored(client, database):
-    await _register(client, _pack_example())
+    await register(client, pack_folder())
 
     response = await _install(client)
 
@@ -308,7 +290,7 @@ async def test_a_release_is_installed_and_stored(client, database):
 
 
 async def test_installs_with_one_name_at_the_same_time_store_one_release(client, database):
-    await _register(client, _pack_example())
+    await register(client, pack_folder())
     project_id = uuid4()
 
     responses = await asyncio.gather(*(_install(client, project_id=project_id) for _ in range(5)))
@@ -319,9 +301,9 @@ async def test_installs_with_one_name_at_the_same_time_store_one_release(client,
 
 
 async def test_a_chart_that_is_not_multi_deployable_is_installed_once_in_a_project(client, database):
-    content = json.loads((EXAMPLE / "helm-chart-content.json").read_text()) | {"multi_deployable": False}
+    content = json.loads((EXAMPLE_DIR / "helm-chart-content.json").read_text()) | {"multi_deployable": False}
     for chart_id in ("jupyterlab-a", "jupyterlab-b"):
-        chart = Chart(id=chart_id, name="jupyterlab", version="4.3.0", content=content, chart_archive=_pack_example())
+        chart = Chart(id=chart_id, name="jupyterlab", version="4.3.0", content=content, chart_archive=pack_folder())
         await _store(database, chart)
     project_id = uuid4()
 
@@ -342,8 +324,8 @@ async def test_installs_of_a_chart_that_is_not_multi_deployable_at_the_same_time
         await create_release(db, release)
 
     monkeypatch.setattr(crud, "create_release", slow_create_release)
-    content = json.loads((EXAMPLE / "helm-chart-content.json").read_text()) | {"multi_deployable": False}
-    chart = Chart(id="jupyterlab", name="jupyterlab", version="4.3.0", content=content, chart_archive=_pack_example())
+    content = json.loads((EXAMPLE_DIR / "helm-chart-content.json").read_text()) | {"multi_deployable": False}
+    chart = Chart(id="jupyterlab", name="jupyterlab", version="4.3.0", content=content, chart_archive=pack_folder())
     await _store(database, chart)
     project_id = uuid4()
 

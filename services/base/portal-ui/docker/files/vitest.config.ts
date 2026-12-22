@@ -16,6 +16,7 @@ export default defineConfig({
     environment: 'jsdom',
     include: ['src/**/__tests__/*'],
     css: true,
+    poolOptions: { forks: { execArgv: ['--no-experimental-webstorage'] } },
     server: {
       deps: {
         // vuetify ships raw .css imports node can't load; base-ui is inlined

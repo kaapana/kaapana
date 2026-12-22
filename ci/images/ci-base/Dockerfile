@@ -60,9 +60,9 @@ RUN pip install --no-cache-dir /tmp/integration_tests \
     && rm -rf /tmp/integration_tests
 
 # bookworm ships node 18, the apps need >=20.19
-ARG NODE_MAJOR=22
-RUN curl -fsSL "https://deb.nodesource.com/setup_${NODE_MAJOR}.x" | bash - \
-    && apt-get install -y --no-install-recommends nodejs \
+ARG NODE_VERSION=26.15.1
+RUN curl -fsSL "https://deb.nodesource.com/setup_${NODE_VERSION%%.*}.x" | bash - \
+    && apt-get install -y --no-install-recommends "nodejs=${NODE_VERSION}-1nodesource1" \
     && rm -rf /var/lib/apt/lists/*
 
 # Chromium for playwright. Version must stay in step with the

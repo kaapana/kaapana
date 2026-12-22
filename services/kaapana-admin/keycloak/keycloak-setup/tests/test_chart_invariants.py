@@ -9,6 +9,7 @@ below for that:
 
   keycloak-setup/tests/test_bootstrap_admin_client.py
   keycloak-setup/tests/test_configure_realm.py
+  keycloak-setup/tests/test_keycloak_helper_password_reset.py
   services/data-separation/access-information-interface/docker/backend/files/tests/test_keycloak_helper.py
   services/base/kaapana-backend/docker/files/tests/test_user_service.py
 
@@ -19,6 +20,7 @@ Run from anywhere:
 """
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -118,6 +120,95 @@ def test_kaapana_service_realm_object_exists():
     data = json.loads(path.read_text(encoding="utf-8"))
     assert data.get("clientId") == "kaapana-service"
     assert data.get("serviceAccountsEnabled") is True
+
+
+BRUTE_FORCE_FIELDS = {
+    "bruteForceProtected",
+    "permanentLockout",
+    "maxSecondaryAuthFailures",
+    "failureFactor",
+    "waitIncrementSeconds",
+    "maxFailureWaitSeconds",
+    "maxDeltaTimeSeconds",
+    "quickLoginCheckMilliSeconds",
+    "minimumQuickLoginWaitSeconds",
+    "bruteForceStrategy",
+}
+REALM_OBJECTS = ["kaapana-realm.json", "master-realm.json"]
+_PLACEHOLDER = re.compile(r"\{\{\s*\.Values\.([\w.]+)\s*\}\}")
+
+
+def _realm_object(name: str) -> dict:
+    text = _read(SETUP_CHART / "realm_objects" / name)
+    return json.loads(_PLACEHOLDER.sub("1", text))
+
+
+@pytest.mark.parametrize("name", REALM_OBJECTS)
+def test_realm_object_is_rendered_by_configmap(name):
+    text = _read(SETUP_CHART / "templates/realm-objects-configmap.yaml")
+    assert f'tpl (.Files.Get "realm_objects/{name}") .' in text
+
+
+@pytest.mark.parametrize("name", REALM_OBJECTS)
+def test_realm_object_turns_on_temporary_lockout(name):
+    data = _realm_object(name)
+    assert BRUTE_FORCE_FIELDS <= data.keys()
+    assert data["bruteForceProtected"] is True
+    assert data["permanentLockout"] is False
+    assert data["maxSecondaryAuthFailures"] == 0
+
+
+def test_master_realm_object_holds_only_brute_force_settings():
+    assert _realm_object("master-realm.json").keys() == {"realm"} | BRUTE_FORCE_FIELDS
+    assert _realm_object("master-realm.json")["realm"] == "master"
+
+
+def test_brute_force_settings_match_in_both_realms():
+    raw = [
+        dict(
+            re.findall(
+                r'^\s*"(\w+)"\s*:\s*(.*?),?\s*$',
+                _read(SETUP_CHART / "realm_objects" / name),
+                re.M,
+            )
+        )
+        for name in REALM_OBJECTS
+    ]
+    kaapana, master = ({f: r.get(f) for f in BRUTE_FORCE_FIELDS} for r in raw)
+    assert kaapana == master
+
+
+def _yaml_value_paths(text: str) -> set:
+    """Dotted paths of the keys that carry a value, from indentation alone."""
+    paths, stack = set(), []
+    for line in text.splitlines():
+        m = re.match(r"^(\s*)([\w-]+):\s*([^#\s]?)", line)
+        if not m:
+            continue
+        indent, key, value = len(m.group(1)), m.group(2), m.group(3)
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        stack.append((indent, key))
+        if value:
+            paths.add(".".join(k for _, k in stack))
+    return paths
+
+
+def test_realm_object_values_are_defined():
+    values = _yaml_value_paths(_read(SETUP_CHART / "values.yaml"))
+    for name in REALM_OBJECTS:
+        for ref in _PLACEHOLDER.findall(_read(SETUP_CHART / "realm_objects" / name)):
+            assert ref in values, f"values.yaml lacks {ref}"
+
+
+def test_keycloak_allows_parallel_logins_of_one_user():
+    text = _read(ROOT / "services/kaapana-admin/keycloak/keycloak-chart/templates/deployment.yaml")
+    container = text.split("- name: keycloak-container", 1)[1]
+    assert re.search(
+        r"- name: KC_SPI_BRUTE_FORCE_PROTECTOR__DEFAULT_BRUTE_FORCE_DETECTOR__"
+        r'ALLOW_CONCURRENT_REQUESTS\n\s*value: "true"',
+        container,
+    )
 
 
 # --- Secret persistence: only kaapana-admin-password is persisted -------------

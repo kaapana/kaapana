@@ -12,6 +12,9 @@ helm_time_limits:
   change_s: 300
   check_s: 60
   grace_s: 30
+  # When the pod is stopped, it gets at most this time to finish a running install. One install can use up change_s,
+  # grace_s and twice check_s, so this limit must be longer than their sum.
+  shutdown_s: 480
 
 kaapana_database:
   admin: true

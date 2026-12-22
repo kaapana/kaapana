@@ -1,10 +1,14 @@
 """These tests run the real helm binary. They need no cluster."""
 
+import base64
+import json
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
 from app.helm import Helm, HelmError
+from app.helm_values import write_values_file
 
 from tests.helpers import CHART
 
@@ -114,3 +118,17 @@ async def test_a_call_reports_a_cluster_that_does_not_answer(chart, values_file,
 async def test_status_raises_for_a_cluster_that_does_not_answer():
     with pytest.raises(HelmError, match="cluster unreachable"):
         await Helm().status("demo", "default")
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["1e3", "12345e7", "0o17", "0123", "n", "yes", "null", "", "2026-12-22", "a: b # c", "a\nb\n", "\x85", "é"],
+)
+async def test_a_text_reaches_the_chart_unchanged(chart, tmp_path, text):
+    (chart / "templates/configmap.yaml").write_text("value: {{ .Values.value | toJson | b64enc }}\n")
+    values_file = write_values_file(tmp_path, {"value": text})
+
+    command = ["helm", "template", "demo", str(chart), "--values", str(values_file)]
+    output = subprocess.run(command, capture_output=True, text=True, check=True).stdout
+
+    assert json.loads(base64.b64decode(output.split("value: ")[1])) == text

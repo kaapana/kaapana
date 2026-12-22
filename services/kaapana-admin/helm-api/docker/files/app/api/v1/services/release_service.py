@@ -12,6 +12,7 @@ from app import crud
 from app.aii import Aii, AiiError, AiiProject
 from app.api.v1.services import release_validation
 from app.api.v1.services.errors import (
+    ChartChangedError,
     ChartNotRegisteredError,
     InstallFailedError,
     InvalidChartError,
@@ -51,7 +52,7 @@ async def install_release(db: AsyncSession, helm: Helm, aii: Aii, request: Relea
         values_file.write_text(yaml.safe_dump(values))
 
         await _dry_run(helm, release, chart_dir, values_file)
-        await _store(db, release)
+        await _store(db, release, chart)
         await _install(db, helm, release, chart_dir, values_file)
 
     return Release.model_validate(release, from_attributes=True)
@@ -138,13 +139,14 @@ async def _dry_run(helm: Helm, release: ReleaseRow, chart_dir: Path, values_file
         raise InvalidReleaseError(f"helm rejects the release:\n{_without_path(dry_run.message, chart_dir.parent)}")
 
 
-async def _store(db: AsyncSession, release: ReleaseRow) -> None:
+async def _store(db: AsyncSession, release: ReleaseRow, chart: Chart) -> None:
     try:
         async with db.begin():
+            # Without the lock, another request could replace the chart between this check and the insert.
+            if not await crud.lock_chart(db, chart):
+                raise ChartChangedError(chart.id)
             await crud.create_release(db, release)
     except IntegrityError:
-        if await crud.get_chart(db, release.chart_id) is None:
-            raise ChartNotRegisteredError(release.chart_id) from None
         if not release.multi_deployable and await crud.project_has_chart(db, release.project_id, release.chart_id):
             raise ReleaseLimitReachedError(release.chart_id) from None
         raise

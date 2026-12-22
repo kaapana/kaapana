@@ -42,6 +42,11 @@ class ChartNotRegisteredError(ConflictError):
         super().__init__(f"No chart with the id '{chart_id}' is registered.")
 
 
+class ChartChangedError(ConflictError):
+    def __init__(self, chart_id: str):
+        super().__init__(f"The chart '{chart_id}' was unregistered or replaced during the install.")
+
+
 class ReleaseLimitReachedError(ConflictError):
     def __init__(self, chart_id: str):
         super().__init__(

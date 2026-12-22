@@ -18,8 +18,8 @@ router = APIRouter(tags=["Releases"])
         status.HTTP_404_NOT_FOUND: {"model": ErrorDetail, "description": "No project with this id exists."},
         status.HTTP_409_CONFLICT: {
             "model": ErrorDetail,
-            "description": "The chart is not registered, the chart is not multi_deployable and the project has a "
-            "release of it, or the project is archived.",
+            "description": "The chart is not registered or changes during the install, the chart is not "
+            "multi_deployable and the project has a release of it, or the project is archived.",
         },
         status.HTTP_502_BAD_GATEWAY: {
             "model": ErrorDetail,

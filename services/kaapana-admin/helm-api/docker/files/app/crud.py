@@ -34,6 +34,15 @@ async def get_chart_with_archive(db: AsyncSession, chart_id: str) -> Chart | Non
     return await db.get(Chart, chart_id, options=[undefer(Chart.chart_archive)])
 
 
+async def lock_chart(db: AsyncSession, chart: Chart) -> bool:
+    """Keep other requests from deleting the chart until the transaction ends.
+
+    The result is False when the chart is no longer registered with the same file.
+    """
+    query = select(Chart.id).where(Chart.id == chart.id, Chart.chart_archive == chart.chart_archive)
+    return await db.scalar(query.with_for_update(read=True, key_share=True)) is not None
+
+
 async def project_has_chart(db: AsyncSession, project_id: UUID, chart_id: str) -> bool:
     query = select(Release.id).where(Release.project_id == project_id, Release.chart_id == chart_id).limit(1)
     return await db.scalar(query) is not None

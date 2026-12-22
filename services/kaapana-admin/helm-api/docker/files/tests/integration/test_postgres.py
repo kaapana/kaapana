@@ -1,4 +1,5 @@
 import asyncio
+import gzip
 import json
 import os
 from datetime import UTC, datetime
@@ -329,3 +330,48 @@ async def test_no_database_connection_is_held_while_helm_and_aii_work(client, da
     assert (await _install(client)).status_code == 201
 
     assert held == {"lint": 0, "get_project": 0, "dry_run": 0, "install": 0}
+
+
+@pytest.mark.parametrize("is_registered_again", [False, True])
+async def test_a_chart_that_changes_during_an_install_is_not_installed(
+    client, database, helm, monkeypatch, is_registered_again
+):
+    chart_bytes = pack_folder()
+    other_chart_bytes = gzip.compress(gzip.decompress(chart_bytes), compresslevel=1)
+    await register(client, chart_bytes)
+    dry_run = helm.dry_run
+
+    async def _change_chart_and_dry_run(*args, **kwargs):
+        assert (await client.delete("/v1/charts/jupyterlab")).status_code == 204
+        if is_registered_again:
+            assert (await register(client, other_chart_bytes)).status_code == 201
+        return await dry_run(*args, **kwargs)
+
+    monkeypatch.setattr(helm, "dry_run", _change_chart_and_dry_run)
+
+    response = await _install(client)
+
+    assert response.status_code == 409
+    assert "install" not in [call.method for call in helm.calls]
+    async with database() as db:
+        assert await db.scalar(select(func.count()).select_from(Release)) == 0
+
+
+async def test_a_chart_is_not_unregistered_while_a_release_of_it_is_stored(client, database, monkeypatch):
+    await register(client, pack_folder())
+    create_release = crud.create_release
+    unregistrations = []
+
+    async def _create_release_after_unregistration_started(db, release):
+        unregistrations.append(asyncio.create_task(client.delete("/v1/charts/jupyterlab")))
+        # The unregistration needs some time to reach the lock before the release is stored.
+        await asyncio.sleep(0.2)
+        await create_release(db, release)
+
+    monkeypatch.setattr(crud, "create_release", _create_release_after_unregistration_started)
+
+    response = await _install(client)
+
+    assert response.status_code == 201
+    [unregistration] = await asyncio.gather(*unregistrations)
+    assert unregistration.status_code == 409

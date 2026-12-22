@@ -19,8 +19,9 @@ router = APIRouter(tags=["Releases"])
         },
         status.HTTP_409_CONFLICT: {
             "model": ErrorDetail,
-            "description": "The chart is not registered, the chart is not multi_deployable and the project has a "
-            "release of it, the project does not exist or is archived, or an object of the release exists already.",
+            "description": "The chart is not registered or changes during the install, the chart is not "
+            "multi_deployable and the project has a release of it, the project does not exist or is archived, or an "
+            "object of the release exists already.",
         },
         status.HTTP_500_INTERNAL_SERVER_ERROR: {
             "model": ErrorDetail,
@@ -38,8 +39,8 @@ async def install_release(request: ReleaseCreate, db: Database, helm: HelmClient
 
     The Helm API checks the request in this order and answers at the first check that fails: the chart
     is registered, the limit of the chart, the parameters against the declarations of the chart, the
-    project, the stored file of the chart, and a helm dry run. Installs at the same time cannot exceed the limit
-    either, because the database enforces it.
+    project, the stored file of the chart, a helm dry run, and that the chart is still the same as at the
+    start. Installs at the same time cannot exceed the limit either, because the database enforces it.
 
     The release is stored before helm installs it. If the install fails and helm has no record of the release,
     the release is deleted again. Otherwise objects of it can exist in the cluster, so it stays stored until it

@@ -7,6 +7,7 @@ from app.aii import Aii, AiiError, AiiProject
 pytestmark = pytest.mark.asyncio
 
 PROJECT_ID = uuid4()
+BODY = {"id": str(PROJECT_ID), "kubernetes_namespace": "site-a-project-12345678", "is_archived": False}
 
 
 def _aii(handler):
@@ -18,7 +19,7 @@ async def test_the_namespace_of_a_project_is_read_from_aii():
 
     def handler(request):
         requested.append(str(request.url))
-        return httpx.Response(200, json={"id": str(PROJECT_ID), "kubernetes_namespace": "site-a-project-12345678"})
+        return httpx.Response(200, json=BODY)
 
     project = await _aii(handler).get_project(PROJECT_ID)
 
@@ -27,7 +28,7 @@ async def test_the_namespace_of_a_project_is_read_from_aii():
 
 
 async def test_an_archived_project_is_marked_as_archived():
-    body = {"kubernetes_namespace": "site-a-project-12345678", "is_archived": True}
+    body = {**BODY, "is_archived": True}
 
     project = await _aii(lambda request: httpx.Response(200, json=body)).get_project(PROJECT_ID)
 
@@ -42,11 +43,13 @@ async def test_a_project_that_aii_does_not_know_has_no_project():
     "response",
     [
         httpx.Response(500),
-        httpx.Response(200, json={"id": "x"}),
-        httpx.Response(200, json={"kubernetes_namespace": ""}),
+        httpx.Response(200, json=[]),
+        httpx.Response(200, json={**BODY, "kubernetes_namespace": ""}),
+        httpx.Response(200, json={**BODY, "is_archived": None}),
+        httpx.Response(200, json={key: value for key, value in BODY.items() if key != "is_archived"}),
     ],
 )
-async def test_an_answer_of_aii_without_a_namespace_is_an_error(response):
+async def test_an_answer_of_aii_that_is_not_a_complete_project_is_an_error(response):
     with pytest.raises(AiiError):
         await _aii(lambda request: response).get_project(PROJECT_ID)
 

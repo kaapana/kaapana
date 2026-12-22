@@ -43,8 +43,11 @@ class Aii:
         try:
             project = response.json()
             namespace = project.get("kubernetes_namespace")
+            is_archived = project.get("is_archived")
         except (ValueError, AttributeError):
             raise AiiError("AII does not answer with a project.") from None
         if not isinstance(namespace, str) or not namespace:
             raise AiiError("AII returns no Kubernetes namespace for the project.")
-        return AiiProject(namespace=namespace, is_archived=project.get("is_archived") is True)
+        if not isinstance(is_archived, bool):
+            raise AiiError("AII does not tell whether the project is archived.")
+        return AiiProject(namespace=namespace, is_archived=is_archived)

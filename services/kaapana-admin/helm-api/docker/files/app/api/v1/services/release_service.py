@@ -34,10 +34,10 @@ MAX_CHART_NAME_LENGTH = 44
 
 
 async def install_release(db: AsyncSession, helm: Helm, aii: Aii, request: ReleaseCreate) -> Release:
-    chart, content = await _get_chart_below_limit(db, request)
-    chart_archive = chart.chart_archive
+    # Helm can take minutes, so the database connection is given back before AII and helm are called.
+    async with db.begin():
+        chart, content = await _get_chart_below_limit(db, request)
     chart_values = release_validation.validate_parameters(content, request.parameters)
-    await _release_connection(db)
 
     namespace = await _get_namespace(aii, request)
     release = _new_release(request, content, namespace)
@@ -45,7 +45,7 @@ async def install_release(db: AsyncSession, helm: Helm, aii: Aii, request: Relea
 
     with tempfile.TemporaryDirectory() as temp_dir:
         unpack_dir = Path(temp_dir)
-        await _unpack(chart_archive, unpack_dir)
+        await _unpack(chart, unpack_dir)
         chart_dir = unpack_dir / CHART_FOLDER_NAME
         values_file = unpack_dir / VALUES_FILE_NAME
         values_file.write_text(yaml.safe_dump(values))
@@ -67,10 +67,6 @@ async def _get_chart_below_limit(db: AsyncSession, request: ReleaseCreate) -> tu
     if not content.multi_deployable and await crud.project_has_chart(db, request.project_id, request.chart_id):
         raise ReleaseLimitReachedError(request.chart_id)
     return chart, content
-
-
-async def _release_connection(db: AsyncSession) -> None:
-    await db.rollback()
 
 
 async def _get_namespace(aii: Aii, request: ReleaseCreate) -> str:
@@ -126,9 +122,9 @@ def _build_values(release: ReleaseRow, chart_values: dict[str, ParameterValue]) 
     return values
 
 
-async def _unpack(chart_archive: bytes, unpack_dir: Path) -> None:
+async def _unpack(chart: Chart, unpack_dir: Path) -> None:
     try:
-        await asyncio.to_thread(unpack_chart_file, chart_archive, unpack_dir)
+        await asyncio.to_thread(unpack_chart_file, chart.chart_archive, unpack_dir)
     except InvalidTarFileError as error:
         raise InvalidChartError(str(error)) from None
 
@@ -144,9 +140,9 @@ async def _dry_run(helm: Helm, release: ReleaseRow, chart_dir: Path, values_file
 
 async def _store(db: AsyncSession, release: ReleaseRow) -> None:
     try:
-        await crud.create_release(db, release)
+        async with db.begin():
+            await crud.create_release(db, release)
     except IntegrityError:
-        await db.rollback()
         if await crud.get_chart(db, release.chart_id) is None:
             raise ChartNotRegisteredError(release.chart_id) from None
         if not release.multi_deployable and await crud.project_has_chart(db, release.project_id, release.chart_id):
@@ -169,7 +165,8 @@ async def _install(db: AsyncSession, helm: Helm, release: ReleaseRow, chart_dir:
 
     message = _without_path(install.message, chart_dir.parent)
     if await _is_unknown_to_helm(helm, release):
-        await crud.delete_release(db, release.id)
+        async with db.begin():
+            await crud.delete_release(db, release.id)
         raise UpstreamError(f"helm does not install the release:\n{message}")
     raise InstallFailedError(release.id, message)
 

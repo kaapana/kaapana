@@ -14,15 +14,16 @@ from app.api.v1.services import release_validation
 from app.api.v1.services.errors import (
     ChartChangedError,
     ChartNotRegisteredError,
+    ConflictError,
     InstallFailedError,
-    InvalidChartError,
     InvalidReleaseError,
     ProjectArchivedError,
     ProjectNotFoundError,
     ReleaseLimitReachedError,
+    StoredChartError,
     UpstreamError,
 )
-from app.helm import Helm, HelmError
+from app.helm import Helm, HelmError, HelmFailureReason
 from app.models import Chart
 from app.models import Release as ReleaseRow
 from app.schemas import HelmChartContent, ParameterValue, Release, ReleaseCreate
@@ -127,7 +128,7 @@ async def _unpack(chart: Chart, unpack_dir: Path) -> None:
     try:
         await asyncio.to_thread(unpack_chart_file, chart.chart_archive, unpack_dir)
     except InvalidTarFileError as error:
-        raise InvalidChartError(str(error)) from None
+        raise StoredChartError(chart.id, str(error)) from None
 
 
 async def _dry_run(helm: Helm, release: ReleaseRow, chart_dir: Path, values_file: Path) -> None:
@@ -135,8 +136,18 @@ async def _dry_run(helm: Helm, release: ReleaseRow, chart_dir: Path, values_file
         dry_run = await helm.dry_run(release.helm_release_name, chart_dir, release.namespace, values_file=values_file)
     except HelmError as error:
         raise UpstreamError(f"helm cannot run the dry run: {error}") from None
-    if not dry_run.ok:
-        raise InvalidReleaseError(f"helm rejects the release:\n{_without_path(dry_run.message, chart_dir.parent)}")
+    if dry_run.ok:
+        return
+
+    message = _without_path(dry_run.message, chart_dir.parent)
+    match dry_run.reason:
+        # An error in a template has the reason UNKNOWN. The parameters of the request can cause such an error.
+        case HelmFailureReason.INVALID_VALUES | HelmFailureReason.UNKNOWN:
+            raise InvalidReleaseError(f"helm rejects the release:\n{message}")
+        case HelmFailureReason.OBJECT_EXISTS:
+            raise ConflictError(f"The release has an object that exists already:\n{message}")
+        case _:
+            raise UpstreamError(f"helm cannot check the release:\n{message}")
 
 
 async def _store(db: AsyncSession, release: ReleaseRow, chart: Chart) -> None:

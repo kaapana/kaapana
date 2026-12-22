@@ -1,9 +1,15 @@
+import socket
+
 import pytest
 from app import dependencies
+from app.api.v1.services.errors import ServiceError
 from app.config import settings
 from app.dependencies import get_db
 from app.helm import HelmError
-from app.main import app
+from app.main import STATUS_CODES, app
+from asyncpg import CannotConnectNowError, TooManyConnectionsError
+from sqlalchemy.exc import InterfaceError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 pytestmark = pytest.mark.asyncio
 
@@ -63,6 +69,31 @@ async def test_a_route_answers_503_when_helm_gives_no_answer(client):
     assert response.json() == {"detail": "helm install did not finish within 300 seconds."}
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        ConnectionRefusedError("connection refused"),
+        TimeoutError(),
+        socket.gaierror("name unknown"),
+        InterfaceError("SELECT 1", {}, Exception("connection is closed")),
+        CannotConnectNowError("the database system is starting up"),
+        TooManyConnectionsError("sorry, too many clients already"),
+        PoolTimeoutError("QueuePool limit reached"),
+    ],
+)
+async def test_a_route_answers_503_when_the_database_does_not_answer(client, monkeypatch, error):
+    class _SessionWithoutDatabase:
+        async def scalars(self, statement):
+            raise error
+
+    monkeypatch.setitem(app.dependency_overrides, get_db, _SessionWithoutDatabase)
+
+    response = await client.get("/v1/charts")
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "The database does not answer."}
+
+
 async def test_the_routes_get_a_helm_with_the_time_limits_of_the_settings(monkeypatch):
     monkeypatch.setattr(settings, "HELM_CHANGE_TIMEOUT_S", 600)
     monkeypatch.setattr(settings, "HELM_CHECK_TIMEOUT_S", 20)
@@ -84,11 +115,16 @@ async def test_the_error_answers_of_the_chart_routes_have_a_type(client):
 
     error_answers = {
         ("post", "/v1/charts"): ["400", "409", "503"],
-        ("post", "/v1/releases"): ["400", "404", "409", "502"],
-        ("get", "/v1/charts/{chart_id}"): ["404"],
-        ("delete", "/v1/charts/{chart_id}"): ["404", "409"],
+        ("post", "/v1/releases"): ["400", "409", "500", "503"],
+        ("get", "/v1/charts"): ["503"],
+        ("get", "/v1/charts/{chart_id}"): ["404", "503"],
+        ("delete", "/v1/charts/{chart_id}"): ["404", "409", "503"],
     }
     for (method, path), status_codes in error_answers.items():
         for status_code in status_codes:
             answer = paths[path][method]["responses"][status_code]
             assert answer["content"]["application/json"]["schema"] == {"$ref": "#/components/schemas/ErrorDetail"}
+
+
+async def test_every_error_of_the_services_has_a_status_code():
+    assert set(ServiceError.__subclasses__()) == set(STATUS_CODES)

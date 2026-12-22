@@ -5,17 +5,13 @@ from fastapi import APIRouter, File, Form, UploadFile, status
 from app.api.v1.services import chart_service
 from app.config import settings
 from app.dependencies import Database, HelmClient
-from app.schemas import ErrorDetail, RegisteredChart
+from app.schemas import ChartId, ErrorDetail, RegisteredChart
 
 router = APIRouter(tags=["Charts"])
 
-ChartId = Annotated[
-    str,
-    Form(
-        max_length=253,
-        pattern=r"^[a-z0-9][a-z0-9._-]*$",
-        description="Chosen by the caller. Lowercase letters, digits, dots, underscores and hyphens.",
-    ),
+NewChartId = Annotated[
+    ChartId,
+    Form(description="Chosen by the caller. Lowercase letters, digits, dots, underscores and hyphens."),
 ]
 ChartFile = Annotated[
     UploadFile,
@@ -23,16 +19,23 @@ ChartFile = Annotated[
 ]
 
 CHART_NOT_FOUND = {"model": ErrorDetail, "description": "No chart with this id is registered."}
+DATABASE_UNREACHABLE = {"model": ErrorDetail, "description": "The database does not answer."}
 
 
-@router.get("/charts")
+@router.get("/charts", responses={status.HTTP_503_SERVICE_UNAVAILABLE: DATABASE_UNREACHABLE})
 async def get_charts(db: Database) -> list[RegisteredChart]:
     """Get all registered charts, ordered by id. The answer holds the content of each chart, not its file."""
     return await chart_service.get_charts(db)
 
 
-@router.get("/charts/{chart_id}", responses={status.HTTP_404_NOT_FOUND: CHART_NOT_FOUND})
-async def get_chart(chart_id: str, db: Database) -> RegisteredChart:
+@router.get(
+    "/charts/{chart_id}",
+    responses={
+        status.HTTP_404_NOT_FOUND: CHART_NOT_FOUND,
+        status.HTTP_503_SERVICE_UNAVAILABLE: DATABASE_UNREACHABLE,
+    },
+)
+async def get_chart(chart_id: ChartId, db: Database) -> RegisteredChart:
     """Get one registered chart. The answer holds the content of the chart, not its file."""
     return await chart_service.get_chart(db, chart_id)
 
@@ -46,10 +49,15 @@ async def get_chart(chart_id: str, db: Database) -> RegisteredChart:
             "description": "The chart file is invalid. The detail says why.",
         },
         status.HTTP_409_CONFLICT: {"model": ErrorDetail, "description": "A chart with this id is already registered."},
-        status.HTTP_503_SERVICE_UNAVAILABLE: {"model": ErrorDetail, "description": "Helm could not check the chart."},
+        status.HTTP_503_SERVICE_UNAVAILABLE: {
+            "model": ErrorDetail,
+            "description": "Helm could not check the chart, or the database does not answer.",
+        },
     },
 )
-async def register_chart(chart_id: ChartId, chart_file: ChartFile, db: Database, helm: HelmClient) -> RegisteredChart:
+async def register_chart(
+    chart_id: NewChartId, chart_file: ChartFile, db: Database, helm: HelmClient
+) -> RegisteredChart:
     """Register a chart under an id. The Extension Manager calls this.
 
     The tar.gz file holds exactly `helm-chart-content.json` and the folder `chart` at its root.
@@ -69,8 +77,9 @@ async def register_chart(chart_id: ChartId, chart_file: ChartFile, db: Database,
     responses={
         status.HTTP_404_NOT_FOUND: CHART_NOT_FOUND,
         status.HTTP_409_CONFLICT: {"model": ErrorDetail, "description": "Releases of the chart exist."},
+        status.HTTP_503_SERVICE_UNAVAILABLE: DATABASE_UNREACHABLE,
     },
 )
-async def unregister_chart(chart_id: str, db: Database) -> None:
+async def unregister_chart(chart_id: ChartId, db: Database) -> None:
     """Unregister a chart. The Extension Manager calls this. It fails while releases of the chart exist."""
     await chart_service.unregister_chart(db, chart_id)

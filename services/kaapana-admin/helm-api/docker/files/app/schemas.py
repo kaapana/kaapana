@@ -81,9 +81,11 @@ class ErrorDetail(Strict):
 
 ParameterValue = str | int | bool
 
+ChartId = Annotated[str, Field(max_length=253, pattern=r"^[a-z0-9][a-z0-9._-]*$")]
+
 
 class ReleaseCreate(Strict):
-    chart_id: str
+    chart_id: ChartId
     name: str = Field(
         min_length=1,
         max_length=100,

@@ -22,8 +22,11 @@ async def get_chart(db: AsyncSession, chart_id: str) -> RegisteredChart:
 
 
 async def register_chart(db: AsyncSession, helm: Helm, chart_id: str, chart_bytes: bytes) -> RegisteredChart:
-    if await crud.get_chart(db, chart_id) is not None:
-        raise ChartAlreadyRegisteredError(chart_id)
+    # Helm can take minutes, so the database connection is given back before it is called.
+    async with db.begin():
+        # The database refuses a taken id too. This check only answers earlier, before the file is checked.
+        if await crud.get_chart(db, chart_id) is not None:
+            raise ChartAlreadyRegisteredError(chart_id)
 
     chart_content = await validate_chart_file(chart_bytes, helm)
     chart = Chart(
@@ -35,9 +38,9 @@ async def register_chart(db: AsyncSession, helm: Helm, chart_id: str, chart_byte
     )
 
     try:
-        await crud.create_chart(db, chart)
+        async with db.begin():
+            await crud.create_chart(db, chart)
     except IntegrityError:
-        await db.rollback()
         if await crud.get_chart(db, chart_id) is not None:
             raise ChartAlreadyRegisteredError(chart_id) from None
         raise
@@ -46,15 +49,14 @@ async def register_chart(db: AsyncSession, helm: Helm, chart_id: str, chart_byte
 
 
 async def unregister_chart(db: AsyncSession, chart_id: str) -> None:
-    if await crud.get_chart(db, chart_id) is None:
-        raise ChartNotFoundError(chart_id)
-    if await crud.chart_has_releases(db, chart_id):
-        raise ChartInUseError(chart_id)
-
     try:
-        await crud.delete_chart(db, chart_id)
+        async with db.begin():
+            if await crud.get_chart(db, chart_id) is None:
+                raise ChartNotFoundError(chart_id)
+            if await crud.chart_has_releases(db, chart_id):
+                raise ChartInUseError(chart_id)
+            await crud.delete_chart(db, chart_id)
     except IntegrityError:
-        await db.rollback()
         raise ChartInUseError(chart_id) from None
 
 

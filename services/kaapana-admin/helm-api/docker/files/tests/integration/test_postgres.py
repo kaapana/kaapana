@@ -307,3 +307,25 @@ async def test_installs_of_a_chart_that_is_not_multi_deployable_at_the_same_time
     assert sorted(response.status_code for response in responses) == [201, 409, 409, 409, 409]
     async with database() as db:
         assert await db.scalar(select(func.count()).select_from(Release)) == 1
+
+
+async def test_no_database_connection_is_held_while_helm_and_aii_work(client, database, helm, aii, monkeypatch):
+    held = {}
+
+    def _count_connections(service, method):
+        original = getattr(service, method)
+
+        async def _counting(*args, **kwargs):
+            held[method] = database.kw["bind"].pool.checkedout()
+            return await original(*args, **kwargs)
+
+        monkeypatch.setattr(service, method, _counting)
+
+    for method in ("lint", "dry_run", "install"):
+        _count_connections(helm, method)
+    _count_connections(aii, "get_project")
+
+    assert (await register(client, pack_folder())).status_code == 201
+    assert (await _install(client)).status_code == 201
+
+    assert held == {"lint": 0, "get_project": 0, "dry_run": 0, "install": 0}

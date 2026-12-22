@@ -18,12 +18,11 @@ async def get_charts(db: AsyncSession) -> list[Chart]:
 
 async def create_chart(db: AsyncSession, chart: Chart) -> None:
     db.add(chart)
-    await db.commit()
+    await db.flush()
 
 
 async def delete_chart(db: AsyncSession, chart_id: str) -> None:
     await db.execute(delete(Chart).where(Chart.id == chart_id))
-    await db.commit()
 
 
 async def chart_has_releases(db: AsyncSession, chart_id: str) -> bool:
@@ -42,9 +41,8 @@ async def project_has_chart(db: AsyncSession, project_id: UUID, chart_id: str) -
 
 async def create_release(db: AsyncSession, release: Release) -> None:
     db.add(release)
-    await db.commit()
+    await db.flush()
 
 
 async def delete_release(db: AsyncSession, release_id: UUID) -> None:
     await db.execute(delete(Release).where(Release.id == release_id))
-    await db.commit()

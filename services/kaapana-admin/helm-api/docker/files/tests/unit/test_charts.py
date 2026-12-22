@@ -80,6 +80,8 @@ async def test_helm_lint_gets_the_defaults_and_the_values_that_an_install_passes
     platform_values = call.values["global"]["kaapana"]
     assert platform_values["registry_url"] == "registry.example"
     assert platform_values["project"]["namespace"] == "site-a-project-00000000"
+    assert call.values["global"]["registry_url"] == "registry.example"
+    assert call.values["global"]["project_namespace"] == "site-a-project-00000000"
 
 
 async def test_the_caller_chooses_the_id(client, database, helm):

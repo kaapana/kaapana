@@ -3,7 +3,9 @@ from uuid import UUID
 from app.aii import AiiError, AiiProject
 
 NAMESPACE = "site-a-project-12345678"
-PROJECT = AiiProject(short_id="12345678", namespace=NAMESPACE, bucket="project-12345678", is_archived=False)
+PROJECT = AiiProject(
+    name="lung-ct", short_id="12345678", namespace=NAMESPACE, bucket="project-12345678", is_archived=False
+)
 
 
 class FakeAii:

@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Any
 
 from pydantic import Field, NonNegativeInt, PositiveInt
 from pydantic_settings import BaseSettings
@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     BUILD_VERSION: NonEmpty
     PULL_POLICY: NonEmpty
     INTERNAL_CIDRS: list[str]
+    # Charts that do not read `global.kaapana` yet find these values of the platform directly under `global`.
+    LEGACY_GLOBAL: dict[str, Any]
 
 
 settings = Settings()

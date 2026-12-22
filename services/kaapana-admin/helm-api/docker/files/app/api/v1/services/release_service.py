@@ -61,6 +61,7 @@ async def install_release(db: AsyncSession, helm: Helm, aii: Aii, request: Relea
             namespace=project.namespace,
             bucket=project.bucket,
         ),
+        project.name,
     )
 
     with tempfile.TemporaryDirectory() as temp_dir:

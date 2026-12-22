@@ -24,3 +24,84 @@ chart_file_limits:
   max_file_bytes: 2097152 # 2Mi
   max_unpacked_bytes: 33554432 # 32Mi
   max_entries: 2000 # files and folders
+
+# These are the values of the platform that every chart gets under their old names in `global`. Charts that read
+# `global.kaapana` do not need them. The values that are commented out are logins and passwords. Helm stores all passed
+# values in the namespace of the project, and no extension chart of this repository reads these.
+legacy_global_keys:
+  - admin_namespace
+  - airflow_cpu_limit
+  - airflow_cpu_request
+  - airflow_memory_limit
+  - airflow_memory_request
+  - airflow_parallelism
+  - build_timestamp
+  - default_admin_limits_mem
+  - default_admin_requests_mem
+  - deployment_timestamp
+  - dev_mode
+  - dicom_port
+  - email_address_sender
+  - extensions_namespace
+  - fast_data_dir
+  - gpu_support
+  - helm_chart_name
+  - helm_namespace
+  - helm_release_name
+  - hostname
+  - http_port
+  - http_proxy
+  - https_port
+  - https_proxy
+  - include_reverse_proxy
+  - instance_name
+  - instance_uid
+  - internalCidrs
+  - kaapana_build_version
+  - keycloak_admin_password_temporary
+  - keycloak_ldap_egress_cidrs
+  - keycloak_migration_bootstrap
+  - login_header
+  - login_institution_logo
+  - login_institution_name
+  - login_notice
+  - login_subheader
+  - main_node_name
+  - mount_points_to_monitor
+  - offline_mode
+  - opensearch_memory_limit
+  - opensearch_memory_request
+  - pacs_memory_limit
+  - pacs_memory_request
+  - pacs_patient_issuer_policy
+  - pacs_patient_issuer_value
+  - plain_http
+  - platform_build_branch
+  - platform_last_commit_timestamp
+  - platform_prefix
+  - prefetch_extensions
+  - pull_policy_images
+  - pull_policy_jobs
+  - pull_policy_pods
+  - registry_url
+  - services_namespace
+  - slow_data_dir
+  - smtp_host
+  - smtp_port
+  - storage_class_fast
+  - storage_class_slow
+  - storage_class_workflow
+  - storage_node
+  - volume_slow_data
+  - credentials_minio_username
+  - credentials_minio_password
+  - oidc_client_secret
+  # - credentials_registry_username
+  # - credentials_registry_password
+  # - credentials_keycloak_admin_username
+  # - credentials_keycloak_admin_password
+  # - credentials_grafana_username
+  # - credentials_grafana_password
+  # - smtp_username
+  # - smtp_password
+  # - kaapana_init_password

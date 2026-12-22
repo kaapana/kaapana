@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from app.api.v1.services.errors import InvalidChartError
 from app.helm import Helm
-from app.helm_values import build_example_values, write_values_file
+from app.helm_values import build_example_values, get_platform_paths, write_values_file
 from app.parameters import InvalidParametersError, check_declarations, get_defaults
 from app.schemas import HelmChartContent
 from app.utils.chart_files import CHART_FOLDER_NAME, CONTENT_FILE_NAME, unpack_chart_file
@@ -69,7 +69,7 @@ def _describe_field_error(field_error: dict) -> str:
 
 def _check_declarations(chart_content: HelmChartContent, chart_dir: Path) -> None:
     try:
-        check_declarations(chart_content, _read_values_file(chart_dir / VALUES_FILE_NAME))
+        check_declarations(chart_content, _read_values_file(chart_dir / VALUES_FILE_NAME), get_platform_paths())
     except InvalidParametersError as error:
         raise InvalidChartError(str(error)) from None
 

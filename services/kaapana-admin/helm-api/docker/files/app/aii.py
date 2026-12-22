@@ -12,6 +12,7 @@ class AiiError(Exception):
 
 @dataclass(frozen=True)
 class AiiProject:
+    name: str
     short_id: str
     namespace: str
     bucket: str
@@ -42,6 +43,7 @@ class Aii:
         try:
             project = response.json()
             fields = {
+                "name": project.get("name"),
                 "short_id": project.get("short_id"),
                 "namespace": project.get("kubernetes_namespace"),
                 "bucket": project.get("s3_bucket"),

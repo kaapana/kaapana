@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
 import yaml
@@ -63,6 +64,7 @@ def build_values(
     helm_release_name: str,
     chart: ChartValues,
     project: ProjectValues,
+    project_name: str,
 ) -> dict:
     """Build the values that helm puts over the values.yaml of the chart.
 
@@ -71,7 +73,8 @@ def build_values(
     1. The values.yaml of the chart. Helm merges it with the result of this function.
     2. `chart_values`, by their dotted path. Each one is the value of the user, or else the default of the parameter.
        A parameter with neither is left out, so the values.yaml of the chart applies.
-    3. The values of the platform under `global.kaapana`.
+    3. The values of the platform under their old names, directly under `global`.
+    4. The values of the platform under `global.kaapana`.
 
     The registration of a chart refuses parameters that overlap with each other or with the values of the platform.
     """
@@ -82,8 +85,9 @@ def build_values(
         for parent in parents:
             node = node.setdefault(parent, {})
         node[key] = value
-    platform_values = _get_platform_values(release, helm_release_name, chart, project)
-    values.setdefault("global", {})["kaapana"] = platform_values.model_dump()
+    global_values = values.setdefault("global", {})
+    global_values.update(_get_legacy_values(project, project_name))
+    global_values["kaapana"] = _get_platform_values(release, helm_release_name, chart, project).model_dump()
     return values
 
 
@@ -102,7 +106,14 @@ def build_example_values(content_name: str, content_version: str, chart_values: 
         f"{content_name}-{short_id}",
         ChartValues(id=content_name, version=content_version),
         project,
+        "example",
     )
+
+
+def get_platform_paths() -> list[str]:
+    """Return the paths of the chart values that only the platform sets."""
+    example_global = build_example_values("example", "1", {})["global"]
+    return [f"global.{key}" for key in example_global]
 
 
 def _get_platform_values(
@@ -123,6 +134,17 @@ def _get_platform_values(
         platform_prefix=settings.PLATFORM_PREFIX,
         internal_cidrs=settings.INTERNAL_CIDRS,
     )
+
+
+def _get_legacy_values(project: ProjectValues, project_name: str) -> dict[str, Any]:
+    """Return the values of the platform under their old names, for charts that do not read `global.kaapana` yet."""
+    return {
+        **settings.LEGACY_GLOBAL,
+        "project_id": project.id,
+        "project_name": project_name,
+        "project_short_id": project.short_id,
+        "project_namespace": project.namespace,
+    }
 
 
 def write_values_file(folder: Path, values: dict) -> Path:

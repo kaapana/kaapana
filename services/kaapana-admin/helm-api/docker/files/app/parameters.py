@@ -7,8 +7,6 @@ from pydantic_core import ErrorDetails
 from app.parameter_types import ListParameter, ParameterDeclaration
 from app.schemas import HelmChartContent, ParameterValue
 
-PLATFORM_VALUES_PATH = "global.kaapana"
-
 
 class InvalidParametersError(Exception):
     def __init__(self, problems: list[str]):
@@ -18,8 +16,10 @@ class InvalidParametersError(Exception):
 # Pydantic does not run these rules as validators, for two reasons. It would stop before the checks that need the
 # values.yaml, so the developer would not see all problems at once. It would also apply these rules to a stored
 # chart at every read, so a stricter rule could make an old chart unreadable.
-def check_declarations(content: HelmChartContent, values_yaml: object) -> None:
+def check_declarations(content: HelmChartContent, values_yaml: object, platform_paths: list[str]) -> None:
     """Refuse parameters that no user of the chart could set correctly.
+
+    The platform overwrites the chart values at `platform_paths`, so the value of a user would be lost there.
 
     Raises InvalidParametersError with the problems of all parameters, so that the developer can fix them together.
     """
@@ -30,7 +30,7 @@ def check_declarations(content: HelmChartContent, values_yaml: object) -> None:
         for path in _duplicates(p.chart_value for p in content.parameters)
     ]
     for parameter in content.parameters:
-        problems += _chart_value_problems(parameter, values_yaml)
+        problems += _chart_value_problems(parameter, values_yaml, platform_paths)
         if rule_problem := parameter.rule_problem():
             problems.append(f"The parameter '{parameter.key}' is not valid: {rule_problem}")
         elif parameter.default is not None:
@@ -81,9 +81,9 @@ def _entry(field_error: ErrorDetails) -> str:
     return f" at entry {field_error['loc'][0] + 1}" if field_error["loc"] else ""
 
 
-def _chart_value_problems(parameter: ParameterDeclaration, values_yaml: object) -> list[str]:
+def _chart_value_problems(parameter: ParameterDeclaration, values_yaml: object, platform_paths: list[str]) -> list[str]:
     subject = f"The parameter '{parameter.key}' sets the chart value '{parameter.chart_value}', which"
-    if _overlap(parameter.chart_value, PLATFORM_VALUES_PATH):
+    if any(_overlap(parameter.chart_value, path) for path in platform_paths):
         return [f"{subject} the platform sets."]
 
     value = values_yaml

@@ -81,6 +81,11 @@ async def test_helm_gets_the_release_the_namespace_and_the_values(client, databa
             "data": {"projectFolder": "/data"},
             "resources": {"limits": {"memory": 16}},
             "global": {
+                "registry_url": "registry.example",
+                "project_id": str(PROJECT_ID),
+                "project_name": "lung-ct",
+                "project_short_id": "12345678",
+                "project_namespace": NAMESPACE,
                 "kaapana": {
                     "release": {"id": release["id"], "name": "my-notebook"},
                     "chart": {"id": "jupyterlab", "version": "4.3.0"},
@@ -99,7 +104,7 @@ async def test_helm_gets_the_release_the_namespace_and_the_values(client, databa
                     "image_pull_secret": "registry-secret",
                     "platform_prefix": "site-a",
                     "internal_cidrs": ["10.1.0.0/16"],
-                }
+                },
             },
         }
     assert not helm.calls[0].chart.exists()
@@ -126,6 +131,16 @@ async def test_two_parameters_can_set_values_below_the_same_parent(client, datab
     await install(client, parameters={"cpu": 2, "memory": 4})
 
     assert helm.calls[0].values["resources"] == {"limits": {"cpu": 2, "memory": 4}}
+
+
+async def test_a_parameter_can_set_a_value_beside_the_old_values_of_the_platform(client, database, helm, aii):
+    parameter = {"key": "prefix", "label": "Prefix", "type": "string", "chart_value": "global.minio_prefix"}
+    await add_chart(database, parameters=[parameter])
+
+    await install(client, parameters={"prefix": "/images"})
+
+    assert helm.calls[0].values["global"]["minio_prefix"] == "/images"
+    assert helm.calls[0].values["global"]["registry_url"] == "registry.example"
 
 
 async def test_a_list_of_the_user_replaces_the_default_list(client, database, helm, aii):

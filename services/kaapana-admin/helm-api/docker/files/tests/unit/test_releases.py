@@ -3,6 +3,7 @@ from uuid import uuid4
 
 import pytest
 from app.aii import AiiError, AiiProject
+from app.config import settings
 from app.dependencies import get_aii
 from app.helm import HelmError, HelmFailureReason, HelmResult
 from app.main import app
@@ -268,6 +269,42 @@ async def test_a_rejected_dry_run_answers_400_and_stores_nothing(client, databas
     assert await stored_releases(database) == []
 
 
+@pytest.mark.parametrize(
+    ("reason", "status_code"),
+    [
+        (HelmFailureReason.INVALID_VALUES, 400),
+        (HelmFailureReason.UNKNOWN, 400),
+        (HelmFailureReason.OBJECT_EXISTS, 409),
+        (HelmFailureReason.CLUSTER_UNREACHABLE, 503),
+        (HelmFailureReason.NO_PERMISSION, 503),
+    ],
+)
+async def test_the_reason_of_a_rejected_dry_run_decides_the_status_code(
+    client, database, helm, aii, reason, status_code
+):
+    await add_chart(database)
+    helm.results["dry_run"] = HelmResult(ok=False, message="Error: refused", reason=reason)
+
+    response = await install(client)
+
+    assert response.status_code == status_code
+    assert "Error: refused" in response.json()["detail"]
+    assert await stored_releases(database) == []
+
+
+async def test_a_stored_chart_that_does_not_fit_the_limits_any_more_answers_500(
+    client, database, helm, aii, monkeypatch
+):
+    await add_chart(database)
+    monkeypatch.setattr(settings, "MAX_CHART_FILE_ENTRIES", 1)
+
+    response = await install(client)
+
+    assert response.status_code == 500
+    assert "jupyterlab" in response.json()["detail"]
+    assert helm.calls == []
+
+
 async def test_an_install_that_helm_rejects_keeps_the_release_with_the_message(client, database, helm, aii):
     await add_chart(database)
     helm.results["install"] = HelmResult(
@@ -296,13 +333,13 @@ async def test_the_messages_of_helm_do_not_show_the_temporary_folder(client, dat
     assert response.json()["detail"].endswith("Error: see chart/templates/a.yaml")
 
 
-async def test_an_unknown_project_answers_404(client, database, helm, aii):
+async def test_an_unknown_project_answers_409(client, database, helm, aii):
     await add_chart(database)
     unknown_project_id = uuid4()
 
     response = await install(client, project_id=str(unknown_project_id))
 
-    assert response.status_code == 404
+    assert response.status_code == 409
     assert str(unknown_project_id) in response.json()["detail"]
     assert helm.calls == []
 
@@ -319,13 +356,13 @@ async def test_an_archived_project_answers_409(client, database, helm, aii):
     assert await stored_releases(database) == []
 
 
-async def test_a_dry_run_that_helm_cannot_run_answers_502_and_stores_nothing(client, database, helm, aii):
+async def test_a_dry_run_that_helm_cannot_run_answers_503_and_stores_nothing(client, database, helm, aii):
     await add_chart(database)
     helm.errors["dry_run"] = HelmError("the helm binary is missing")
 
     response = await install(client)
 
-    assert response.status_code == 502
+    assert response.status_code == 503
     assert "the helm binary is missing" in response.json()["detail"]
     assert await stored_releases(database) == []
 
@@ -342,13 +379,13 @@ async def test_an_install_that_helm_cannot_run_keeps_the_release_with_the_messag
     assert row.failure_reason == "helm timed out"
 
 
-async def test_an_unreadable_aii_answers_502(client, database, helm, aii):
+async def test_an_unreadable_aii_answers_503(client, database, helm, aii):
     await add_chart(database)
     aii.error = AiiError("AII cannot be reached")
 
     response = await install(client)
 
-    assert response.status_code == 502
+    assert response.status_code == 503
     assert response.json() == {"detail": "AII cannot be reached"}
     assert helm.calls == []
 
@@ -369,6 +406,7 @@ async def test_the_parameters_are_checked_before_the_project_is_read(client, dat
         {"name": "my\nnotebook"},
         {"name": "my\x00notebook"},
         {"name": "my\x85notebook"},
+        {"chart_id": "jupyter\x00lab"},
         {"project_id": "not-a-uuid"},
         {"parameters": {"memory": [8]}},
         {"parameters": {"memory": 1.5}},

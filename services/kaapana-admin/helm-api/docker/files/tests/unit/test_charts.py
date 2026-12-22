@@ -120,6 +120,14 @@ async def test_an_invalid_id_answers_422(client, helm, chart_id):
     assert response.status_code == 422
 
 
+@pytest.mark.parametrize("method", ["GET", "DELETE"])
+@pytest.mark.parametrize("chart_id", ["Jupyterlab", "jupyter%00lab"])
+async def test_an_invalid_id_in_the_path_answers_422(client, method, chart_id):
+    response = await client.request(method, f"/v1/charts/{chart_id}")
+
+    assert response.status_code == 422
+
+
 async def test_a_file_that_is_no_tar_gz_answers_400(client, database, helm):
     response = await register(client, b"not a tar.gz file")
 

@@ -25,17 +25,20 @@ AiiClient = Annotated[Aii, Depends(get_aii)]
         },
         status.HTTP_400_BAD_REQUEST: {
             "model": ErrorDetail,
-            "description": "A parameter is invalid, or helm rejects the dry run. Nothing is stored.",
+            "description": "A parameter is invalid, or helm rejects the release in the dry run. Nothing is stored.",
         },
-        status.HTTP_404_NOT_FOUND: {"model": ErrorDetail, "description": "No project with this id exists."},
         status.HTTP_409_CONFLICT: {
             "model": ErrorDetail,
             "description": "The chart is not registered, the chart is not multi_deployable and the project has a "
-            "release of it, or the project is archived.",
+            "release of it, the project does not exist or is archived, or an object of the release exists already.",
         },
-        status.HTTP_502_BAD_GATEWAY: {
+        status.HTTP_500_INTERNAL_SERVER_ERROR: {
             "model": ErrorDetail,
-            "description": "AII cannot be read, or helm cannot run the dry run.",
+            "description": "The stored file of the chart cannot be used.",
+        },
+        status.HTTP_503_SERVICE_UNAVAILABLE: {
+            "model": ErrorDetail,
+            "description": "AII, helm or the database gives no answer.",
         },
     },
 )
@@ -46,7 +49,8 @@ async def install_release(
 
     The Helm API checks the request in this order and answers at the first check that fails: the chart
     is registered, the limit of the chart, the parameters against the declarations of the chart, the
-    project, and a helm dry run. The limit is checked again when the release is stored.
+    project, the stored file of the chart, and a helm dry run. The limit is checked again when the release is
+    stored.
 
     The release is stored before helm installs it. If helm does not install it, the answer is still 201,
     and `failure_reason` holds the message of helm. The route does not wait until the objects of the release

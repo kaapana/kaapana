@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import FastAPI, Request, status
 from fastapi.responses import JSONResponse
 
@@ -8,12 +10,15 @@ from app.api.v1.services.errors import (
     InvalidReleaseError,
     NotFoundError,
     ServiceError,
+    StoredChartError,
     UpstreamError,
 )
+from app.database import UNREACHABLE_ERRORS
 from app.helm import HelmError
 from app.logging_config import setup_logging
 
 setup_logging()
+logger = logging.getLogger(__name__)
 
 DESCRIPTION = """\
 The Helm API registers helm charts and installs them as helm releases in a project.
@@ -38,7 +43,8 @@ STATUS_CODES = {
     InvalidReleaseError: status.HTTP_400_BAD_REQUEST,
     NotFoundError: status.HTTP_404_NOT_FOUND,
     ConflictError: status.HTTP_409_CONFLICT,
-    UpstreamError: status.HTTP_502_BAD_GATEWAY,
+    StoredChartError: status.HTTP_500_INTERNAL_SERVER_ERROR,
+    UpstreamError: status.HTTP_503_SERVICE_UNAVAILABLE,
 }
 
 
@@ -52,3 +58,14 @@ async def answer_with_status_code(request: Request, error: ServiceError) -> JSON
 async def helm_gave_no_answer(request: Request, error: HelmError) -> JSONResponse:
     """Answer 503, because the caller made no mistake and can send the request again."""
     return JSONResponse(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, content={"detail": str(error)})
+
+
+async def database_gave_no_answer(request: Request, error: Exception) -> JSONResponse:
+    logger.error("The database does not answer.", exc_info=error)
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE, content={"detail": "The database does not answer."}
+    )
+
+
+for error_type in UNREACHABLE_ERRORS:
+    app.add_exception_handler(error_type, database_gave_no_answer)

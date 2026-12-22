@@ -14,13 +14,16 @@ from app.api.v1.services import release_validation
 from app.api.v1.services.chart_validation import CHART_FOLDER_NAME, unpack_chart_file
 from app.api.v1.services.errors import (
     ChartNotRegisteredError,
+    ConflictError,
+    InvalidChartError,
     InvalidReleaseError,
     ProjectArchivedError,
     ProjectNotFoundError,
     ReleaseLimitReachedError,
+    StoredChartError,
     UpstreamError,
 )
-from app.helm import Helm, HelmError
+from app.helm import Helm, HelmError, HelmFailureReason
 from app.models import Release as ReleaseRow
 from app.schemas import HelmChartContent, ParameterValue, Release, ReleaseCreate
 
@@ -46,18 +49,15 @@ async def install_release(db: AsyncSession, helm: Helm, aii: Aii, request: Relea
 
     with tempfile.TemporaryDirectory() as temp_dir:
         unpack_dir = Path(temp_dir)
-        await asyncio.to_thread(unpack_chart_file, chart_archive, unpack_dir)
+        try:
+            await asyncio.to_thread(unpack_chart_file, chart_archive, unpack_dir)
+        except InvalidChartError as error:
+            raise StoredChartError(request.chart_id, str(error)) from None
         chart_dir = unpack_dir / CHART_FOLDER_NAME
         values_file = unpack_dir / VALUES_FILE_NAME
         values_file.write_text(yaml.safe_dump(values))
 
-        try:
-            dry_run = await helm.dry_run(helm_release_name, chart_dir, namespace, values_file=values_file)
-        except HelmError as error:
-            raise UpstreamError(f"helm cannot run the dry run: {error}") from None
-        if not dry_run.ok:
-            raise InvalidReleaseError(f"helm rejects the release:\n{_without_path(dry_run.message, unpack_dir)}")
-
+        await _dry_run(helm, helm_release_name, chart_dir, namespace, values_file)
         release = ReleaseRow(
             id=release_id,
             chart_id=request.chart_id,
@@ -128,6 +128,25 @@ def _build_values(
         "kaapana": platform_values,
     }
     return values
+
+
+async def _dry_run(helm: Helm, helm_release_name: str, chart_dir: Path, namespace: str, values_file: Path) -> None:
+    try:
+        dry_run = await helm.dry_run(helm_release_name, chart_dir, namespace, values_file=values_file)
+    except HelmError as error:
+        raise UpstreamError(f"helm cannot run the dry run: {error}") from None
+    if dry_run.ok:
+        return
+
+    message = _without_path(dry_run.message, chart_dir.parent)
+    match dry_run.reason:
+        # An error in a template has the reason UNKNOWN. The parameters of the request can cause such an error.
+        case HelmFailureReason.INVALID_VALUES | HelmFailureReason.UNKNOWN:
+            raise InvalidReleaseError(f"helm rejects the release:\n{message}")
+        case HelmFailureReason.OBJECT_EXISTS:
+            raise ConflictError(f"The release has an object that exists already:\n{message}")
+        case _:
+            raise UpstreamError(f"helm cannot check the release:\n{message}")
 
 
 async def _store(db: AsyncSession, content: HelmChartContent, release: ReleaseRow) -> None:

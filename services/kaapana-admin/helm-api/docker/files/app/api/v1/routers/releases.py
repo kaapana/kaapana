@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.aii import Aii
@@ -20,9 +20,6 @@ AiiClient = Annotated[Aii, Depends(get_aii)]
     "/releases",
     status_code=status.HTTP_201_CREATED,
     responses={
-        status.HTTP_201_CREATED: {
-            "headers": {"Location": {"description": "The path of the release.", "schema": {"type": "string"}}}
-        },
         status.HTTP_400_BAD_REQUEST: {
             "model": ErrorDetail,
             "description": "A parameter is invalid, or helm rejects the dry run. Nothing is stored.",
@@ -40,9 +37,7 @@ AiiClient = Annotated[Aii, Depends(get_aii)]
         },
     },
 )
-async def install_release(
-    request: ReleaseCreate, response: Response, db: Database, helm: HelmClient, aii: AiiClient
-) -> Release:
+async def install_release(request: ReleaseCreate, db: Database, helm: HelmClient, aii: AiiClient) -> Release:
     """Install a registered chart as a release in a project.
 
     The Helm API checks the request in this order and answers at the first check that fails: the chart
@@ -55,6 +50,4 @@ async def install_release(
     is uninstalled, and the error names its id. The route does not wait until the objects of the release are
     ready.
     """
-    release = await release_service.install_release(db, helm, aii, request)
-    response.headers["Location"] = f"/v1/releases/{release.id}"
-    return release
+    return await release_service.install_release(db, helm, aii, request)

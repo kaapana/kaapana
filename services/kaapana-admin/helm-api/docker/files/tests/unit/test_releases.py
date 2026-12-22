@@ -74,7 +74,6 @@ async def test_a_release_is_installed(client, database, helm, aii):
 
     assert response.status_code == 201
     release = response.json()
-    assert response.headers["Location"] == f"/v1/releases/{release['id']}"
     assert release["chart_id"] == "jupyterlab"
     assert release["name"] == "my-notebook"
     assert release["helm_release_name"] == f"jupyterlab-{release['id'][:8]}"

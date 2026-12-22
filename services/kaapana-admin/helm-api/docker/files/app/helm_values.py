@@ -134,7 +134,19 @@ def build_values(
     return values
 
 
+class _ValuesDumper(yaml.SafeDumper):
+    """Quote every text.
+
+    PyYAML writes texts such as `1e3` or `n` without quotes, and helm would read them as a number or a boolean.
+    """
+
+
+_ValuesDumper.add_representer(
+    str, lambda dumper, text: dumper.represent_scalar("tag:yaml.org,2002:str", text, style='"')
+)
+
+
 def write_values_file(folder: Path, values: dict) -> Path:
     values_file = folder / VALUES_FILE_NAME
-    values_file.write_text(yaml.safe_dump(values))
+    values_file.write_text(yaml.dump(values, Dumper=_ValuesDumper))
     return values_file

@@ -10,9 +10,8 @@ from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from app import crud
-from app.aii import AiiProject
 from app.config import settings
-from app.dependencies import get_aii, get_db
+from app.dependencies import get_db
 from app.main import app
 from app.models import Base, Chart, Release
 from httpx import ASGITransport, AsyncClient
@@ -21,6 +20,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import undefer
 
+from tests.fake_aii import NAMESPACE
 from tests.helpers import EXAMPLE_DIR, pack_folder, register
 
 DATABASE_URL = os.environ.get("HELM_API_TEST_DATABASE_URL")
@@ -151,19 +151,13 @@ async def test_a_helm_release_name_longer_than_helm_allows_is_rejected(database)
         await _store(database, _release(helm_release_name="a" * 54))
 
 
-class _FixedAii:
-    async def get_project(self, project_id):
-        return AiiProject(namespace="site-a-project-12345678", is_archived=False)
-
-
 @pytest_asyncio.fixture
-async def client(database, helm):
+async def client(database, helm, aii):
     async def _session_per_request():
         async with database() as db:
             yield db
 
     app.dependency_overrides[get_db] = _session_per_request
-    app.dependency_overrides[get_aii] = _FixedAii
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as test_client:
         yield test_client
     app.dependency_overrides.clear()
@@ -264,7 +258,7 @@ async def test_a_release_is_installed_and_stored(client, database):
     async with database() as db:
         stored = await db.scalar(select(Release))
     assert str(stored.id) == response.json()["id"]
-    assert stored.namespace == "site-a-project-12345678"
+    assert stored.namespace == NAMESPACE
 
 
 async def test_installs_with_one_name_at_the_same_time_are_all_stored(client, database):

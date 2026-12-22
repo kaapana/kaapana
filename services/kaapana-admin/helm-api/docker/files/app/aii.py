@@ -3,8 +3,6 @@ from uuid import UUID
 
 import httpx
 
-from app.config import settings
-
 TIMEOUT_S = 5.0
 
 
@@ -21,7 +19,8 @@ class AiiProject:
 class Aii:
     """The access information interface knows the projects and their Kubernetes namespaces."""
 
-    def __init__(self, transport: httpx.AsyncBaseTransport | None = None):
+    def __init__(self, url: str, *, transport: httpx.AsyncBaseTransport | None = None):
+        self._url = url
         self._transport = transport
 
     async def get_project(self, project_id: UUID) -> AiiProject | None:
@@ -29,7 +28,7 @@ class Aii:
 
         The result is None when AII does not know the project. It raises AiiError when AII cannot be read.
         """
-        url = f"{settings.AII_SERVICE_URL}/projects/{project_id}"
+        url = f"{self._url}/projects/{project_id}"
         try:
             async with httpx.AsyncClient(timeout=TIMEOUT_S, transport=self._transport) as client:
                 response = await client.get(url)

@@ -57,6 +57,8 @@ Two test doubles can stand in for helm:
 
 `tests/unit/test_helm_contract.py` keeps both test doubles consistent with helm. It runs the same tests against the fake helm module and against the helm module with the fake helm binary. When `HELM_API_TEST_NAMESPACE` is set, it also runs them against the real helm on the cluster. The two tests that need a second namespace run against the test doubles only.
 
+The fake AII (`tests/fake_aii.py`) takes the place of the access information interface. Tests use it through the `aii` fixture. Every project exists by default. A test can set another answer for a project, or an error.
+
 ### Command-line tool
 
 The `app.helm` module has a CLI for calling it directly from the terminal. Run it from `docker/files/` using an environment with `requirements.txt` installed:

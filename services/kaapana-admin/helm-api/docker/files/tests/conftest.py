@@ -13,13 +13,14 @@ sys.path.insert(0, str(FILES))
 import pytest
 import pytest_asyncio
 from alembic.config import Config
-from app.dependencies import get_db, get_helm
+from app.dependencies import get_aii, get_db, get_helm
 from app.main import app
 from app.models import Base
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
+from tests.fake_aii import FakeAii
 from tests.fake_helm_module import FakeHelm
 
 
@@ -60,4 +61,12 @@ def helm(monkeypatch):
     """
     fake = FakeHelm()
     monkeypatch.setitem(app.dependency_overrides, get_helm, lambda: fake)
+    return fake
+
+
+@pytest.fixture
+def aii(monkeypatch):
+    """A test that requests this fixture gives the routes a fake AII. The test sets projects or an error on it."""
+    fake = FakeAii()
+    monkeypatch.setitem(app.dependency_overrides, get_aii, lambda: fake)
     return fake

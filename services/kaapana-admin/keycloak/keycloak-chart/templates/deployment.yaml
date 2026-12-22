@@ -111,6 +111,9 @@ spec:
             value: "true"
           - name: KC_HEALTH_ENABLED
             value: "true"
+          # Services log in as `system` in parallel (keycloak/keycloak#33527).
+          - name: KC_SPI_BRUTE_FORCE_PROTECTOR__DEFAULT_BRUTE_FORCE_DETECTOR__ALLOW_CONCURRENT_REQUESTS
+            value: "true"
           - name: USER_SYNC_CONFIG_PATH
             value: "/opt/keycloak/config/config.json"
           # Deployment-provided login-page branding (consumed by theme.properties ${env.*})

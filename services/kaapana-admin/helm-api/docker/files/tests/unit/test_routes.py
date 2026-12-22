@@ -50,6 +50,7 @@ async def test_the_api_document_is_served(client):
         "/v1/charts",
         "/v1/charts/{chart_id}",
         "/v1/releases",
+        "/v1/releases/{release_id}",
     ]
     assert (await client.get("/docs")).status_code == 200
 
@@ -110,6 +111,16 @@ async def test_the_routes_get_an_aii_with_the_address_of_the_settings(monkeypatc
     assert dependencies.get_aii() == "http://aii.test"
 
 
+async def test_the_release_routes_answer_with_the_release_type(client):
+    paths = (await client.get("/openapi.json")).json()["paths"]
+
+    release = {"$ref": "#/components/schemas/Release"}
+    list_answer = paths["/v1/releases"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+    read_answer = paths["/v1/releases/{release_id}"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+    assert list_answer["items"] == release
+    assert read_answer == release
+
+
 async def test_the_error_answers_of_the_chart_routes_have_a_type(client):
     paths = (await client.get("/openapi.json")).json()["paths"]
 
@@ -119,6 +130,8 @@ async def test_the_error_answers_of_the_chart_routes_have_a_type(client):
         ("get", "/v1/charts"): ["503"],
         ("get", "/v1/charts/{chart_id}"): ["404", "503"],
         ("delete", "/v1/charts/{chart_id}"): ["404", "409", "503"],
+        ("get", "/v1/releases"): ["503"],
+        ("get", "/v1/releases/{release_id}"): ["404", "503"],
     }
     for (method, path), status_codes in error_answers.items():
         for status_code in status_codes:

@@ -48,6 +48,18 @@ async def project_has_chart(db: AsyncSession, project_id: UUID, chart_id: str) -
     return await db.scalar(query) is not None
 
 
+async def get_releases(db: AsyncSession, project_id: UUID | None = None) -> list[Release]:
+    query = select(Release).order_by(Release.installed_at, Release.id)
+    if project_id is not None:
+        query = query.where(Release.project_id == project_id)
+    releases = await db.scalars(query)
+    return list(releases)
+
+
+async def get_release(db: AsyncSession, release_id: UUID) -> Release | None:
+    return await db.get(Release, release_id)
+
+
 async def create_release(db: AsyncSession, release: Release) -> None:
     db.add(release)
     await db.flush()

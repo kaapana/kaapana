@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 DESCRIPTION = """\
 The Helm API registers helm charts and installs them as helm releases in a project.
 
-A release is installed with `POST /v1/releases`. The service has no other routes for releases yet.
+A release is installed with `POST /v1/releases` and read with `GET /v1/releases`.
 """
 
 app = FastAPI(

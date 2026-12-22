@@ -1,10 +1,42 @@
-from fastapi import APIRouter, status
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, Query, status
 
 from app.api.v1.services import release_service
 from app.dependencies import AiiClient, Database, HelmClient
 from app.schemas import ErrorDetail, Release, ReleaseCreate
 
 router = APIRouter(tags=["Releases"])
+
+ProjectFilter = Annotated[
+    UUID | None, Query(description="Only the releases of this project. Without it, the releases of all projects.")
+]
+
+RELEASE_NOT_FOUND = {"model": ErrorDetail, "description": "No release with this id exists."}
+DATABASE_UNREACHABLE = {"model": ErrorDetail, "description": "The database does not answer."}
+
+
+@router.get("/releases", responses={status.HTTP_503_SERVICE_UNAVAILABLE: DATABASE_UNREACHABLE})
+async def get_releases(db: Database, project_id: ProjectFilter = None) -> list[Release]:
+    """Get the stored releases, oldest install first.
+
+    The answer holds what the Helm API stored at the install. It does not ask helm or the cluster,
+    so it does not tell whether the objects of a release run.
+    """
+    return await release_service.get_releases(db, project_id)
+
+
+@router.get(
+    "/releases/{release_id}",
+    responses={
+        status.HTTP_404_NOT_FOUND: RELEASE_NOT_FOUND,
+        status.HTTP_503_SERVICE_UNAVAILABLE: DATABASE_UNREACHABLE,
+    },
+)
+async def get_release(release_id: UUID, db: Database) -> Release:
+    """Get one stored release. Like the list, it does not ask helm or the cluster."""
+    return await release_service.get_release(db, release_id)
 
 
 @router.post(

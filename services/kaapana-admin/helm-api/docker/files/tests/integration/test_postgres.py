@@ -375,3 +375,28 @@ async def test_a_chart_is_not_unregistered_while_a_release_of_it_is_stored(clien
     assert response.status_code == 201
     [unregistration] = await asyncio.gather(*unregistrations)
     assert unregistration.status_code == 409
+
+
+async def test_releases_are_listed_oldest_install_first_and_for_one_project(client):
+    await register(client, pack_folder())
+    project_id = uuid4()
+    first = (await _install(client, name="first-notebook", project_id=project_id)).json()
+    other_project = (await _install(client)).json()
+    second = (await _install(client, name="second-notebook", project_id=project_id)).json()
+
+    all_releases = await client.get("/v1/releases")
+    project_releases = await client.get("/v1/releases", params={"project_id": str(project_id)})
+
+    assert [release["id"] for release in all_releases.json()] == [first["id"], other_project["id"], second["id"]]
+    assert project_releases.json() == [first, second]
+
+
+async def test_a_release_is_read_by_its_id(client):
+    await register(client, pack_folder())
+    installed = (await _install(client)).json()
+
+    response = await client.get(f"/v1/releases/{installed['id']}")
+
+    assert response.status_code == 200
+    assert response.json() == installed
+    assert (await client.get(f"/v1/releases/{uuid4()}")).status_code == 404

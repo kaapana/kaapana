@@ -19,6 +19,7 @@ from app.api.v1.services.errors import (
     ProjectArchivedError,
     ProjectNotFoundError,
     ReleaseLimitReachedError,
+    ReleaseNotFoundError,
     StoredChartError,
     UpstreamError,
 )
@@ -41,6 +42,18 @@ from app.utils.tar_files import InvalidTarFileError
 
 # Helm allows 53 characters for the name of a release. The hyphen and the part of the release id need 9 of them.
 MAX_CHART_NAME_LENGTH = 44
+
+
+async def get_releases(db: AsyncSession, project_id: UUID | None) -> list[Release]:
+    releases = await crud.get_releases(db, project_id)
+    return [Release.model_validate(release, from_attributes=True) for release in releases]
+
+
+async def get_release(db: AsyncSession, release_id: UUID) -> Release:
+    release = await crud.get_release(db, release_id)
+    if release is None:
+        raise ReleaseNotFoundError(release_id)
+    return Release.model_validate(release, from_attributes=True)
 
 
 async def install_release(db: AsyncSession, helm: Helm, aii: Aii, request: ReleaseCreate) -> Release:

@@ -1,5 +1,6 @@
 import json
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -493,3 +494,109 @@ async def test_the_log_does_not_repeat_the_values_of_a_refused_request(client, d
     assert response.status_code == 400
     assert "my-secret-value" in response.json()["detail"]
     assert "my-secret-value" not in caplog.text
+
+
+async def add_release(database, name="my-notebook", project_id=PROJECT_ID, installed_at=None, **changes):
+    release_id = uuid4()
+    release = Release(
+        id=release_id,
+        chart_id="jupyterlab",
+        name=name,
+        helm_release_name=f"jupyterlab-{release_id.hex[:8]}",
+        namespace=NAMESPACE,
+        parameters={},
+        installed_at=installed_at or datetime.now(UTC),
+        project_id=project_id,
+        multi_deployable=True,
+        **changes,
+    )
+    async with database() as db:
+        db.add(release)
+        await db.commit()
+    return release
+
+
+def without_install_time(release):
+    """SQLite does not keep the time zone of installed_at. The Postgres tests compare it."""
+    return {key: value for key, value in release.items() if key != "installed_at"}
+
+
+async def test_no_releases_give_an_empty_list(client):
+    response = await client.get("/v1/releases")
+
+    assert response.status_code == 200
+    assert response.json() == []
+
+
+async def test_releases_are_listed_oldest_install_first(client, database):
+    await add_chart(database)
+    now = datetime.now(UTC)
+    newer = await add_release(database, name="newer-notebook", installed_at=now)
+    older = await add_release(database, name="older-notebook", installed_at=now - timedelta(hours=1))
+
+    response = await client.get("/v1/releases")
+
+    assert response.status_code == 200
+    assert [release["id"] for release in response.json()] == [str(older.id), str(newer.id)]
+
+
+async def test_releases_are_listed_for_one_project(client, database):
+    await add_chart(database)
+    other_project_id = uuid4()
+    await add_release(database, project_id=PROJECT_ID)
+    other = await add_release(database, project_id=other_project_id)
+
+    response = await client.get("/v1/releases", params={"project_id": str(other_project_id)})
+
+    assert response.status_code == 200
+    assert [release["id"] for release in response.json()] == [str(other.id)]
+
+
+async def test_a_project_without_releases_gives_an_empty_list(client, database):
+    await add_chart(database)
+    await add_release(database)
+
+    response = await client.get("/v1/releases", params={"project_id": str(uuid4())})
+
+    assert response.status_code == 200
+    assert response.json() == []
+
+
+async def test_a_project_id_that_is_no_uuid_answers_422(client):
+    response = await client.get("/v1/releases", params={"project_id": "project-a"})
+
+    assert response.status_code == 422
+
+
+async def test_a_listed_release_holds_what_the_install_answered(client, database, helm, aii):
+    await add_chart(database)
+    installed = (await install(client, parameters={"dataFolder": "/data", "memory": 16})).json()
+
+    response = await client.get("/v1/releases")
+
+    assert [without_install_time(release) for release in response.json()] == [without_install_time(installed)]
+
+
+async def test_a_release_is_read_by_its_id(client, database, helm, aii):
+    await add_chart(database)
+    installed = (await install(client, parameters={"dataFolder": "/data", "memory": 16})).json()
+
+    response = await client.get(f"/v1/releases/{installed['id']}")
+
+    assert response.status_code == 200
+    assert without_install_time(response.json()) == without_install_time(installed)
+
+
+async def test_reading_an_unknown_release_answers_404(client):
+    release_id = uuid4()
+
+    response = await client.get(f"/v1/releases/{release_id}")
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": f"No release with the id '{release_id}' exists."}
+
+
+async def test_reading_a_release_id_that_is_no_uuid_answers_422(client):
+    response = await client.get("/v1/releases/my-notebook")
+
+    assert response.status_code == 422

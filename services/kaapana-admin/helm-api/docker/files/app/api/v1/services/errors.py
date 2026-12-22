@@ -76,6 +76,11 @@ class InvalidObjectError(InvalidReleaseError):
         )
 
 
+class ReleaseNotFoundError(NotFoundError):
+    def __init__(self, release_id: object):
+        super().__init__(f"No release with the id '{release_id}' exists.")
+
+
 class ProjectNotFoundError(ConflictError):
     def __init__(self, project_id: object):
         super().__init__(f"No project with the id '{project_id}' exists.")

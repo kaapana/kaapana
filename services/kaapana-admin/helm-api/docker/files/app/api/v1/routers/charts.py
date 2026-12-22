@@ -66,6 +66,7 @@ async def register_chart(
     that lead out of it or cannot be created, entries at the root, schema of `helm-chart-content.json`,
     `values.yaml` of the chart, the parameters, `helm lint`. The answer names all problems of the schema or of
     the parameters at once.
+    Helm gets the defaults of the parameters and the values of the platform, with an example release and project.
 
     An id can be registered only once, also when the same file is sent again.
     """

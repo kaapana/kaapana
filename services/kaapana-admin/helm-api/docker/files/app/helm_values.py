@@ -1,4 +1,5 @@
 from pathlib import Path
+from uuid import UUID
 
 import yaml
 from pydantic import Field
@@ -9,6 +10,7 @@ from app.schemas import ParameterValue, Strict
 # Every namespace in which charts create pods has this secret.
 IMAGE_PULL_SECRET = "registry-secret"
 VALUES_FILE_NAME = "release-values.yaml"
+EXAMPLE_ID = str(UUID(int=0))
 
 
 class ReleaseValues(Strict):
@@ -83,6 +85,24 @@ def build_values(
     platform_values = _get_platform_values(release, helm_release_name, chart, project)
     values.setdefault("global", {})["kaapana"] = platform_values.model_dump()
     return values
+
+
+def build_example_values(content_name: str, content_version: str, chart_values: dict[str, ParameterValue]) -> dict:
+    """Build values like those of an install, for the check of a chart that has no release yet."""
+    short_id = EXAMPLE_ID[:8]
+    project = ProjectValues(
+        id=EXAMPLE_ID,
+        short_id=short_id,
+        namespace=f"{settings.PLATFORM_PREFIX}-project-{short_id}",
+        bucket=f"project-{short_id}",
+    )
+    return build_values(
+        chart_values,
+        ReleaseValues(id=EXAMPLE_ID, name="example"),
+        f"{content_name}-{short_id}",
+        ChartValues(id=content_name, version=content_version),
+        project,
+    )
 
 
 def _get_platform_values(

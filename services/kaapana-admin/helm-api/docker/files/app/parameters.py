@@ -39,6 +39,13 @@ def check_declarations(content: HelmChartContent, values_yaml: object) -> None:
         raise InvalidParametersError(problems)
 
 
+def get_defaults(content: HelmChartContent) -> dict[str, ParameterValue]:
+    """Return the chart values that the defaults of the parameters set, by their dotted path."""
+    return {
+        parameter.chart_value: parameter.default for parameter in content.parameters if parameter.default is not None
+    }
+
+
 def check_values(content: HelmChartContent, values: dict[str, ParameterValue]) -> dict[str, ParameterValue]:
     """Check the values of a request and return the chart values that they set, by their dotted path.
 

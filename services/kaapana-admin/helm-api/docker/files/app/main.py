@@ -48,15 +48,23 @@ STATUS_CODES = {
 }
 
 
+def _log_failure(request: Request, error: Exception) -> None:
+    logger.error("%s %s failed: %s", request.method, request.url.path, error)
+
+
 @app.exception_handler(ServiceError)
 async def answer_with_status_code(request: Request, error: ServiceError) -> JSONResponse:
     status_code = next(code for error_type, code in STATUS_CODES.items() if isinstance(error, error_type))
+    # The other errors are mistakes of the caller. Their text often repeats values of the user, so it is not logged.
+    if status_code >= status.HTTP_500_INTERNAL_SERVER_ERROR:
+        _log_failure(request, error)
     return JSONResponse(status_code=status_code, content={"detail": str(error)})
 
 
 @app.exception_handler(HelmError)
 async def helm_gave_no_answer(request: Request, error: HelmError) -> JSONResponse:
     """Answer 503, because the caller made no mistake and can send the request again."""
+    _log_failure(request, error)
     return JSONResponse(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, content={"detail": str(error)})
 
 

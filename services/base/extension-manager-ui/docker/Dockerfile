@@ -1,7 +1,8 @@
 FROM local-only/base-landing-page:latest AS base-landing-resource
 
 
-FROM docker.io/node:22.13.0-alpine3.20  AS build-stage
+FROM docker.io/node:26.15.1-alpine3.24 AS build-stage
+RUN npm install -g yarn
 
 WORKDIR /app
 

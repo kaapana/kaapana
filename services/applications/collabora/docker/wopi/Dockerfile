@@ -1,4 +1,5 @@
-FROM docker.io/node:lts-alpine3.16 as build-stage
+FROM docker.io/node:26.15.1-alpine3.24 as build-stage
+RUN npm install -g yarn
 
 WORKDIR /app
 COPY files/ui/yarn.lock files/ui/package*.json ./

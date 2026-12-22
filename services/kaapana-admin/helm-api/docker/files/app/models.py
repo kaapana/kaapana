@@ -29,7 +29,10 @@ class Chart(Base):
 
 
 class Release(Base):
-    """A row is one installed helm release of a chart.
+    """A row is one release of a chart that a user asked for.
+
+    It is stored before helm installs it, and it stays stored when a failed install can have left objects in the
+    cluster. So a row does not mean that the release runs.
 
     The foreign key keeps a chart from being deleted while a release of it exists.
     """
@@ -47,4 +50,3 @@ class Release(Base):
     parameters: Mapped[dict] = mapped_column(JSON)
     installed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     project_id: Mapped[UUID]
-    failure_reason: Mapped[str | None] = mapped_column(default=None)

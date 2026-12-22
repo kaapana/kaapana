@@ -38,7 +38,8 @@ AiiClient = Annotated[Aii, Depends(get_aii)]
         },
         status.HTTP_503_SERVICE_UNAVAILABLE: {
             "model": ErrorDetail,
-            "description": "AII, helm or the database gives no answer.",
+            "description": "AII, helm or the database gives no answer, or the install fails. After a failed "
+            "install, the release stays stored if objects of it can exist in the cluster.",
         },
     },
 )
@@ -52,9 +53,10 @@ async def install_release(
     project, the stored file of the chart, and a helm dry run. The limit is checked again when the release is
     stored.
 
-    The release is stored before helm installs it. If helm does not install it, the answer is still 201,
-    and `failure_reason` holds the message of helm. The route does not wait until the objects of the release
-    are ready.
+    The release is stored before helm installs it. If the install fails and helm has no record of the release,
+    the release is deleted again. Otherwise objects of it can exist in the cluster, so it stays stored until it
+    is uninstalled, and the error names its id. The route does not wait until the objects of the release are
+    ready.
     """
     release = await release_service.install_release(db, helm, aii, request)
     response.headers["Location"] = f"/v1/releases/{release.id}"

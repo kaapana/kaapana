@@ -52,8 +52,8 @@ async def install_release(
 
     The Helm API checks the request in this order and answers at the first check that fails: the chart
     is registered, the limit of the chart, the parameters against the declarations of the chart, the
-    project, the stored file of the chart, and a helm dry run. The limit is checked again when the release is
-    stored.
+    project, the stored file of the chart, and a helm dry run. Installs at the same time cannot exceed the limit
+    either, because the database enforces it.
 
     The release is stored before helm installs it. If the install fails and helm has no record of the release,
     the release is deleted again. Otherwise objects of it can exist in the cluster, so it stays stored until it

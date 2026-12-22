@@ -12,34 +12,18 @@ class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
-class ParameterBase(Strict):
-    key: str
-    label: str
-    description: str = ""
-    required: bool = Field(
-        False, description="A required parameter needs a value. It can be empty only if a pattern allows it."
-    )
-    chart_value: str = Field(
-        description="Dotted path of the chart value that receives the parameter. It must exist in the values.yaml of "
-        "the chart. It cannot be a chart value whose own name contains a dot."
-    )
-
-
 # Every type of a parameter holds its rules in two methods. `value_type` returns the type that a value must have. The
 # default of the parameter and the value of a request are checked with it, so both follow the same rules.
 # `rule_problem` returns why the rules themselves cannot be used, or None if they can.
-class StringParameter(ParameterBase):
+class StringType(Strict):
     type: Literal["string"]
-    default: str | None = None
     pattern: str | None = Field(
         None,
         description="Regular expression that the whole value must match, without lookarounds and backreferences.",
     )
 
     def value_type(self) -> Any:
-        if self.pattern is not None:
-            return Annotated[str, Field(pattern=f"^(?:{self.pattern})$")]
-        return Annotated[str, Field(min_length=1)] if self.required else str
+        return str if self.pattern is None else Annotated[str, Field(pattern=f"^(?:{self.pattern})$")]
 
     def rule_problem(self) -> str | None:
         # A pattern such as `a)|(b` is valid only inside the group that `value_type` puts around it. It would then
@@ -52,9 +36,8 @@ class StringParameter(ParameterBase):
         return None
 
 
-class IntegerParameter(ParameterBase):
+class IntegerType(Strict):
     type: Literal["integer"]
-    default: int | None = None
     minimum: int | None = None
     maximum: int | None = None
 
@@ -72,9 +55,8 @@ class IntegerParameter(ParameterBase):
         return lowest, highest
 
 
-class BooleanParameter(ParameterBase):
+class BooleanType(Strict):
     type: Literal["boolean"]
-    default: bool | None = None
 
     def value_type(self) -> Any:
         return bool
@@ -88,9 +70,8 @@ class Choice(Strict):
     label: str
 
 
-class ChoiceParameter(ParameterBase):
+class ChoiceType(Strict):
     type: Literal["choice"]
-    default: str | None = None
     choices: list[Choice] = Field(min_length=1)
 
     def value_type(self) -> Any:
@@ -99,6 +80,40 @@ class ChoiceParameter(ParameterBase):
     def rule_problem(self) -> str | None:
         values = {choice.value for choice in self.choices}
         return "Several choices have the same value." if len(values) < len(self.choices) else None
+
+
+class ParameterBase(Strict):
+    key: str
+    label: str
+    description: str = ""
+    required: bool = Field(
+        False, description="A required parameter needs a value. It can be empty only if a pattern allows it."
+    )
+    chart_value: str = Field(
+        description="Dotted path of the chart value that receives the parameter. It must exist in the values.yaml of "
+        "the chart. It cannot be a chart value whose own name contains a dot."
+    )
+
+
+class StringParameter(StringType, ParameterBase):
+    default: str | None = None
+
+    def value_type(self) -> Any:
+        if self.required and self.pattern is None:
+            return Annotated[str, Field(min_length=1)]
+        return super().value_type()
+
+
+class IntegerParameter(IntegerType, ParameterBase):
+    default: int | None = None
+
+
+class BooleanParameter(BooleanType, ParameterBase):
+    default: bool | None = None
+
+
+class ChoiceParameter(ChoiceType, ParameterBase):
+    default: str | None = None
 
 
 ParameterDeclaration = Annotated[

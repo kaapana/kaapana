@@ -46,7 +46,8 @@ async def install_release(
 
     The Helm API checks the request in this order and answers at the first check that fails: the chart
     is registered, the limit of the chart, the parameters against the declarations of the chart, the
-    project, and a helm dry run. The limit is checked again when the release is stored.
+    project, and a helm dry run. Installs at the same time cannot exceed the limit either, because
+    the database enforces it.
 
     The release is stored before helm installs it. If helm does not install it, the answer is still 201,
     and `failure_reason` holds the message of helm. The route does not wait until the objects of the release

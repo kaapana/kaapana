@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import undefer
 
@@ -35,14 +35,9 @@ async def get_chart_with_archive(db: AsyncSession, chart_id: str) -> Chart | Non
     return await db.get(Chart, chart_id, options=[undefer(Chart.chart_archive)])
 
 
-async def count_releases_of_content(db: AsyncSession, project_id: UUID, content_name: str) -> int:
-    query = (
-        select(func.count())
-        .select_from(Release)
-        .join(Chart, Chart.id == Release.chart_id)
-        .where(Release.project_id == project_id, Chart.content["name"].as_string() == content_name)
-    )
-    return await db.scalar(query) or 0
+async def project_has_chart(db: AsyncSession, project_id: UUID, chart_id: str) -> bool:
+    query = select(Release.id).where(Release.project_id == project_id, Release.chart_id == chart_id).limit(1)
+    return await db.scalar(query) is not None
 
 
 async def create_release(db: AsyncSession, release: Release) -> None:
@@ -53,13 +48,3 @@ async def create_release(db: AsyncSession, release: Release) -> None:
 async def set_release_failure(db: AsyncSession, release: Release, failure_reason: str) -> None:
     release.failure_reason = failure_reason
     await db.commit()
-
-
-async def lock_project_content(db: AsyncSession, project_id: UUID, content_name: str) -> None:
-    """Hold a lock until the end of the transaction, so that one install at a time checks the limits of a chart.
-
-    Postgres only. The unit tests run on SQLite, which has no advisory locks.
-    """
-    if db.get_bind().dialect.name == "postgresql":
-        key = func.hashtextextended(f"{project_id}/{content_name}", 0)
-        await db.execute(select(func.pg_advisory_xact_lock(key)))

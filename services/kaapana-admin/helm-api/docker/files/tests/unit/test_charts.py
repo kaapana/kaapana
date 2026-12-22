@@ -326,6 +326,7 @@ async def test_a_chart_with_releases_is_not_unregistered(client, database, helm)
                 parameters={},
                 installed_at=datetime.now(UTC),
                 project_id=uuid4(),
+                multi_deployable=True,
             )
         )
         await db.commit()

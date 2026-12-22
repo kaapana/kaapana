@@ -43,9 +43,9 @@ class ChartNotRegisteredError(ConflictError):
 
 
 class ReleaseLimitReachedError(ConflictError):
-    def __init__(self, chart_name: str):
+    def __init__(self, chart_id: str):
         super().__init__(
-            f"The chart '{chart_name}' is not multi_deployable, and the project has a release of it already."
+            f"The chart '{chart_id}' is not multi_deployable, and the project has a release of it already."
         )
 
 

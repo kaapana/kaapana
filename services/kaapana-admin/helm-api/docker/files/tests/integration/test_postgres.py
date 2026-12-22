@@ -77,6 +77,7 @@ def _release(chart_id="jupyterlab", helm_release_name="jupyterlab-1"):
         parameters={},
         installed_at=datetime.now(UTC),
         project_id=uuid4(),
+        multi_deployable=True,
     )
 
 
@@ -258,10 +259,10 @@ async def test_a_chart_is_read_by_its_id(client):
     assert (await client.get("/v1/charts/unknown")).status_code == 404
 
 
-async def _install(client, name="my-notebook", project_id=None, chart_id="jupyterlab"):
+async def _install(client, name="my-notebook", project_id=None):
     return await client.post(
         "/v1/releases",
-        json={"chart_id": chart_id, "name": name, "project_id": str(project_id or uuid4()), "parameters": {}},
+        json={"chart_id": "jupyterlab", "name": name, "project_id": str(project_id or uuid4()), "parameters": {}},
     )
 
 
@@ -291,14 +292,13 @@ async def test_installs_with_one_name_at_the_same_time_are_all_stored(client, da
 
 async def test_a_chart_that_is_not_multi_deployable_is_installed_once_in_a_project(client, database):
     content = json.loads((EXAMPLE_DIR / "helm-chart-content.json").read_text()) | {"multi_deployable": False}
-    for chart_id in ("jupyterlab-a", "jupyterlab-b"):
-        chart = Chart(id=chart_id, name="jupyterlab", version="4.3.0", content=content, chart_archive=pack_folder())
-        await _store(database, chart)
+    chart = Chart(id="jupyterlab", name="jupyterlab", version="4.3.0", content=content, chart_archive=pack_folder())
+    await _store(database, chart)
     project_id = uuid4()
 
-    first = await _install(client, chart_id="jupyterlab-a", project_id=project_id)
-    second = await _install(client, name="second-notebook", chart_id="jupyterlab-b", project_id=project_id)
-    other_project = await _install(client, chart_id="jupyterlab-b")
+    first = await _install(client, project_id=project_id)
+    second = await _install(client, project_id=project_id)
+    other_project = await _install(client)
 
     assert [first.status_code, second.status_code, other_project.status_code] == [201, 409, 201]
 

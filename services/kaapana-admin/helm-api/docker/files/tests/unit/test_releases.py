@@ -176,14 +176,14 @@ async def test_a_multi_deployable_chart_is_installed_several_times(client, datab
     assert len({response.json()["helm_release_name"] for response in responses}) == 3
 
 
-async def test_the_limit_counts_all_charts_with_the_same_content_name(client, database, helm, aii):
+async def test_charts_with_the_same_content_name_do_not_share_the_limit(client, database, helm, aii):
     await add_chart(database, chart_id="jupyterlab-4.3.0", multi_deployable=False)
     await add_chart(database, chart_id="jupyterlab-4.4.0", multi_deployable=False, version="4.4.0")
 
     first = await install(client, chart_id="jupyterlab-4.3.0")
-    second = await install(client, chart_id="jupyterlab-4.4.0", name="second-notebook")
+    second = await install(client, chart_id="jupyterlab-4.4.0")
 
-    assert [first.status_code, second.status_code] == [201, 409]
+    assert [first.status_code, second.status_code] == [201, 201]
 
 
 async def test_two_releases_of_a_project_can_have_the_same_name(client, database, helm, aii):

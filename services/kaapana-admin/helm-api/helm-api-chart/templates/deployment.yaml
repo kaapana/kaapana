@@ -21,6 +21,7 @@ spec:
         checksum/legacy-global: {{ include (print $.Template.BasePath "/legacy_global_secret.yaml") . | sha256sum }}
     spec:
       serviceAccountName: helm-api
+      terminationGracePeriodSeconds: {{ .Values.helm_time_limits.shutdown_s }}
       initContainers:
         - name: init-helm-api
           image: "{{ .Values.global.registry_url }}/service-checker:{{ .Values.global.kaapana_build_version }}"

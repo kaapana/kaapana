@@ -1,6 +1,10 @@
 #!/bin/sh
 set -e
 
+# The first process of a container ignores the stop signal unless it sets up a handler. Without this line, a pod
+# that is stopped during the steps below runs until Kubernetes kills it. Uvicorn has its own handler.
+trap 'exit 143' TERM
+
 export PYTHONPATH="$PWD"
 
 # The service cannot work without helm, so the container stops here when helm does not run.

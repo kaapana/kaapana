@@ -20,12 +20,10 @@ spec:
       securityContext:
         runAsUser: 0
       initContainers:
-      # The task image carries no code-server (base-python-cpu dropped it); this
-      # container copies the install into two shared volumes, mounted below where
-      # code-server expects them.
       - name: code-server-init
-        image: "{{ .Values.global.registry_url }}/code-server-init:{{ .Values.global.kaapana_build_version }}"
+        image: "{{ .Values.global.registry_url }}/code-server:{{ .Values.global.kaapana_build_version }}"
         imagePullPolicy: {{ .Values.global.pull_policy_images }}
+        command: ["sh", "-c", "cp -a /usr/lib/code-server/. /mnt/code-server/ && cp -a /root/.local/share/code-server/extensions/. /mnt/code-server-extensions/"]
         volumeMounts:
           - name: code-server
             mountPath: /mnt/code-server

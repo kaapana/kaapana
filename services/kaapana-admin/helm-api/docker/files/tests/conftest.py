@@ -8,6 +8,16 @@ FILES = Path(__file__).resolve().parent.parent
 
 # The app reads its settings on import. Its own engine never connects in the tests.
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://test:test@localhost/test")
+os.environ.update(
+    PLATFORM_HOSTNAME="kaapana.example",
+    PLATFORM_PREFIX="site-a",
+    SERVICES_NAMESPACE="services",
+    ADMIN_NAMESPACE="admin",
+    REGISTRY_URL="registry.example",
+    BUILD_VERSION="0.7.0",
+    PULL_POLICY="IfNotPresent",
+    INTERNAL_CIDRS='["10.1.0.0/16"]',
+)
 sys.path.insert(0, str(FILES))
 
 import pytest

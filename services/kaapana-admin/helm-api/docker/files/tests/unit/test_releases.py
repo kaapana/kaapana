@@ -1,14 +1,15 @@
 import json
+from dataclasses import replace
 from uuid import uuid4
 
 import pytest
-from app.aii import AiiError, AiiProject
+from app.aii import AiiError
 from app.config import settings
 from app.helm import HelmError, HelmFailureReason, HelmReleaseState, HelmReleaseStatus, HelmResult
 from app.models import Chart, Release
 from sqlalchemy import select
 
-from tests.fake_aii import NAMESPACE
+from tests.fake_aii import NAMESPACE, PROJECT
 from tests.helpers import EXAMPLE_DIR, pack_folder
 
 pytestmark = pytest.mark.asyncio
@@ -82,7 +83,22 @@ async def test_helm_gets_the_release_the_namespace_and_the_values(client, databa
             "global": {
                 "kaapana": {
                     "release": {"id": release["id"], "name": "my-notebook"},
-                    "project": {"id": str(PROJECT_ID), "namespace": NAMESPACE},
+                    "chart": {"id": "jupyterlab", "version": "4.3.0"},
+                    "project": {
+                        "id": str(PROJECT_ID),
+                        "short_id": "12345678",
+                        "namespace": NAMESPACE,
+                        "bucket": "project-12345678",
+                    },
+                    "namespaces": {"services": "services", "admin": "admin"},
+                    "url_path": f"/applications/project/{PROJECT_ID}/release/{release['helm_release_name']}",
+                    "hostname": "kaapana.example",
+                    "registry_url": "registry.example",
+                    "build_version": "0.7.0",
+                    "pull_policy": "IfNotPresent",
+                    "image_pull_secret": "registry-secret",
+                    "platform_prefix": "site-a",
+                    "internal_cidrs": ["10.1.0.0/16"],
                 }
             },
         }
@@ -364,7 +380,7 @@ async def test_an_unknown_project_answers_409(client, database, helm, aii):
 
 async def test_an_archived_project_answers_409(client, database, helm, aii):
     await add_chart(database)
-    aii.projects[PROJECT_ID] = AiiProject(namespace=NAMESPACE, is_archived=True)
+    aii.projects[PROJECT_ID] = replace(PROJECT, is_archived=True)
 
     response = await install(client)
 

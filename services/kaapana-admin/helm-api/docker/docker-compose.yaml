@@ -32,6 +32,14 @@ services:
       - PORT=8080
       - WORKERS=1
       - LOG_LEVEL=INFO
+      - PLATFORM_HOSTNAME=localhost
+      - PLATFORM_PREFIX=kaapana
+      - SERVICES_NAMESPACE=services
+      - ADMIN_NAMESPACE=admin
+      - REGISTRY_URL=registry.example
+      - BUILD_VERSION=0.0.0-latest
+      - PULL_POLICY=IfNotPresent
+      - INTERNAL_CIDRS=["10.1.0.0/16"]
     depends_on:
       postgres:
         condition: service_healthy

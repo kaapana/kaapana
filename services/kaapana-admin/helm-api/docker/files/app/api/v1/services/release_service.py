@@ -23,7 +23,7 @@ from app.api.v1.services.errors import (
     UpstreamError,
 )
 from app.helm import Helm, HelmError, HelmFailureReason
-from app.helm_values import ProjectValues, ReleaseValues, build_values, write_values_file
+from app.helm_values import ChartValues, ProjectValues, ReleaseValues, build_values, write_values_file
 from app.models import Chart
 from app.models import Release as ReleaseRow
 from app.parameters import InvalidParametersError, check_values
@@ -48,12 +48,19 @@ async def install_release(db: AsyncSession, helm: Helm, aii: Aii, request: Relea
             raise ReleaseLimitReachedError(request.chart_id)
     chart_values = _check_values(content, request.parameters)
 
-    namespace = await _get_namespace(aii, request)
-    release = _new_release(request, content, namespace)
+    project = await _get_active_project(aii, request.project_id)
+    release = _new_release(request, content, project)
     values = build_values(
         chart_values,
         ReleaseValues(id=str(release.id), name=release.name),
-        ProjectValues(id=str(release.project_id), namespace=release.namespace),
+        release.helm_release_name,
+        ChartValues(id=release.chart_id, version=content.version),
+        ProjectValues(
+            id=str(release.project_id),
+            short_id=project.short_id,
+            namespace=project.namespace,
+            bucket=project.bucket,
+        ),
     )
 
     with tempfile.TemporaryDirectory() as temp_dir:
@@ -76,30 +83,30 @@ def _check_values(content: HelmChartContent, parameters: dict[str, ParameterValu
         raise InvalidReleaseError(str(error)) from None
 
 
-async def _get_namespace(aii: Aii, request: ReleaseCreate) -> str:
+async def _get_active_project(aii: Aii, project_id: UUID) -> AiiProject:
     try:
-        project: AiiProject | None = await aii.get_project(request.project_id)
+        project = await aii.get_project(project_id)
     except AiiError as error:
         raise UpstreamError(str(error)) from None
     if project is None:
-        raise ProjectNotFoundError(request.project_id)
+        raise ProjectNotFoundError(project_id)
     if project.is_archived:
-        raise ProjectArchivedError(request.project_id)
-    return project.namespace
+        raise ProjectArchivedError(project_id)
+    return project
 
 
 def _helm_release_name(content_name: str, release_id: UUID) -> str:
     return f"{content_name[:MAX_CHART_NAME_LENGTH].rstrip('-')}-{release_id.hex[:8]}"
 
 
-def _new_release(request: ReleaseCreate, content: HelmChartContent, namespace: str) -> ReleaseRow:
+def _new_release(request: ReleaseCreate, content: HelmChartContent, project: AiiProject) -> ReleaseRow:
     release_id = uuid4()
     return ReleaseRow(
         id=release_id,
         chart_id=request.chart_id,
         name=request.name,
         helm_release_name=_helm_release_name(content.name, release_id),
-        namespace=namespace,
+        namespace=project.namespace,
         parameters=request.parameters,
         installed_at=datetime.now(UTC),
         project_id=request.project_id,

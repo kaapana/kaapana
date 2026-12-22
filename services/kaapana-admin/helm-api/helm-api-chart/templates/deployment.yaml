@@ -59,6 +59,22 @@ spec:
               value: {{ .Values.chart_file_limits.max_unpacked_bytes | int | quote }}
             - name: MAX_CHART_FILE_ENTRIES
               value: {{ .Values.chart_file_limits.max_entries | int | quote }}
+            - name: PLATFORM_HOSTNAME
+              value: "{{ .Values.global.hostname }}"
+            - name: PLATFORM_PREFIX
+              value: "{{ .Values.global.platform_prefix }}"
+            - name: SERVICES_NAMESPACE
+              value: "{{ .Values.global.services_namespace }}"
+            - name: ADMIN_NAMESPACE
+              value: "{{ .Values.global.admin_namespace }}"
+            - name: REGISTRY_URL
+              value: "{{ .Values.global.registry_url }}"
+            - name: BUILD_VERSION
+              value: "{{ .Values.global.kaapana_build_version }}"
+            - name: PULL_POLICY
+              value: "{{ .Values.global.pull_policy_images }}"
+            - name: INTERNAL_CIDRS
+              value: {{ .Values.global.internalCidrs | toJson | quote }}
 {{- if .Values.global.dev_files }}
             - name: DEV_FILES
               value: "True"

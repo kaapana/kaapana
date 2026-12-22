@@ -61,9 +61,11 @@ async def register_chart(
     """Register a chart under an id. The Extension Manager calls this.
 
     The tar.gz file holds exactly `helm-chart-content.json` and the folder `chart` at its root.
-    The Helm API checks the file in this order and answers 400 at the first check that fails:
-    size limits, entries at the root, schema of `helm-chart-content.json`, chart values of the
-    parameters, `helm lint`.
+    The Helm API first answers 409 if the id is taken. Then it checks the file in this order and answers 400
+    at the first check that fails: a readable tar.gz file within the limits, only files and folders, no paths
+    that lead out of it or cannot be created, entries at the root, schema of `helm-chart-content.json`,
+    `values.yaml` of the chart, the parameters, `helm lint`. The answer names all problems of the schema or of
+    the parameters at once.
 
     An id can be registered only once, also when the same file is sent again.
     """

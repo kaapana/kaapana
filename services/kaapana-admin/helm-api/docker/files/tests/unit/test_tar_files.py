@@ -1,3 +1,4 @@
+import errno
 import io
 import tarfile
 
@@ -89,3 +90,36 @@ def test_a_path_that_leads_out_of_the_file_is_refused(tmp_path):
         "The file holds the path '../escape', which leads out of it."
     )
     assert not (tmp_path.parent / "escape").exists()
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [
+        [file_entry("chart"), file_entry("chart/values.yaml")],
+        [file_entry("chart/values.yaml"), file_entry("chart")],
+        [file_entry("chart"), folder_entry("chart")],
+        [file_entry("n" * 300)],
+    ],
+)
+def test_a_path_that_cannot_be_created_is_refused(tmp_path, entries):
+    error = unpack_error(pack(*entries), tmp_path)
+
+    assert "which cannot be created" in error
+    assert str(tmp_path) not in error
+
+
+def test_a_path_with_a_nul_character_is_refused(tmp_path):
+    entry = tarfile.TarInfo("chart")
+    entry.pax_headers = {"path": "chart\0"}
+
+    assert unpack_error(pack((entry, None)), tmp_path).startswith("The file is not a readable tar.gz file")
+
+
+def test_a_full_disk_is_not_a_mistake_in_the_file(tmp_path, monkeypatch):
+    def fail(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(tarfile.TarFile, "extractall", fail)
+
+    with pytest.raises(OSError, match="No space left on device"):
+        unpack_tar_gz(pack(file_entry("chart")), tmp_path, **LIMITS)

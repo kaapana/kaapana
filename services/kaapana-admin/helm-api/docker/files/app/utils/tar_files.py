@@ -1,8 +1,13 @@
+import errno
 import gzip
 import io
 import tarfile
 import zlib
 from pathlib import Path
+
+# The operating system gives these errors when a path in the tar file cannot be created, for example a path below
+# another file.
+PATH_ERRORS = {errno.EEXIST, errno.EISDIR, errno.ENAMETOOLONG, errno.ENOTDIR}
 
 
 class InvalidTarFileError(Exception):
@@ -24,8 +29,16 @@ def unpack_tar_gz(
             tar.extractall(target_dir, filter="data")
     except tarfile.FilterError as error:
         raise InvalidTarFileError(f"The file holds the path '{error.tarinfo.name}', which leads out of it.") from None
-    except tarfile.TarError as error:
+    except (tarfile.TarError, ValueError) as error:
+        # A path with a NUL character raises a ValueError.
         raise InvalidTarFileError(f"The file is not a readable tar.gz file: {error}") from None
+    except OSError as error:
+        if error.errno not in PATH_ERRORS:
+            raise
+        path = str(error.filename).removeprefix(f"{target_dir}/")
+        raise InvalidTarFileError(
+            f"The file holds the path '{path}', which cannot be created: {error.strerror}."
+        ) from None
 
 
 def _decompress(file_bytes: bytes, max_file_bytes: int, max_unpacked_bytes: int) -> bytes:

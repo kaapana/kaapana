@@ -78,9 +78,11 @@ def _check_parameters(chart_content: HelmChartContent, chart_dir: Path) -> None:
 def _read_values_file(values_file: Path) -> object:
     if not values_file.is_file():
         return {}
+    values_bytes = values_file.read_bytes()
     try:
-        return yaml.safe_load(values_file.read_text())
-    except (yaml.YAMLError, UnicodeDecodeError, RecursionError) as error:
+        return yaml.safe_load(values_bytes)
+    except Exception as error:
+        # The parser raises errors of many kinds for a wrong value, for example a ValueError for an impossible date.
         raise InvalidChartError(f"The {VALUES_FILE_NAME} of the chart is not valid YAML: {error}") from None
 
 

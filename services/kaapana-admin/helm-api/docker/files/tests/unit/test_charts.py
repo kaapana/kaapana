@@ -276,8 +276,12 @@ async def test_a_parameter_of_a_chart_without_values_file_answers_400(client, he
     assert "which does not exist in the values.yaml of the chart" in response.json()["detail"]
 
 
-async def test_a_values_file_that_is_no_yaml_answers_400(client, helm, example_dir):
-    (example_dir / "chart/values.yaml").write_text("data: [unclosed")
+@pytest.mark.parametrize(
+    "values",
+    ["data: [unclosed", "day: 2024-13-45", "number: !!int ''", "flag: !!bool x", "time: !!timestamp x"],
+)
+async def test_a_values_file_that_is_no_yaml_answers_400(client, helm, example_dir, values):
+    (example_dir / "chart/values.yaml").write_text(values)
 
     response = await register(client, pack_folder(example_dir))
 

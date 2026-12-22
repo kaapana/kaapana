@@ -7,14 +7,20 @@ from app.aii import Aii, AiiError, AiiProject
 pytestmark = pytest.mark.asyncio
 
 PROJECT_ID = uuid4()
-BODY = {"id": str(PROJECT_ID), "kubernetes_namespace": "site-a-project-12345678", "is_archived": False}
+BODY = {
+    "id": str(PROJECT_ID),
+    "short_id": "12345678",
+    "kubernetes_namespace": "site-a-project-12345678",
+    "s3_bucket": "project-12345678",
+    "is_archived": False,
+}
 
 
 def _aii(handler):
     return Aii("http://aii.test", transport=httpx.MockTransport(handler))
 
 
-async def test_the_namespace_of_a_project_is_read_from_aii():
+async def test_a_project_is_read_from_aii():
     requested = []
 
     def handler(request):
@@ -23,7 +29,9 @@ async def test_the_namespace_of_a_project_is_read_from_aii():
 
     project = await _aii(handler).get_project(PROJECT_ID)
 
-    assert project == AiiProject(namespace="site-a-project-12345678", is_archived=False)
+    assert project == AiiProject(
+        short_id="12345678", namespace="site-a-project-12345678", bucket="project-12345678", is_archived=False
+    )
     assert requested == [f"http://aii.test/projects/{PROJECT_ID}"]
 
 
@@ -45,6 +53,8 @@ async def test_a_project_that_aii_does_not_know_has_no_project():
         httpx.Response(500),
         httpx.Response(200, json=[]),
         httpx.Response(200, json={**BODY, "kubernetes_namespace": ""}),
+        httpx.Response(200, json={**BODY, "short_id": None}),
+        httpx.Response(200, json={key: value for key, value in BODY.items() if key != "s3_bucket"}),
         httpx.Response(200, json={**BODY, "is_archived": None}),
         httpx.Response(200, json={key: value for key, value in BODY.items() if key != "is_archived"}),
     ],

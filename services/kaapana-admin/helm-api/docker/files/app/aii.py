@@ -12,7 +12,9 @@ class AiiError(Exception):
 
 @dataclass(frozen=True)
 class AiiProject:
+    short_id: str
     namespace: str
+    bucket: str
     is_archived: bool
 
 
@@ -24,10 +26,7 @@ class Aii:
         self._transport = transport
 
     async def get_project(self, project_id: UUID) -> AiiProject | None:
-        """Read the Kubernetes namespace of a project and whether it is archived.
-
-        The result is None when AII does not know the project. It raises AiiError when AII cannot be read.
-        """
+        """The result is None when AII does not know the project. It raises AiiError when AII cannot be read."""
         url = f"{self._url}/projects/{project_id}"
         try:
             async with httpx.AsyncClient(timeout=TIMEOUT_S, transport=self._transport) as client:
@@ -42,12 +41,17 @@ class Aii:
 
         try:
             project = response.json()
-            namespace = project.get("kubernetes_namespace")
+            fields = {
+                "short_id": project.get("short_id"),
+                "namespace": project.get("kubernetes_namespace"),
+                "bucket": project.get("s3_bucket"),
+            }
             is_archived = project.get("is_archived")
         except (ValueError, AttributeError):
             raise AiiError("AII does not answer with a project.") from None
-        if not isinstance(namespace, str) or not namespace:
-            raise AiiError("AII returns no Kubernetes namespace for the project.")
+        missing = [name for name, value in fields.items() if not isinstance(value, str) or not value]
+        if missing:
+            raise AiiError(f"AII returns a project without: {', '.join(missing)}.")
         if not isinstance(is_archived, bool):
             raise AiiError("AII does not tell whether the project is archived.")
-        return AiiProject(namespace=namespace, is_archived=is_archived)
+        return AiiProject(**fields, is_archived=is_archived)

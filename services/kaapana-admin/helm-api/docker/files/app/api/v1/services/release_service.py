@@ -23,6 +23,7 @@ from app.api.v1.services.errors import (
     UpstreamError,
 )
 from app.helm import Helm, HelmError, HelmFailureReason
+from app.helm_values import ChartValues, ProjectValues, ReleaseValues, build_values, get_platform_values
 from app.models import Chart
 from app.models import Release as ReleaseRow
 from app.parameters import InvalidParametersError, check_values
@@ -41,9 +42,9 @@ async def install_release(db: AsyncSession, helm: Helm, aii: Aii, request: Relea
         chart, content = await _get_chart_below_limit(db, request)
     chart_values = _check_values(content, request.parameters)
 
-    namespace = await _get_namespace(aii, request)
-    release = _new_release(request, content, namespace)
-    values = _build_values(release, chart_values)
+    project = await _get_active_project(aii, request.project_id)
+    release = _new_release(request, content, project)
+    values = _build_values(release, content, project, chart_values)
 
     with tempfile.TemporaryDirectory() as temp_dir:
         unpack_dir = Path(temp_dir)
@@ -78,30 +79,30 @@ def _check_values(content: HelmChartContent, parameters: dict[str, ParameterValu
         raise InvalidReleaseError(str(error)) from None
 
 
-async def _get_namespace(aii: Aii, request: ReleaseCreate) -> str:
+async def _get_active_project(aii: Aii, project_id: UUID) -> AiiProject:
     try:
-        project: AiiProject | None = await aii.get_project(request.project_id)
+        project = await aii.get_project(project_id)
     except AiiError as error:
         raise UpstreamError(str(error)) from None
     if project is None:
-        raise ProjectNotFoundError(request.project_id)
+        raise ProjectNotFoundError(project_id)
     if project.is_archived:
-        raise ProjectArchivedError(request.project_id)
-    return project.namespace
+        raise ProjectArchivedError(project_id)
+    return project
 
 
 def _helm_release_name(content_name: str, release_id: UUID) -> str:
     return f"{content_name[:MAX_CHART_NAME_LENGTH].rstrip('-')}-{release_id.hex[:8]}"
 
 
-def _new_release(request: ReleaseCreate, content: HelmChartContent, namespace: str) -> ReleaseRow:
+def _new_release(request: ReleaseCreate, content: HelmChartContent, project: AiiProject) -> ReleaseRow:
     release_id = uuid4()
     return ReleaseRow(
         id=release_id,
         chart_id=request.chart_id,
         name=request.name,
         helm_release_name=_helm_release_name(content.name, release_id),
-        namespace=namespace,
+        namespace=project.namespace,
         parameters=request.parameters,
         installed_at=datetime.now(UTC),
         project_id=request.project_id,
@@ -109,20 +110,21 @@ def _new_release(request: ReleaseCreate, content: HelmChartContent, namespace: s
     )
 
 
-def _build_values(release: ReleaseRow, chart_values: dict[str, ParameterValue]) -> dict:
-    values: dict = {}
-    for dotted_path, value in chart_values.items():
-        *parents, key = dotted_path.split(".")
-        node = values
-        for parent in parents:
-            node = node.setdefault(parent, {})
-        node[key] = value
-
-    values.setdefault("global", {})["kaapana"] = {
-        "release": {"id": str(release.id), "name": release.name},
-        "project": {"id": str(release.project_id), "namespace": release.namespace},
-    }
-    return values
+def _build_values(
+    release: ReleaseRow, content: HelmChartContent, project: AiiProject, chart_values: dict[str, ParameterValue]
+) -> dict:
+    platform_values = get_platform_values(
+        ReleaseValues(id=str(release.id), name=release.name),
+        release.helm_release_name,
+        ChartValues(id=release.chart_id, version=content.version),
+        ProjectValues(
+            id=str(release.project_id),
+            short_id=project.short_id,
+            namespace=project.namespace,
+            bucket=project.bucket,
+        ),
+    )
+    return build_values(chart_values, platform_values)
 
 
 async def _unpack(chart: Chart, unpack_dir: Path) -> None:

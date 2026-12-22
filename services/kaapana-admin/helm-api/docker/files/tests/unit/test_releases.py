@@ -186,17 +186,14 @@ async def test_the_limit_counts_all_charts_with_the_same_content_name(client, da
     assert [first.status_code, second.status_code] == [201, 409]
 
 
-async def test_a_taken_name_answers_409_in_the_same_project_only(client, database, helm, aii):
+async def test_two_releases_of_a_project_can_have_the_same_name(client, database, helm, aii):
     await add_chart(database, multi_deployable=True)
-    other_project_id = uuid4()
-    aii.projects[other_project_id] = AiiProject(namespace="site-a-project-87654321", is_archived=False)
 
-    first = await install(client)
-    same_project = await install(client)
-    other_project = await install(client, project_id=str(other_project_id))
+    responses = [await install(client, name="My notebook") for _ in range(2)]
 
-    assert [first.status_code, same_project.status_code, other_project.status_code] == [201, 409, 201]
-    assert "my-notebook" in same_project.json()["detail"]
+    assert [response.status_code for response in responses] == [201, 201]
+    assert [response.json()["name"] for response in responses] == ["My notebook", "My notebook"]
+    assert len({response.json()["helm_release_name"] for response in responses}) == 2
 
 
 @pytest.mark.parametrize(
@@ -367,11 +364,11 @@ async def test_the_parameters_are_checked_before_the_project_is_read(client, dat
 @pytest.mark.parametrize(
     "changes",
     [
-        {"name": "ab"},
-        {"name": "a" * 31},
-        {"name": "My notebook"},
-        {"name": "1notebook"},
-        {"name": "notebook-"},
+        {"name": ""},
+        {"name": "a" * 101},
+        {"name": "my\nnotebook"},
+        {"name": "my\x00notebook"},
+        {"name": "my\x85notebook"},
         {"project_id": "not-a-uuid"},
         {"parameters": {"memory": [8]}},
         {"parameters": {"memory": 1.5}},

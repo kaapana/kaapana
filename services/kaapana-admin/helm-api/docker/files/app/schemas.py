@@ -85,10 +85,10 @@ ParameterValue = str | int | bool
 class ReleaseCreate(Strict):
     chart_id: str
     name: str = Field(
-        min_length=3,
-        max_length=30,
-        pattern=r"^[a-z]([a-z0-9-]*[a-z0-9])?$",
-        description="Unique in the project. Lowercase letters, digits and hyphens, starting with a letter.",
+        min_length=1,
+        max_length=100,
+        pattern=r"^[^\x00-\x1f\x7f-\x9f]+$",
+        description="A label for the user, without control characters. Several releases can have the same name.",
     )
     project_id: UUID = Field(strict=False, description="The project that gets the release.")
     parameters: dict[str, ParameterValue] = Field(

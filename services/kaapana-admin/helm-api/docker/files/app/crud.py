@@ -45,13 +45,6 @@ async def count_releases_of_content(db: AsyncSession, project_id: UUID, content_
     return await db.scalar(query) or 0
 
 
-async def release_name_exists(db: AsyncSession, project_id: UUID, name: str) -> bool:
-    release_id = await db.scalar(
-        select(Release.id).where(Release.project_id == project_id, Release.name == name).limit(1)
-    )
-    return release_id is not None
-
-
 async def create_release(db: AsyncSession, release: Release) -> None:
     db.add(release)
     await db.commit()

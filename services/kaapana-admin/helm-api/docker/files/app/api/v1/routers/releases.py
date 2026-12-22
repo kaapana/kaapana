@@ -31,7 +31,7 @@ AiiClient = Annotated[Aii, Depends(get_aii)]
         status.HTTP_409_CONFLICT: {
             "model": ErrorDetail,
             "description": "The chart is not registered, the chart is not multi_deployable and the project has a "
-            "release of it, the project has a release with this name, or the project is archived.",
+            "release of it, or the project is archived.",
         },
         status.HTTP_502_BAD_GATEWAY: {
             "model": ErrorDetail,
@@ -45,9 +45,8 @@ async def install_release(
     """Install a registered chart as a release in a project.
 
     The Helm API checks the request in this order and answers at the first check that fails: the chart
-    is registered, the limit of the chart, the name of the release, the parameters against the declarations
-    of the chart, the project, and a helm dry run. The limit and the name are checked again when the release
-    is stored.
+    is registered, the limit of the chart, the parameters against the declarations of the chart, the
+    project, and a helm dry run. The limit is checked again when the release is stored.
 
     The release is stored before helm installs it. If helm does not install it, the answer is still 201,
     and `failure_reason` holds the message of helm. The route does not wait until the objects of the release

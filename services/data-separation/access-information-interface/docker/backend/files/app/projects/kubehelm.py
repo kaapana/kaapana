@@ -62,7 +62,7 @@ def is_valid_kubernetes_namespace(name: str) -> bool:
 def uninstall_project_helm_chart(project: Project):
     """
     Start uninstalling the project-namespace helm chart for the given project.
-    The chart keeps the namespace (resource-policy keep), so undeploying the
+    The chart keeps the namespace, so undeploying the
     platform does not delete project data; delete_project_namespace removes it.
     """
     payload = {

@@ -47,10 +47,6 @@ class CleanUpExpiredWorkflowDataOperator(KaapanaBaseOperator):
         )
 
     def pre_execute(self, context):
-        # The DAG lists the namespaces once when its run starts. A project deleted
-        # since then has nothing left to clean, and its namespace is gone or being
-        # deleted, so a pod started there would only fail or hang. Checked here, not
-        # in execute: Airflow warns when an overridden execute calls super().execute.
         super().pre_execute(context)
         if self.namespace and self.namespace.startswith(f"{PLATFORM_PREFIX}-project-"):
             response = requests.get(f"http://aii-service.{SERVICES_NAMESPACE}.svc:8080/projects", timeout=5)

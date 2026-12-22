@@ -900,13 +900,8 @@ class NamespaceDeleteForbidden(Exception):
 
 def delete_namespace(namespace: str) -> str:
     """
-    Start deleting the namespace and everything in it, without waiting for it to be
-    gone. A namespace that does not exist or is already being deleted counts as
-    deleted. Returns a short message saying which case applied.
-
-    Only project namespaces (<platform_prefix>-project-<short_id>) are deleted, and
-    not the admin project's, the platform's default one: kube-helm runs as
-    cluster-admin, so a wrong name must never reach a platform namespace.
+    Start deleting the namespace and everything in it. A namespace that does not exist or is already being deleted counts as
+    deleted. Only project namespaces (<platform_prefix>-project-<short_id>) are deleted.
     """
     project_prefix = f"{settings.platform_prefix}-project-"
     if (

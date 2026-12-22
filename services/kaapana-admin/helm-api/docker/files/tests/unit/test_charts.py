@@ -267,6 +267,21 @@ async def test_a_parameter_that_points_nowhere_answers_400(client, helm, example
     assert helm.calls == []
 
 
+async def test_all_problems_of_the_parameters_are_in_the_answer(client, database, helm, example_dir):
+    content_file = example_dir / "helm-chart-content.json"
+    chart_content = json.loads(content_file.read_text())
+    chart_content["parameters"][0]["chart_value"] = "global.kaapana.release.name"
+    chart_content["parameters"][1]["default"] = 65
+    content_file.write_text(json.dumps(chart_content))
+
+    response = await register(client, pack_folder(example_dir))
+
+    assert response.status_code == 400
+    assert "global.kaapana.release.name" in response.json()["detail"]
+    assert "The default of the parameter 'memory'" in response.json()["detail"]
+    assert await load_chart(database) is None
+
+
 async def test_a_parameter_of_a_chart_without_values_file_answers_400(client, helm, example_dir):
     (example_dir / "chart/values.yaml").unlink()
 

@@ -14,14 +14,22 @@ class ParameterBase(Strict):
     key: str
     label: str
     description: str = ""
-    required: bool = Field(False, description="A required parameter cannot be left empty.")
-    chart_value: str = Field(description="Dotted path of the chart value that receives the parameter.")
+    required: bool = Field(
+        False, description="A required parameter needs a value. It can be empty only if a pattern allows it."
+    )
+    chart_value: str = Field(
+        description="Dotted path of the chart value that receives the parameter. It must exist in the values.yaml of "
+        "the chart. It cannot be a chart value whose own name contains a dot."
+    )
 
 
 class StringParameter(ParameterBase):
     type: Literal["string"]
     default: str | None = None
-    pattern: str | None = Field(None, description="Regular expression that the value must match.")
+    pattern: str | None = Field(
+        None,
+        description="Regular expression that the whole value must match, without lookarounds and backreferences.",
+    )
 
 
 class IntegerParameter(ParameterBase):

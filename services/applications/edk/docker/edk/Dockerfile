@@ -1,8 +1,13 @@
-FROM local-only/base-python-gpu:latest
+FROM local-only/base-code-server:latest AS code_server
+FROM local-only/base-python-cpu:latest
 
 LABEL IMAGE="edk"
 LABEL VERSION="0.1.0"
 LABEL BUILD_IGNORE="False"
+
+COPY --from=code_server /usr/lib/code-server /usr/lib/code-server
+COPY --from=code_server /usr/bin/code-server /usr/bin/code-server
+COPY --from=code_server /root/.local/share/code-server /root/.local/share/code-server
 
 WORKDIR /kaapana/app
 

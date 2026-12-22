@@ -1,4 +1,1 @@
 kubernetes==31.0.0
-# For the users' own plots; the base images carry no plotting libraries.
-plotly==5.24.1
-seaborn==0.13.2

@@ -1,5 +1,5 @@
 FROM local-only/base-code-server:latest AS code_server
-FROM local-only/base-python-gpu:latest
+FROM local-only/base-python-cpu:latest
 
 LABEL IMAGE="code-server"
 LABEL VERSION="4.10.1"

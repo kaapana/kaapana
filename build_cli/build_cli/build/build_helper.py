@@ -250,7 +250,7 @@ class BuildHelper:
 
     @classmethod
     def only_tolerated_extensions_failed(cls) -> bool:
-        """Whether every issue of this build is an image that only tolerated extensions need."""
+        """True if only tolerated extensions failed."""
         if not cls._build_config.tolerated_extensions:
             return False
         failed = cls._failed_images_by_extension()

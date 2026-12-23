@@ -308,7 +308,7 @@ def build(
     tolerated_extensions: list[str] = typer.Option(
         [],
         "--tolerate-extension",
-        help="Chart name of an extension that may fail. "
+        help="Chart name of an extension whose failure is tolerated. "
         f"The exit code is {EXIT_CODE_TOLERATED} if only tolerated extensions failed. Repeat for several.",
     ),
     include_model_weights: bool = typer.Option(

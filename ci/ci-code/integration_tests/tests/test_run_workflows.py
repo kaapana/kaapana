@@ -34,7 +34,7 @@ def wait_for_workflow(kaapana: WorkflowEndpoints, workflow_name, timeout=3600) -
 
 def wait_for_dag(kaapana: WorkflowEndpoints, dag_id: str, timeout: int) -> bool:
     """
-    Wait until the platform lists the DAG, which can take a moment after its extension was installed.
+    Wait until the platform lists the DAG.
     """
     deadline = time.time() + timeout
     while dag_id not in kaapana.get_dags():

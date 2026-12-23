@@ -124,10 +124,9 @@ to all extensions.
 
 Every other pipeline runs them: pushes to `develop` and release branches,
 schedules, release tags and manual runs. A label added later takes effect with the
-next pipeline. Without the build, the deployed platform still lists the
-extensions, but their images do not exist for that commit. The operators in
-`data-processing/kaapana-plugin` are not in the list, so set the label when a
-change there can affect an extension.
+next pipeline. Without the build, the platform lists extensions whose images are
+missing. Set the label `Extension` when a change in
+`data-processing/kaapana-plugin` affects an extension.
 
 Both extend `.build_cli_env`, shared with `security_scan`: `ci-base`,
 `environment: name: $REGISTRY_ENV` for the registry credentials, a full clone
@@ -435,8 +434,8 @@ The CI registry is configured under the `CI_REGISTRY_*` names instead.
 
 ## One job per extension and workflow
 
-`install_extensions`, `run_workflows` and `run_extension_workflows` are matrices,
-so GitLab shows, retries and judges each entry on its own.
+`install_extensions`, `run_workflows` and `run_extension_workflows` are matrices.
+GitLab shows and retries each entry separately.
 
 - **Add an extension or workflow:** add its name to the matrix in
   [integration-tests.yml](../pipeline/integration-tests.yml). `ci_config_tests`
@@ -501,7 +500,7 @@ fails with `prerequisite '<name>' did not run on this worker` otherwise, so a
 broken order is never silent.
 
 **With several workers, `--dist loadgroup` is required.** The CI jobs run without
-workers and need nothing. The
+workers. The
 xdist default `load` hands each test to the next free worker and ignores the
 group, which would split a group and fail every testcase whose prerequisite ran
 elsewhere; collection therefore aborts when a `ci_after` is declared without
@@ -512,7 +511,7 @@ modes](https://pytest-xdist.readthedocs.io/en/stable/distribution.html). A run
 without `-n` needs nothing: one process keeps every group together.
 
 **Limits worth knowing.** A `ci_after` across files only resolves if both files are
-collected in the same run. A CI job collects one file, so keep a sequence in one file. And an order says nothing about state: if another testcase overwrites
+collected in the same run. Keep a sequence in one file. And an order says nothing about state: if another testcase overwrites
 the tags in between, the prerequisite is still green and the consumer still fails.
 Prefer independent testcases over long chains.
 

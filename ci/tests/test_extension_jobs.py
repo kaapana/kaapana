@@ -1,7 +1,7 @@
 """Keep the one-job-per-extension and one-job-per-workflow lists complete.
 
-The lists are static, so that a single entry can get its own rule. These tests
-fail when an extension or a workflow testcase has no job, or a job has neither.
+These tests fail when an extension or workflow has no job, or when a job has no
+matching extension or workflow.
 """
 
 import re
@@ -51,7 +51,7 @@ def installable_extensions():
 
 @pytest.fixture(scope="module")
 def workflow_files():
-    """Testcase file name -> chart that ships it, for files with a testcase that runs."""
+    """Maps each testcase file to its chart. Files with only `ci_ignore` testcases are left out."""
     files = {}
     for path in tracked("*/ci-config/*.yaml"):
         cases = [case for case in yaml.safe_load_all(path.read_text()) if case]
@@ -77,7 +77,7 @@ def test_every_workflow_has_a_job(default_config, workflow_files, installable_ex
 
 
 def test_a_testcase_only_depends_on_its_own_file():
-    """Each job collects one file, so a ci_after across files could never resolve."""
+    """A `ci_after` must name a step in the same file."""
     for path in tracked("*/ci-config/*.yaml"):
         cases = [case for case in yaml.safe_load_all(path.read_text()) if case]
         steps = {case.get("ci_step") for case in cases}
@@ -143,7 +143,7 @@ def test_a_security_scan_gets_the_extension_images(default_config):
 
 
 def test_every_extension_source_counts_as_a_change(default_config, installable_extensions):
-    """Covers the charts and, through FROM, the local base images of the extensions."""
+    """Checks the charts and the local base images of the extensions."""
     patterns = extension_sources(default_config)
     charts = [
         path for path in tracked("*Chart.yaml") if yaml.safe_load(path.read_text())["name"] in installable_extensions

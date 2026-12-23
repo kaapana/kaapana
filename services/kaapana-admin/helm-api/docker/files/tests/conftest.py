@@ -40,7 +40,7 @@ from tests.fake_helm_module import FakeHelm
 
 @event.listens_for(Release, "load")
 def _restore_the_time_zone(release, context):
-    """SQLite does not keep the time zone of a timestamp, but Postgres does."""
+    """SQLite drops the time zone of a timestamp."""
     if release.installed_at.tzinfo is None:
         set_committed_value(release, "installed_at", release.installed_at.replace(tzinfo=UTC))
 

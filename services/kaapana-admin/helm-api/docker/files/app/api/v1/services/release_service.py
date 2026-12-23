@@ -105,10 +105,9 @@ async def _get_stored_release(db: AsyncSession, release_id: UUID) -> ReleaseRow:
 
 
 def _check_install_has_ended(release: ReleaseRow, state: HelmReleaseState | None) -> None:
-    """Refuse a release whose install can still be running.
+    """Refuse the uninstall until the install has ended.
 
-    A release is stored before helm installs it. If it were deleted before helm records it, the install would go on
-    and leave a release in the cluster that the Helm API does not know.
+    An earlier uninstall leaves a release in the cluster that the Helm API does not know.
     """
     if state is not None and state.status is not HelmReleaseStatus.PENDING_INSTALL:
         return
@@ -118,7 +117,7 @@ def _check_install_has_ended(release: ReleaseRow, state: HelmReleaseState | None
 
 
 def _longest_install() -> timedelta:
-    """An install changes the cluster once and calls helm for a check before and after that."""
+    """Sum of the time limits of all helm calls in one install."""
     return timedelta(seconds=settings.HELM_CHANGE_TIMEOUT_S + settings.HELM_GRACE_S + 2 * settings.HELM_CHECK_TIMEOUT_S)
 
 

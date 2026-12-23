@@ -88,16 +88,15 @@ class ReleaseNotFoundError(NotFoundError):
 class InstallRunningError(ConflictError):
     def __init__(self, release_id: object, remaining: timedelta):
         super().__init__(
-            f"The install of the release '{release_id}' can still be running. Uninstall the release when the install "
-            f"has ended, which is in {math.ceil(remaining.total_seconds())} seconds at the latest."
+            f"Helm has not finished the install of the release '{release_id}'. "
+            f"Try again in {math.ceil(remaining.total_seconds())} seconds."
         )
 
 
 class UninstallFailedError(UpstreamError):
     def __init__(self, release_id: object, message: str):
         super().__init__(
-            f"The uninstall of the release '{release_id}' failed. Objects of it can exist in the cluster, so the "
-            f"release stays stored and you can uninstall it again.\n{message}"
+            f"The uninstall of the release '{release_id}' failed. The release stays stored. Try again.\n{message}"
         )
 
 

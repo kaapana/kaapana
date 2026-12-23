@@ -39,12 +39,24 @@ from app.helm_values import (
 from app.models import Chart
 from app.models import Release as ReleaseRow
 from app.parameters import InvalidParametersError, check_values
-from app.schemas import HelmChartContent, ParameterValue, Release, ReleaseCreate
+from app.schemas import HelmChartContent, ParameterValue, Release, ReleaseCreate, ReleaseState, ReleaseStatus
 from app.utils.chart_files import CHART_FOLDER_NAME, unpack_chart_file
 from app.utils.tar_files import InvalidTarFileError
 
 # Helm allows 53 characters for the name of a release. The hyphen and the part of the release id need 9 of them.
 MAX_CHART_NAME_LENGTH = 44
+
+RELEASE_STATUSES = {
+    HelmReleaseStatus.UNKNOWN: ReleaseStatus.UNKNOWN,
+    HelmReleaseStatus.DEPLOYED: ReleaseStatus.DEPLOYED,
+    HelmReleaseStatus.UNINSTALLED: ReleaseStatus.UNINSTALLING,
+    HelmReleaseStatus.SUPERSEDED: ReleaseStatus.UNKNOWN,
+    HelmReleaseStatus.FAILED: ReleaseStatus.FAILED,
+    HelmReleaseStatus.UNINSTALLING: ReleaseStatus.UNINSTALLING,
+    HelmReleaseStatus.PENDING_INSTALL: ReleaseStatus.FAILED,
+    HelmReleaseStatus.PENDING_UPGRADE: ReleaseStatus.PENDING,
+    HelmReleaseStatus.PENDING_ROLLBACK: ReleaseStatus.PENDING,
+}
 
 
 async def get_releases(db: AsyncSession, project_id: UUID | None) -> list[Release]:
@@ -55,6 +67,16 @@ async def get_releases(db: AsyncSession, project_id: UUID | None) -> list[Releas
 async def get_release(db: AsyncSession, release_id: UUID) -> Release:
     release = await _get_stored_release(db, release_id)
     return Release.model_validate(release, from_attributes=True)
+
+
+async def get_release_state(db: AsyncSession, helm: Helm, release_id: UUID) -> ReleaseState:
+    async with db.begin():
+        release = await _get_stored_release(db, release_id)
+
+    state = await helm.status(release.helm_release_name, release.namespace)
+    if state is None and not await crud.release_exists(db, release.id):
+        raise ReleaseNotFoundError(release.id)
+    return ReleaseState(status=_get_status(release, state))
 
 
 async def install_release(db: AsyncSession, helm: Helm, aii: Aii, request: ReleaseCreate) -> Release:
@@ -109,11 +131,28 @@ def _check_install_has_ended(release: ReleaseRow, state: HelmReleaseState | None
 
     An earlier uninstall leaves a release in the cluster that the Helm API does not know.
     """
-    if state is not None and state.status is not HelmReleaseStatus.PENDING_INSTALL:
-        return
-    remaining = release.installed_at + _longest_install() - datetime.now(UTC)
-    if remaining > timedelta(0):
+    remaining = _remaining_install_time(release, state)
+    if remaining:
         raise InstallRunningError(release.id, remaining)
+
+
+def _get_status(release: ReleaseRow, state: HelmReleaseState | None) -> ReleaseStatus:
+    """An install that helm still reports as pending after its longest time was interrupted, so it has failed."""
+    if _remaining_install_time(release, state):
+        return ReleaseStatus.PENDING
+    if state is None:
+        return ReleaseStatus.MISSING
+    return RELEASE_STATUSES[state.status]
+
+
+def _remaining_install_time(release: ReleaseRow, state: HelmReleaseState | None) -> timedelta:
+    """The time that the install of a release can still take at most. It is zero when the install has ended.
+
+    A release is stored before helm installs it, so helm may not know a release whose install runs.
+    """
+    if state is not None and state.status is not HelmReleaseStatus.PENDING_INSTALL:
+        return timedelta(0)
+    return max(release.installed_at + _longest_install() - datetime.now(UTC), timedelta(0))
 
 
 def _longest_install() -> timedelta:

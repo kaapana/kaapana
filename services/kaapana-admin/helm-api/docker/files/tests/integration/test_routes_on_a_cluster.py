@@ -1,4 +1,4 @@
-"""This test registers, installs and uninstalls a chart through the routes, with the real helm on a real cluster.
+"""This test uses the routes for charts and releases with the real helm on a real cluster.
 
 The other tests of the routes use a fake helm. Only this test notices when the service passes a file or a value
 that the real helm does not accept.
@@ -54,11 +54,13 @@ async def test_a_registered_chart_is_installed_with_the_parameters_of_the_reques
         manifest = subprocess.check_output(["helm", "get", "manifest", release, "--namespace", NAMESPACE], text=True)
         assert f'projectFolder: "{TRICKY_VALUE}"' in manifest
         assert 'memory: "16Gi"' in manifest
+        assert (await client.get(f"{release_url}/status")).json() == {"status": "deployed"}
 
         uninstall = await client.delete(release_url)
 
         assert uninstall.status_code == 204, uninstall.text
         assert await helm.status(release, NAMESPACE) is None
         assert (await client.get(release_url)).status_code == 404
+        assert (await client.get(f"{release_url}/status")).status_code == 404
     finally:
         await helm.uninstall(release, NAMESPACE)

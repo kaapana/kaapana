@@ -771,3 +771,97 @@ async def test_the_time_limits_of_helm_decide_how_long_an_install_can_run(
     response = await client.delete(f"/v1/releases/{release.id}")
 
     assert response.status_code == status_code
+
+
+async def test_the_status_of_an_installed_release_is_read(client, database, helm, aii):
+    await add_chart(database)
+    release = (await install(client)).json()
+    helm.calls.clear()
+
+    response = await client.get(f"/v1/releases/{release['id']}/status")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "deployed"}
+    assert [(call.method, call.release, call.namespace) for call in helm.calls] == [
+        ("status", release["helm_release_name"], NAMESPACE)
+    ]
+
+
+@pytest.mark.parametrize("installed_at", [None, datetime.now(UTC) - LONG_AGO], ids=["now", "long ago"])
+@pytest.mark.parametrize("helm_status", [status for status in HelmReleaseStatus if status != "pending-install"])
+async def test_every_status_of_helm_has_a_status_of_the_release(client, database, helm, helm_status, installed_at):
+    await add_chart(database)
+    release = await add_release(database, installed_at=installed_at)
+    set_helm_state(helm, release, helm_status)
+
+    response = await client.get(f"/v1/releases/{release.id}/status")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": {
+            "unknown": "unknown",
+            "deployed": "deployed",
+            "uninstalled": "uninstalling",
+            "superseded": "unknown",
+            "failed": "failed",
+            "uninstalling": "uninstalling",
+            "pending-upgrade": "pending",
+            "pending-rollback": "pending",
+        }[helm_status]
+    }
+
+
+@pytest.mark.parametrize("helm_status", [None, HelmReleaseStatus.PENDING_INSTALL])
+async def test_a_release_is_pending_as_long_as_its_install_blocks_the_uninstall(client, database, helm, helm_status):
+    await add_chart(database)
+    release = await add_release(database)
+    if helm_status:
+        set_helm_state(helm, release, helm_status)
+
+    response = await client.get(f"/v1/releases/{release.id}/status")
+
+    assert response.json() == {"status": "pending"}
+    assert (await client.delete(f"/v1/releases/{release.id}")).status_code == 409
+
+
+@pytest.mark.parametrize(("helm_status", "status"), [(None, "missing"), (HelmReleaseStatus.PENDING_INSTALL, "failed")])
+async def test_a_release_with_an_interrupted_install_is_not_pending(client, database, helm, helm_status, status):
+    await add_chart(database)
+    release = await add_release(database, installed_at=datetime.now(UTC) - LONG_AGO)
+    if helm_status:
+        set_helm_state(helm, release, helm_status)
+
+    response = await client.get(f"/v1/releases/{release.id}/status")
+
+    assert response.json() == {"status": status}
+    assert (await client.delete(f"/v1/releases/{release.id}")).status_code == 204
+
+
+async def test_the_status_of_an_unknown_release_answers_404(client, helm):
+    release_id = uuid4()
+
+    response = await client.get(f"/v1/releases/{release_id}/status")
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": f"No release with the id '{release_id}' exists."}
+    assert helm.calls == []
+
+
+async def test_the_status_of_a_release_id_that_is_no_uuid_answers_422(client, helm):
+    response = await client.get("/v1/releases/my-notebook/status")
+
+    assert response.status_code == 422
+    assert helm.calls == []
+
+
+async def test_the_status_answers_503_when_helm_gives_no_answer(client, database, helm):
+    await add_chart(database)
+    release = await add_release(database)
+    set_helm_state(helm, release, HelmReleaseStatus.DEPLOYED)
+    helm.errors["status"] = HelmError("Error: Kubernetes cluster unreachable")
+
+    response = await client.get(f"/v1/releases/{release.id}/status")
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Error: Kubernetes cluster unreachable"}
+    assert [row.id for row in await stored_releases(database)] == [release.id]

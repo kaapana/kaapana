@@ -5,7 +5,7 @@ from fastapi import APIRouter, Query, status
 
 from app.api.v1.services import release_service
 from app.dependencies import AiiClient, Database, HelmClient
-from app.schemas import ErrorDetail, Release, ReleaseCreate
+from app.schemas import ErrorDetail, Release, ReleaseCreate, ReleaseState
 
 router = APIRouter(tags=["Releases"])
 
@@ -33,6 +33,26 @@ async def get_releases(db: Database, project_id: ProjectFilter = None) -> list[R
 async def get_release(release_id: UUID, db: Database) -> Release:
     """Get one stored release. Reads only the database."""
     return await release_service.get_release(db, release_id)
+
+
+@router.get(
+    "/releases/{release_id}/status",
+    responses={
+        status.HTTP_404_NOT_FOUND: RELEASE_NOT_FOUND,
+        status.HTTP_503_SERVICE_UNAVAILABLE: {
+            "model": ErrorDetail,
+            "description": "Helm or the database gives no answer.",
+        },
+    },
+)
+async def get_release_status(release_id: UUID, db: Database, helm: HelmClient) -> ReleaseState:
+    """Ask helm for the status of a release.
+
+    The answer does not tell whether the pods of the release run, because helm does not know that.
+
+    While the status is `pending` because of an install, the release cannot be uninstalled.
+    """
+    return await release_service.get_release_state(db, helm, release_id)
 
 
 @router.post(

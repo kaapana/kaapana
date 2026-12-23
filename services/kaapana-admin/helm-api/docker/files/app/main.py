@@ -24,7 +24,7 @@ DESCRIPTION = """\
 The Helm API registers helm charts and installs them as helm releases in a project.
 
 A release is installed with `POST /v1/releases`, read with `GET /v1/releases` and uninstalled with
-`DELETE /v1/releases/{release_id}`.
+`DELETE /v1/releases/{release_id}`. Its status in the cluster is read with `GET /v1/releases/{release_id}/status`.
 """
 
 app = FastAPI(

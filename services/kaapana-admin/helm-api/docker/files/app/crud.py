@@ -60,6 +60,10 @@ async def get_release(db: AsyncSession, release_id: UUID) -> Release | None:
     return await db.get(Release, release_id)
 
 
+async def release_exists(db: AsyncSession, release_id: UUID) -> bool:
+    return await db.scalar(select(Release.id).where(Release.id == release_id)) is not None
+
+
 async def create_release(db: AsyncSession, release: Release) -> None:
     db.add(release)
     await db.flush()

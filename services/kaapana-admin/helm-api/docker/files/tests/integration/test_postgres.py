@@ -329,8 +329,11 @@ async def test_no_database_connection_is_held_while_helm_and_aii_work(client, da
     assert (await register(client, pack_folder())).status_code == 201
     release = await _install(client)
     assert release.status_code == 201
-    assert (await client.delete(f"/v1/releases/{release.json()['id']}")).status_code == 204
+    release_url = f"/v1/releases/{release.json()['id']}"
+    assert (await client.get(f"{release_url}/status")).json() == {"status": "deployed"}
+    assert held == {"lint": 0, "get_project": 0, "dry_run": 0, "install": 0, "status": 0}
 
+    assert (await client.delete(release_url)).status_code == 204
     assert held == {"lint": 0, "get_project": 0, "dry_run": 0, "install": 0, "status": 0, "uninstall": 0}
 
 
@@ -456,3 +459,38 @@ async def test_two_uninstalls_of_a_release_at_the_same_time_both_succeed(client,
     assert [response.status_code for response in responses] == [204, 204]
     async with database() as db:
         assert await db.scalar(select(func.count()).select_from(Release)) == 0
+
+
+async def test_a_release_is_pending_while_its_install_runs(client, helm, monkeypatch):
+    await register(client, pack_folder())
+    install = helm.install
+    statuses = []
+
+    async def _read_status_and_install(*args, **kwargs):
+        [release] = (await client.get("/v1/releases")).json()
+        statuses.append((await client.get(f"/v1/releases/{release['id']}/status")).json())
+        return await install(*args, **kwargs)
+
+    monkeypatch.setattr(helm, "install", _read_status_and_install)
+
+    release = (await _install(client)).json()
+
+    assert statuses == [{"status": "pending"}]
+    assert (await client.get(f"/v1/releases/{release['id']}/status")).json() == {"status": "deployed"}
+
+
+async def test_the_status_of_a_release_that_is_uninstalled_during_the_call_answers_404(client, helm, monkeypatch):
+    await register(client, pack_folder())
+    release_url = f"/v1/releases/{(await _install(client)).json()['id']}"
+    status = helm.status
+
+    async def _uninstall_and_read_status(*args, **kwargs):
+        monkeypatch.setattr(helm, "status", status)
+        assert (await client.delete(release_url)).status_code == 204
+        return await status(*args, **kwargs)
+
+    monkeypatch.setattr(helm, "status", _uninstall_and_read_status)
+
+    response = await client.get(f"{release_url}/status")
+
+    assert response.status_code == 404

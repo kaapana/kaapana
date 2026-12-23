@@ -51,6 +51,7 @@ async def test_the_api_document_is_served(client):
         "/v1/charts/{chart_id}",
         "/v1/releases",
         "/v1/releases/{release_id}",
+        "/v1/releases/{release_id}/status",
     ]
     assert (await client.get("/docs")).status_code == 200
 
@@ -121,6 +122,25 @@ async def test_the_release_routes_answer_with_the_release_type(client):
     assert read_answer == release
 
 
+async def test_the_status_route_answers_with_the_statuses_of_a_release(client):
+    document = (await client.get("/openapi.json")).json()
+
+    answer = document["paths"]["/v1/releases/{release_id}/status"]["get"]["responses"]["200"]
+    schemas = document["components"]["schemas"]
+    assert answer["content"]["application/json"]["schema"] == {"$ref": "#/components/schemas/ReleaseState"}
+    assert schemas["ReleaseState"]["properties"]["status"] == {"$ref": "#/components/schemas/ReleaseStatus"}
+    assert schemas["ReleaseStatus"]["enum"] == [
+        "pending",
+        "deployed",
+        "failed",
+        "uninstalling",
+        "missing",
+        "unknown",
+    ]
+    for status in schemas["ReleaseStatus"]["enum"]:
+        assert f"- `{status}`: " in schemas["ReleaseStatus"]["description"]
+
+
 async def test_the_error_answers_of_the_chart_routes_have_a_type(client):
     paths = (await client.get("/openapi.json")).json()["paths"]
 
@@ -132,6 +152,7 @@ async def test_the_error_answers_of_the_chart_routes_have_a_type(client):
         ("delete", "/v1/charts/{chart_id}"): ["404", "409", "503"],
         ("get", "/v1/releases"): ["503"],
         ("get", "/v1/releases/{release_id}"): ["404", "503"],
+        ("get", "/v1/releases/{release_id}/status"): ["404", "503"],
         ("delete", "/v1/releases/{release_id}"): ["404", "409", "503"],
     }
     for (method, path), status_codes in error_answers.items():

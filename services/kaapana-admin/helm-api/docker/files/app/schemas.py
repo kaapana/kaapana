@@ -1,4 +1,5 @@
 from datetime import datetime
+from enum import StrEnum
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -142,3 +143,26 @@ class Release(Strict):
     parameters: dict[str, ParameterValue]
     installed_at: datetime = Field(description="The time of the install request.")
     project_id: UUID
+
+
+class ReleaseStatus(StrEnum):
+    """The status of a release in the cluster.
+
+    - `pending`: helm installs or changes the release.
+    - `deployed`: the cluster accepted the objects of the release. Its pods can still fail to start.
+    - `failed`: the install or the last change of the release failed or was interrupted.
+    - `uninstalling`: helm removes the release, or the uninstall was interrupted.
+    - `missing`: helm does not know the release. Its install was interrupted, or it was removed without the Helm API.
+    - `unknown`: helm cannot tell the status.
+    """
+
+    PENDING = "pending"
+    DEPLOYED = "deployed"
+    FAILED = "failed"
+    UNINSTALLING = "uninstalling"
+    MISSING = "missing"
+    UNKNOWN = "unknown"
+
+
+class ReleaseState(Strict):
+    status: ReleaseStatus

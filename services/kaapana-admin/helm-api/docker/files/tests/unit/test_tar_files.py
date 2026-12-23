@@ -86,6 +86,6 @@ def test_a_special_file_is_refused(tmp_path):
 
 def test_a_path_that_leads_out_of_the_file_is_refused(tmp_path):
     assert unpack_error(pack(file_entry("../escape", b"x")), tmp_path) == (
-        "The file holds the path '../escape', which leads out of it."
+        "The path '../escape' points outside the archive."
     )
     assert not (tmp_path.parent / "escape").exists()

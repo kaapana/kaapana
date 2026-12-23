@@ -330,6 +330,30 @@ async def unarchive_project(
     return await crud.set_project_archived(session, project_id, archived=False)
 
 
+def project_system_user_name(project: schemas.Project) -> str:
+    # Same name as in project-namespace-chart/templates/project-user-secret.yaml
+    return f"{project.kubernetes_namespace}-system-user"
+
+
+async def delete_project_system_user(
+    session: AsyncSession, project: schemas.Project
+) -> None:
+    """
+    Delete the project's Keycloak system user and its roles in every project. Errors are only logged.
+    """
+    username = project_system_user_name(project)
+    try:
+        kc_client = await run_in_threadpool(KeycloakHelper)
+        user = await run_in_threadpool(kc_client.get_user_by_name, username)
+        if user is None:
+            logger.warning(f"Keycloak user {username} not found, nothing to delete")
+            return
+        await crud.delete_user_roles_in_all_projects(session, user["id"])
+        await run_in_threadpool(kc_client.delete_user, user["id"])
+    except Exception as e:
+        logger.warning(f"Could not delete Keycloak user {username}: {e}")
+
+
 @router.delete("/{project_id}", tags=["Projects"])
 async def delete_project(
     project_id: UUID,
@@ -340,7 +364,10 @@ async def delete_project(
     minio_helper: minio.MinioHelper = Depends(minio.get_minio_helper),
 ):
     """
-    Delete a Kaapana project: drops the S3 bucket, OpenSearch index, roles, helm chart, the project's Kubernetes namespace with its persistent volumes, and dicom series held only by this project (and admin).
+    Delete a Kaapana project: drops the S3 bucket, OpenSearch index, roles, helm
+    chart, the project's Keycloak system user with its roles in all projects, the
+    project's Kubernetes namespace with its persistent volumes, and dicom series held
+    only by this project (and admin).
 
 
     """
@@ -376,6 +403,7 @@ async def delete_project(
     kubehelm.uninstall_project_helm_chart(project)
     await crud.delete_project(session, project_id)
 
+    await delete_project_system_user(session, project)
     kubehelm.delete_project_namespace(project)
 
     return Response(status_code=204)

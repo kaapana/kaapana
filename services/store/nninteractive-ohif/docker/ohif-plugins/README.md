@@ -1,7 +1,8 @@
 # nnInteractive OHIF Plugins
 
 These packages add nnInteractive to OHIF as runtime plugins. They are not part of the OHIF
-image. The proxy image builds them and serves them, so they come and go with the extension.
+image. The proxy image builds and serves them. Installing the extension adds them, uninstalling
+removes them.
 
 | Package                   | Owns                                                                                                                                                                                                               |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

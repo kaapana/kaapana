@@ -339,7 +339,8 @@
         window.open(this.airflow_url, "_blank", "noreferrer")
       },
       direct_airflow_grid_details(item) {
-        this.airflow_url = window.location.origin + "/flow/dags/" + item.dag_id + "/grid?root=&dag_run_id=" + item.run_id
+        const params = new URLSearchParams({ dag_run_id: item.run_id })
+        this.airflow_url = window.location.origin + "/flow/dags/" + encodeURIComponent(item.dag_id) + "/grid?" + params
         window.open(this.airflow_url, "_blank", "noreferrer")
       },
       async direct_airflow_operator_logs(item) {     // async to make await work properly
@@ -352,8 +353,12 @@
           }
         }
         // compose airflow log link:
-        this.dag_run_datetime = this.dag_run_tasks_n_states[this.failed_operator].at(0)
-        this.airflow_url = window.location.origin + "/flow/log?dag_id=" + item.dag_id + "&task_id=" + this.failed_operator + "&execution_date=" + encodeURIComponent(this.dag_run_datetime)
+        const params = new URLSearchParams({
+          dag_run_id: item.run_id,
+          task_id: this.failed_operator,
+          tab: "logs",
+        })
+        this.airflow_url = window.location.origin + "/flow/dags/" + encodeURIComponent(item.dag_id) + "/grid?" + params
         window.open(this.airflow_url, "_blank", "noreferrer")
       },
       

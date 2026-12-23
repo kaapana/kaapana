@@ -1,7 +1,8 @@
 # The unit tests run without a cluster: test_executors.py, test_helm_commands.py,
-# test_routes.py and test_validation.py. They also need the app requirements from
-# docker/files/requirements.txt. The four other test files are integration
-# tests that need a live kube-helm server on localhost:5000 and a cluster.
+# test_routes.py, test_validation.py and test_delete_namespace.py. They also need
+# the app requirements from docker/files/requirements.txt. The four other test
+# files are integration tests that need a live kube-helm server on localhost:5000
+# and a cluster.
 pytest==8.3.3
 # Python 3.12 provides distutils, which helm_helper imports, only through setuptools.
 setuptools>=70.0.0

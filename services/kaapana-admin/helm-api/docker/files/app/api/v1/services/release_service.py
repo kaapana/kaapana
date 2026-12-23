@@ -1,6 +1,6 @@
 import asyncio
 import tempfile
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -14,6 +14,7 @@ from app.api.v1.services.errors import (
     ChartNotRegisteredError,
     ConflictError,
     InstallFailedError,
+    InstallRunningError,
     InvalidObjectError,
     InvalidReleaseError,
     ProjectArchivedError,
@@ -21,9 +22,11 @@ from app.api.v1.services.errors import (
     ReleaseLimitReachedError,
     ReleaseNotFoundError,
     StoredChartError,
+    UninstallFailedError,
     UpstreamError,
 )
-from app.helm import Helm, HelmError, HelmFailureReason
+from app.config import settings
+from app.helm import Helm, HelmError, HelmFailureReason, HelmReleaseState, HelmReleaseStatus
 from app.helm_values import (
     ChartValues,
     ProjectValues,
@@ -50,9 +53,7 @@ async def get_releases(db: AsyncSession, project_id: UUID | None) -> list[Releas
 
 
 async def get_release(db: AsyncSession, release_id: UUID) -> Release:
-    release = await crud.get_release(db, release_id)
-    if release is None:
-        raise ReleaseNotFoundError(release_id)
+    release = await _get_stored_release(db, release_id)
     return Release.model_validate(release, from_attributes=True)
 
 
@@ -77,6 +78,48 @@ async def install_release(db: AsyncSession, helm: Helm, aii: Aii, request: Relea
         await _install(db, helm, release, chart_dir, values_file)
 
     return Release.model_validate(release, from_attributes=True)
+
+
+async def uninstall_release(db: AsyncSession, helm: Helm, release_id: UUID) -> None:
+    async with db.begin():
+        release = await _get_stored_release(db, release_id)
+
+    try:
+        state = await helm.status(release.helm_release_name, release.namespace)
+        _check_install_has_ended(release, state)
+        uninstall = await helm.uninstall(release.helm_release_name, release.namespace)
+    except HelmError as error:
+        raise UninstallFailedError(release.id, str(error)) from None
+    if not uninstall.ok:
+        raise UninstallFailedError(release.id, uninstall.message)
+
+    async with db.begin():
+        await crud.delete_release(db, release.id)
+
+
+async def _get_stored_release(db: AsyncSession, release_id: UUID) -> ReleaseRow:
+    release = await crud.get_release(db, release_id)
+    if release is None:
+        raise ReleaseNotFoundError(release_id)
+    return release
+
+
+def _check_install_has_ended(release: ReleaseRow, state: HelmReleaseState | None) -> None:
+    """Refuse a release whose install can still be running.
+
+    A release is stored before helm installs it. If it were deleted before helm records it, the install would go on
+    and leave a release in the cluster that the Helm API does not know.
+    """
+    if state is not None and state.status is not HelmReleaseStatus.PENDING_INSTALL:
+        return
+    remaining = release.installed_at + _longest_install() - datetime.now(UTC)
+    if remaining > timedelta(0):
+        raise InstallRunningError(release.id, remaining)
+
+
+def _longest_install() -> timedelta:
+    """An install changes the cluster once and calls helm for a check before and after that."""
+    return timedelta(seconds=settings.HELM_CHANGE_TIMEOUT_S + settings.HELM_GRACE_S + 2 * settings.HELM_CHECK_TIMEOUT_S)
 
 
 async def _get_chart_below_limit(db: AsyncSession, request: ReleaseCreate) -> tuple[Chart, HelmChartContent]:

@@ -322,14 +322,16 @@ async def test_no_database_connection_is_held_while_helm_and_aii_work(client, da
 
         monkeypatch.setattr(service, method, _counting)
 
-    for method in ("lint", "dry_run", "install"):
+    for method in ("lint", "dry_run", "install", "status", "uninstall"):
         _count_connections(helm, method)
     _count_connections(aii, "get_project")
 
     assert (await register(client, pack_folder())).status_code == 201
-    assert (await _install(client)).status_code == 201
+    release = await _install(client)
+    assert release.status_code == 201
+    assert (await client.delete(f"/v1/releases/{release.json()['id']}")).status_code == 204
 
-    assert held == {"lint": 0, "get_project": 0, "dry_run": 0, "install": 0}
+    assert held == {"lint": 0, "get_project": 0, "dry_run": 0, "install": 0, "status": 0, "uninstall": 0}
 
 
 @pytest.mark.parametrize("is_registered_again", [False, True])
@@ -400,3 +402,57 @@ async def test_a_release_is_read_by_its_id(client):
     assert response.status_code == 200
     assert response.json() == installed
     assert (await client.get(f"/v1/releases/{uuid4()}")).status_code == 404
+
+
+async def test_a_chart_is_unregistered_after_its_release_is_uninstalled(client, database):
+    await register(client, pack_folder())
+    release = (await _install(client)).json()
+    assert (await client.delete("/v1/charts/jupyterlab")).status_code == 409
+
+    response = await client.delete(f"/v1/releases/{release['id']}")
+
+    assert response.status_code == 204
+    async with database() as db:
+        assert await db.scalar(select(func.count()).select_from(Release)) == 0
+    assert (await client.delete("/v1/charts/jupyterlab")).status_code == 204
+
+
+async def test_a_release_is_not_uninstalled_while_its_install_runs(client, database, helm, monkeypatch):
+    await register(client, pack_folder())
+    install = helm.install
+    uninstalls = []
+
+    async def _uninstall_and_install(*args, **kwargs):
+        [release] = (await client.get("/v1/releases")).json()
+        uninstalls.append(await client.delete(f"/v1/releases/{release['id']}"))
+        return await install(*args, **kwargs)
+
+    monkeypatch.setattr(helm, "install", _uninstall_and_install)
+
+    installed = await _install(client)
+
+    assert installed.status_code == 201
+    assert [response.status_code for response in uninstalls] == [409]
+    release_url = f"/v1/releases/{installed.json()['id']}"
+    assert (await client.get(release_url)).json() == installed.json()
+    assert (await client.delete(release_url)).status_code == 204
+    assert helm.releases == {}
+
+
+async def test_two_uninstalls_of_a_release_at_the_same_time_both_succeed(client, database, helm, monkeypatch):
+    await register(client, pack_folder())
+    release = (await _install(client)).json()
+    uninstall = helm.uninstall
+    both_started = asyncio.Barrier(2)
+
+    async def _uninstall_together(*args, **kwargs):
+        await asyncio.wait_for(both_started.wait(), timeout=10)
+        return await uninstall(*args, **kwargs)
+
+    monkeypatch.setattr(helm, "uninstall", _uninstall_together)
+
+    responses = await asyncio.gather(*(client.delete(f"/v1/releases/{release['id']}") for _ in range(2)))
+
+    assert [response.status_code for response in responses] == [204, 204]
+    async with database() as db:
+        assert await db.scalar(select(func.count()).select_from(Release)) == 0

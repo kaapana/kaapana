@@ -1,3 +1,7 @@
+import math
+from datetime import timedelta
+
+
 class ServiceError(Exception):
     pass
 
@@ -79,6 +83,22 @@ class InvalidObjectError(InvalidReleaseError):
 class ReleaseNotFoundError(NotFoundError):
     def __init__(self, release_id: object):
         super().__init__(f"No release with the id '{release_id}' exists.")
+
+
+class InstallRunningError(ConflictError):
+    def __init__(self, release_id: object, remaining: timedelta):
+        super().__init__(
+            f"The install of the release '{release_id}' can still be running. Uninstall the release when the install "
+            f"has ended, which is in {math.ceil(remaining.total_seconds())} seconds at the latest."
+        )
+
+
+class UninstallFailedError(UpstreamError):
+    def __init__(self, release_id: object, message: str):
+        super().__init__(
+            f"The uninstall of the release '{release_id}' failed. Objects of it can exist in the cluster, so the "
+            f"release stays stored and you can uninstall it again.\n{message}"
+        )
 
 
 class ProjectNotFoundError(ConflictError):

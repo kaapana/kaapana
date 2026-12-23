@@ -595,3 +595,179 @@ async def test_reading_a_release_id_that_is_no_uuid_answers_422(client):
     response = await client.get("/v1/releases/my-notebook")
 
     assert response.status_code == 422
+
+
+def set_helm_state(helm, release, status):
+    state = HelmReleaseState(status=status, revision=1, manifest="")
+    helm.releases[release.helm_release_name, release.namespace] = state
+
+
+def called_methods(helm):
+    return [call.method for call in helm.calls]
+
+
+LONG_AGO = timedelta(days=1)
+
+
+async def test_a_release_is_uninstalled(client, database, helm, aii):
+    await add_chart(database)
+    release = (await install(client)).json()
+    other = (await install(client, name="other-notebook")).json()
+    helm.calls.clear()
+
+    response = await client.delete(f"/v1/releases/{release['id']}")
+
+    assert response.status_code == 204
+    assert response.content == b""
+    assert [(call.method, call.release, call.namespace) for call in helm.calls] == [
+        ("status", release["helm_release_name"], NAMESPACE),
+        ("uninstall", release["helm_release_name"], NAMESPACE),
+    ]
+    assert list(helm.releases) == [(other["helm_release_name"], NAMESPACE)]
+    assert [str(row.id) for row in await stored_releases(database)] == [other["id"]]
+    assert (await client.get(f"/v1/releases/{release['id']}")).status_code == 404
+
+
+async def test_a_chart_at_its_limit_can_be_installed_again_after_the_uninstall(client, database, helm, aii):
+    await add_chart(database, multi_deployable=False)
+    release = (await install(client)).json()
+    assert (await install(client)).status_code == 409
+
+    await client.delete(f"/v1/releases/{release['id']}")
+
+    assert (await install(client)).status_code == 201
+
+
+async def test_uninstalling_an_unknown_release_answers_404(client, helm):
+    release_id = uuid4()
+
+    response = await client.delete(f"/v1/releases/{release_id}")
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": f"No release with the id '{release_id}' exists."}
+    assert helm.calls == []
+
+
+async def test_uninstalling_a_release_id_that_is_no_uuid_answers_422(client, helm):
+    response = await client.delete("/v1/releases/my-notebook")
+
+    assert response.status_code == 422
+    assert helm.calls == []
+
+
+@pytest.mark.parametrize("project", [None, replace(PROJECT, is_archived=True)], ids=["unknown", "archived"])
+async def test_a_release_of_a_project_that_is_not_active_is_uninstalled(client, database, helm, aii, project):
+    await add_chart(database)
+    release = (await install(client)).json()
+    aii.projects[PROJECT_ID] = project
+
+    response = await client.delete(f"/v1/releases/{release['id']}")
+
+    assert response.status_code == 204
+    assert await stored_releases(database) == []
+
+
+async def test_a_release_is_uninstalled_when_aii_gives_no_answer(client, database, helm, aii):
+    await add_chart(database)
+    release = (await install(client)).json()
+    aii.error = AiiError("AII is unreachable")
+
+    response = await client.delete(f"/v1/releases/{release['id']}")
+
+    assert response.status_code == 204
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [HelmFailureReason.CLUSTER_UNREACHABLE, HelmFailureReason.NO_PERMISSION, HelmFailureReason.UNKNOWN],
+)
+async def test_a_release_that_helm_does_not_uninstall_stays_stored(client, database, helm, reason, caplog):
+    await add_chart(database)
+    release = await add_release(database)
+    set_helm_state(helm, release, HelmReleaseStatus.DEPLOYED)
+    helm.results["uninstall"] = HelmResult(ok=False, message="Error: refused", reason=reason)
+
+    failed = await client.delete(f"/v1/releases/{release.id}")
+
+    assert failed.status_code == 503
+    assert str(release.id) in failed.json()["detail"]
+    assert "Error: refused" in failed.json()["detail"]
+    assert failed.json()["detail"] in caplog.text
+    assert [row.id for row in await stored_releases(database)] == [release.id]
+    del helm.results["uninstall"]
+    assert (await client.delete(f"/v1/releases/{release.id}")).status_code == 204
+    assert await stored_releases(database) == []
+
+
+@pytest.mark.parametrize("method", ["status", "uninstall"])
+async def test_a_release_stays_stored_when_helm_gives_no_answer_to_the_uninstall(client, database, helm, method):
+    await add_chart(database)
+    release = await add_release(database)
+    set_helm_state(helm, release, HelmReleaseStatus.DEPLOYED)
+    helm.errors[method] = HelmError("helm did not finish in time")
+
+    response = await client.delete(f"/v1/releases/{release.id}")
+
+    assert response.status_code == 503
+    assert str(release.id) in response.json()["detail"]
+    assert "helm did not finish in time" in response.json()["detail"]
+    assert [row.id for row in await stored_releases(database)] == [release.id]
+
+
+@pytest.mark.parametrize(
+    "status", [HelmReleaseStatus.DEPLOYED, HelmReleaseStatus.FAILED, HelmReleaseStatus.UNINSTALLING]
+)
+async def test_a_release_whose_install_has_ended_is_uninstalled_at_once(client, database, helm, status):
+    await add_chart(database)
+    release = await add_release(database)
+    set_helm_state(helm, release, status)
+
+    response = await client.delete(f"/v1/releases/{release.id}")
+
+    assert response.status_code == 204
+    assert helm.releases == {}
+    assert await stored_releases(database) == []
+
+
+@pytest.mark.parametrize("status", [None, HelmReleaseStatus.PENDING_INSTALL])
+async def test_a_release_whose_install_can_still_be_running_is_not_uninstalled(client, database, helm, status):
+    await add_chart(database)
+    release = await add_release(database)
+    if status:
+        set_helm_state(helm, release, status)
+
+    response = await client.delete(f"/v1/releases/{release.id}")
+
+    assert response.status_code == 409
+    assert str(release.id) in response.json()["detail"]
+    assert called_methods(helm) == ["status"]
+    assert [row.id for row in await stored_releases(database)] == [release.id]
+
+
+@pytest.mark.parametrize("status", [None, HelmReleaseStatus.PENDING_INSTALL])
+async def test_a_release_that_an_interrupted_install_left_behind_is_uninstalled(client, database, helm, status):
+    await add_chart(database)
+    release = await add_release(database, installed_at=datetime.now(UTC) - LONG_AGO)
+    if status:
+        set_helm_state(helm, release, status)
+
+    response = await client.delete(f"/v1/releases/{release.id}")
+
+    assert response.status_code == 204
+    assert helm.releases == {}
+    assert await stored_releases(database) == []
+
+
+@pytest.mark.parametrize(("age_s", "status_code"), [(145, 409), (155, 204)])
+async def test_the_time_limits_of_helm_decide_how_long_an_install_can_run(
+    client, database, helm, monkeypatch, age_s, status_code
+):
+    monkeypatch.setattr(settings, "HELM_CHANGE_TIMEOUT_S", 100)
+    monkeypatch.setattr(settings, "HELM_CHECK_TIMEOUT_S", 20)
+    monkeypatch.setattr(settings, "HELM_GRACE_S", 10)
+    await add_chart(database)
+    release = await add_release(database, installed_at=datetime.now(UTC) - timedelta(seconds=age_s))
+
+    response = await client.delete(f"/v1/releases/{release.id}")
+
+    assert response.status_code == status_code

@@ -76,3 +76,31 @@ async def install_release(request: ReleaseCreate, db: Database, helm: HelmClient
     ready.
     """
     return await release_service.install_release(db, helm, aii, request)
+
+
+@router.delete(
+    "/releases/{release_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={
+        status.HTTP_404_NOT_FOUND: RELEASE_NOT_FOUND,
+        status.HTTP_409_CONFLICT: {
+            "model": ErrorDetail,
+            "description": "The install of the release can still be running. The detail says when it has ended at the "
+            "latest.",
+        },
+        status.HTTP_503_SERVICE_UNAVAILABLE: {
+            "model": ErrorDetail,
+            "description": "Helm or the database gives no answer, or helm does not uninstall the release. The release "
+            "stays stored, so the request can be sent again.",
+        },
+    },
+)
+async def uninstall_release(release_id: UUID, db: Database, helm: HelmClient) -> None:
+    """Uninstall a release and delete it from the database.
+
+    A release whose install failed can be uninstalled too, also when helm does not know it. The project is not
+    checked, so the releases of an archived project can be uninstalled.
+
+    The route does not wait until the objects of the release are gone from the cluster.
+    """
+    await release_service.uninstall_release(db, helm, release_id)

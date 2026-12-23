@@ -1,8 +1,12 @@
 from datetime import timedelta
+import requests
+from airflow.exceptions import AirflowSkipException
 from kaapana.operators.KaapanaBaseOperator import KaapanaBaseOperator
 from kaapana.blueprints.kaapana_global_variables import (
     DEFAULT_REGISTRY,
     KAAPANA_BUILD_VERSION,
+    PLATFORM_PREFIX,
+    SERVICES_NAMESPACE,
 )
 
 class CleanUpExpiredWorkflowDataOperator(KaapanaBaseOperator):
@@ -39,3 +43,17 @@ class CleanUpExpiredWorkflowDataOperator(KaapanaBaseOperator):
             env_vars=env_vars,
             **kwargs,
         )
+
+    def pre_execute(self, context):
+        super().pre_execute(context)
+        if self.namespace and self.namespace.startswith(f"{PLATFORM_PREFIX}-project-"):
+            response = requests.get(
+                f"http://aii-service.{SERVICES_NAMESPACE}.svc:8080/projects", timeout=5
+            )
+            response.raise_for_status()
+            if self.namespace not in {
+                p["kubernetes_namespace"] for p in response.json()
+            }:
+                raise AirflowSkipException(
+                    f"No project owns namespace {self.namespace} any more, nothing to clean up"
+                )

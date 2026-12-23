@@ -203,7 +203,7 @@ async def test_a_file_with_a_path_that_leads_out_of_it_answers_400(client, helm)
     response = await register(client, pack_entries(file_entry("../escape", b"x")))
 
     assert response.status_code == 400
-    assert response.json() == {"detail": "The path '../escape' points outside the archive."}
+    assert response.json() == {"detail": "The file holds the path '../escape', which leads out of it."}
 
 
 async def test_a_file_without_the_content_file_answers_400(client, helm, example_dir):

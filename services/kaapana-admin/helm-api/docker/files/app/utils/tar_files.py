@@ -23,7 +23,7 @@ def unpack_tar_gz(
             _check_members(tar.getmembers(), max_entries)
             tar.extractall(target_dir, filter="data")
     except tarfile.FilterError as error:
-        raise InvalidTarFileError(f"The path '{error.tarinfo.name}' points outside the archive.") from None
+        raise InvalidTarFileError(f"The file holds the path '{error.tarinfo.name}', which leads out of it.") from None
     except tarfile.TarError as error:
         raise InvalidTarFileError(f"The file is not a readable tar.gz file: {error}") from None
 

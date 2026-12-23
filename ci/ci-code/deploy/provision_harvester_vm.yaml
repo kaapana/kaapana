@@ -58,10 +58,10 @@
         The VM boots and dies repeatedly.
       Stopped: >-
         The VM was created but never started. A resource quota rejecting the
-        launcher pod leaves it here, and Harvester sets runStrategy to Halted,
-        so it will not come up on its own either. If the quota halted it (see
-        Quota below), the wait tried to start it again every
-        {{ vm_quota_retry_interval }}s for up to {{ vm_quota_timeout }}s.
+        launcher pod leaves it here, and Harvester sets runStrategy to Halted.
+        Harvester does not restart it. After a quota halt, the job tried to
+        start it every {{ vm_quota_retry_interval }}s for up to
+        {{ vm_quota_timeout }}s.
 
     ci_pipeline_id: "{{ lookup('env', 'CI_PIPELINE_ID', default='') }}"
     ci_pipeline_url: "{{ lookup('env', 'CI_PIPELINE_URL', default='') }}"
@@ -360,9 +360,8 @@
           - "Name: {{ vm_name }}"
           - "Namespace: {{ harvester_namespace }}"
 
-    # Harvester halts the VM when the quota rejects it and never restarts it, so
-    # each round starts it again until other pipelines free the quota. Any
-    # status, Stopped included, can pass during the disk import.
+    # Harvester never restarts a VM that the quota halted. Each round starts it
+    # again. Stopped is normal during the disk import.
     - name: Prepare the wait for the VM
       ansible.builtin.set_fact:
         _vm_wait_rounds: "{{ (2 * ((vm_ready_timeout | int) + (vm_quota_timeout | int)) / (vm_quota_retry_interval | int)) | round(0, 'ceil') | int }}"

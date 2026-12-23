@@ -48,9 +48,7 @@ async def get_release(release_id: UUID, db: Database) -> Release:
 async def get_release_status(release_id: UUID, db: Database, helm: HelmClient) -> ReleaseState:
     """Ask helm for the status of a release.
 
-    The answer does not tell whether the pods of the release run, because helm does not know that.
-
-    While the status is `pending` because of an install, the release cannot be uninstalled.
+    Pods are not checked. A release cannot be uninstalled during its install.
     """
     return await release_service.get_release_state(db, helm, release_id)
 

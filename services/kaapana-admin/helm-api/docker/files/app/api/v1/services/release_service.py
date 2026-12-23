@@ -137,7 +137,7 @@ def _check_install_has_ended(release: ReleaseRow, state: HelmReleaseState | None
 
 
 def _get_status(release: ReleaseRow, state: HelmReleaseState | None) -> ReleaseStatus:
-    """An install that helm still reports as pending after its longest time was interrupted, so it has failed."""
+    """`pending-install` after the time limit means that the install was interrupted."""
     if _remaining_install_time(release, state):
         return ReleaseStatus.PENDING
     if state is None:
@@ -146,10 +146,7 @@ def _get_status(release: ReleaseRow, state: HelmReleaseState | None) -> ReleaseS
 
 
 def _remaining_install_time(release: ReleaseRow, state: HelmReleaseState | None) -> timedelta:
-    """The time that the install of a release can still take at most. It is zero when the install has ended.
-
-    A release is stored before helm installs it, so helm may not know a release whose install runs.
-    """
+    """Time left until the install hits its time limit. Zero when the install has ended."""
     if state is not None and state.status is not HelmReleaseStatus.PENDING_INSTALL:
         return timedelta(0)
     return max(release.installed_at + _longest_install() - datetime.now(UTC), timedelta(0))

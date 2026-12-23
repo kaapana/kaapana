@@ -149,10 +149,10 @@ class ReleaseStatus(StrEnum):
     """The status of a release in the cluster.
 
     - `pending`: helm installs or changes the release.
-    - `deployed`: the cluster accepted the objects of the release. Its pods can still fail to start.
+    - `deployed`: helm installed the release. Pods are not checked.
     - `failed`: the install or the last change of the release failed or was interrupted.
-    - `uninstalling`: helm removes the release, or the uninstall was interrupted.
-    - `missing`: helm does not know the release. Its install was interrupted, or it was removed without the Helm API.
+    - `uninstalling`: the uninstall has started and is not finished.
+    - `missing`: the release is stored and helm does not know it.
     - `unknown`: helm cannot tell the status.
     """
 

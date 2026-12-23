@@ -516,11 +516,6 @@ async def add_release(database, name="my-notebook", project_id=PROJECT_ID, insta
     return release
 
 
-def without_install_time(release):
-    """SQLite does not keep the time zone of installed_at. The Postgres tests compare it."""
-    return {key: value for key, value in release.items() if key != "installed_at"}
-
-
 async def test_no_releases_give_an_empty_list(client):
     response = await client.get("/v1/releases")
 
@@ -574,7 +569,7 @@ async def test_a_listed_release_holds_what_the_install_answered(client, database
 
     response = await client.get("/v1/releases")
 
-    assert [without_install_time(release) for release in response.json()] == [without_install_time(installed)]
+    assert response.json() == [installed]
 
 
 async def test_a_release_is_read_by_its_id(client, database, helm, aii):
@@ -584,7 +579,7 @@ async def test_a_release_is_read_by_its_id(client, database, helm, aii):
     response = await client.get(f"/v1/releases/{installed['id']}")
 
     assert response.status_code == 200
-    assert without_install_time(response.json()) == without_install_time(installed)
+    assert response.json() == installed
 
 
 async def test_reading_an_unknown_release_answers_404(client):

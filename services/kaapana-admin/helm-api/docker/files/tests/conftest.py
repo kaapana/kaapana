@@ -2,6 +2,7 @@
 # ruff: noqa: E402
 import os
 import sys
+from datetime import UTC
 from pathlib import Path
 
 FILES = Path(__file__).resolve().parent.parent
@@ -26,13 +27,22 @@ import pytest_asyncio
 from alembic.config import Config
 from app.dependencies import get_aii, get_db, get_helm
 from app.main import app
-from app.models import Base
+from app.models import Base, Release
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy.pool import StaticPool
 
 from tests.fake_aii import FakeAii
 from tests.fake_helm_module import FakeHelm
+
+
+@event.listens_for(Release, "load")
+def _restore_the_time_zone(release, context):
+    """SQLite does not keep the time zone of a timestamp, but Postgres does."""
+    if release.installed_at.tzinfo is None:
+        set_committed_value(release, "installed_at", release.installed_at.replace(tzinfo=UTC))
 
 
 @pytest_asyncio.fixture

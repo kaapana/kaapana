@@ -199,13 +199,14 @@ def test_realm_object_values_are_defined():
 
 
 def test_keycloak_allows_parallel_logins_of_one_user():
-    text = _read(ROOT / "services/kaapana-admin/keycloak/keycloak-chart/templates/deployment.yaml")
-    container = text.split("- name: keycloak-container", 1)[1]
-    assert re.search(
-        r"- name: KC_SPI_BRUTE_FORCE_PROTECTOR__DEFAULT_BRUTE_FORCE_DETECTOR__"
-        r'ALLOW_CONCURRENT_REQUESTS\n\s*value: "true"',
-        container,
-    )
+    # Services log in as `system` in parallel (keycloak/keycloak#33527). The default
+    # login-failures:v2 (Keycloak 26.8) runs them one after another; v1 would reject
+    # them unless the deprecated allow-concurrent-requests option is set.
+    for path in (
+        ROOT / "services/kaapana-admin/keycloak/keycloak-chart/templates/deployment.yaml",
+        ROOT / "services/kaapana-admin/keycloak/docker/Dockerfile",
+    ):
+        assert "login-failures:v1" not in _read(path), f"{path.name} must not switch to login-failures:v1"
 
 
 # --- Secret persistence: only kaapana-admin-password is persisted -------------

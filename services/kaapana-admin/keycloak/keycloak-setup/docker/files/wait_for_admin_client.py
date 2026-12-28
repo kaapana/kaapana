@@ -1,10 +1,12 @@
 """
 initContainer helper for the setup job.
 
-Blocks until the kaapana-admin client can authenticate via client_credentials.
-This enforces ordering between the two plain Jobs (bootstrap → setup) without a
-Helm hook: the setup container only starts once the bootstrap job has created the
-kaapana-admin client.
+Blocks until the kaapana-admin client can use the Admin API (client_credentials
+token accepted by the Admin API). This enforces ordering between the two plain
+Jobs (bootstrap → setup) without a Helm hook: the setup container only starts once
+the bootstrap job has fully set up the kaapana-admin client. A token alone is not
+enough: the setup job fetches its token once, and the Admin API rejects the token
+of a client that is not fully set up.
 """
 
 import os
@@ -25,6 +27,7 @@ host = os.environ["KEYCLOAK_HOST"]
 port = int(os.getenv("KEYCLOAK_HTTPS_PORT", 443))
 secret = os.environ["KAAPANA_ADMIN_CLIENT_SECRET"]
 url = f"https://{host}:{port}/auth/realms/master/protocol/openid-connect/token"
+admin_api_url = f"https://{host}:{port}/auth/admin/realms/master"
 
 waited = 0
 while waited < MAX_WAIT_SECONDS:
@@ -39,6 +42,13 @@ while waited < MAX_WAIT_SECONDS:
             },
             timeout=10,
         )
+        if r.status_code == 200:
+            r = requests.get(
+                admin_api_url,
+                verify=False,
+                headers={"Authorization": f"Bearer {r.json()['access_token']}"},
+                timeout=10,
+            )
         if r.status_code == 200:
             print("kaapana-admin client is ready.", flush=True)
             sys.exit(0)

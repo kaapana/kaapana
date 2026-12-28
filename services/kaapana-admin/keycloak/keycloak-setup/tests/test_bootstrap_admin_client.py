@@ -25,10 +25,18 @@ import bootstrap_admin_client as boot  # noqa: E402
 # --- _admin_client_functional -------------------------------------------------
 
 
-def test_admin_client_functional_true_on_200():
+def _token_resp(status_code=200):
     resp = MagicMock()
-    resp.status_code = 200
-    with patch.object(boot.requests, "post", return_value=resp) as mock_post:
+    resp.status_code = status_code
+    resp.json.return_value = {"access_token": "token"}
+    return resp
+
+
+def test_admin_client_functional_true_on_200():
+    with (
+        patch.object(boot.requests, "post", return_value=_token_resp()) as mock_post,
+        patch.object(boot.requests, "get", return_value=MagicMock(status_code=200)) as mock_get,
+    ):
         assert boot._admin_client_functional("host", 443, "secret") is True
 
     mock_post.assert_called_once()
@@ -38,6 +46,21 @@ def test_admin_client_functional_true_on_200():
     assert data["grant_type"] == "client_credentials"
     assert data["client_id"] == "kaapana-admin"
     assert "/realms/master/protocol/openid-connect/token" in url
+
+    # The token is checked against the Admin API, not only issued.
+    mock_get.assert_called_once()
+    assert mock_get.call_args[0][0] == "https://host:443/auth/admin/realms/master"
+    assert mock_get.call_args.kwargs["headers"] == {"Authorization": "Bearer token"}
+
+
+def test_admin_client_functional_false_when_admin_api_rejects_token():
+    # Keycloak >= 26.8.2: a client without the kc-admin-api scope still gets a
+    # token, but the Admin API rejects it. That client needs the repair path.
+    with (
+        patch.object(boot.requests, "post", return_value=_token_resp()),
+        patch.object(boot.requests, "get", return_value=MagicMock(status_code=401)),
+    ):
+        assert boot._admin_client_functional("host", 443, "secret") is False
 
 
 def test_admin_client_functional_false_on_401():

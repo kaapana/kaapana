@@ -17,18 +17,20 @@ What it expects (env):
 
 What it guarantees after a successful run:
   * the kaapana-admin client exists in the master realm with the given secret and
-    the master 'admin' realm role (full admin rights), so the setup job and all
-    later deploys authenticate via the client and never need the admin password;
+    the master 'admin' realm role (full admin rights), and it can use the Admin
+    API, so the setup job and all later deploys authenticate via the client and
+    never need the admin password;
   * the master-realm admin user's password equals ``KEYCLOAK_PASSWORD``.
 
 Behaviour:
-  * Client secret already works -> authenticate via the client (no admin password
-    required) and reset the admin password to ``KEYCLOAK_PASSWORD``. If no
-    password was supplied, only warn - the connection works, but running without
-    a password is not the intended path.
-  * Client secret missing or stale -> authenticate with the admin password to
-    create/repair the client, then apply the admin password. Without an admin
-    password this is impossible and the job fails with a clear error.
+  * Client already works (the Admin API accepts its token) -> authenticate via
+    the client (no admin password required) and reset the admin password to
+    ``KEYCLOAK_PASSWORD``. If no password was supplied, only warn - the
+    connection works, but running without a password is not the intended path.
+  * Client missing, stale or without Admin API access -> authenticate with the
+    admin password to create/repair the client, then apply the admin password.
+    Without an admin password this is impossible and the job fails with a clear
+    error.
 
 The admin password never reaches the setup job nor any runtime pod.
 """
@@ -60,7 +62,7 @@ ADMIN_CLIENT_REPRESENTATION = {
 
 
 def _admin_client_functional(host: str, port: int, secret: str) -> bool:
-    """Return True if the kaapana-admin client can already authenticate."""
+    """Return True if the kaapana-admin client can already use the Admin API."""
     try:
         r = requests.post(
             f"https://{host}:{port}/auth/realms/master/protocol/openid-connect/token",
@@ -72,7 +74,20 @@ def _admin_client_functional(host: str, port: int, secret: str) -> bool:
             },
             timeout=10,
         )
-        return r.status_code == 200
+        if r.status_code != 200:
+            return False
+        # A token alone is not enough: a client created before Keycloak 26.8.2
+        # lacks the kc-admin-api scope and gets 401 from the Admin API.
+        r = requests.get(
+            f"https://{host}:{port}/auth/admin/realms/master",
+            verify=False,
+            headers={"Authorization": f"Bearer {r.json()['access_token']}"},
+            timeout=10,
+        )
+        if r.status_code != 200:
+            logger.warning(f"kaapana-admin client authenticates, but the Admin API rejects it (HTTP {r.status_code}).")
+            return False
+        return True
     except Exception:
         return False
 
@@ -181,9 +196,10 @@ if __name__ == "__main__":
         keycloak = KeycloakHelper.from_admin_password()
     except Exception as e:
         logger.error(
-            f"Admin authentication failed and the kaapana-admin client is missing: "
-            f"{e}. Check that the supplied password matches the current Keycloak "
-            "admin password."
+            f"Admin authentication failed and the kaapana-admin client is missing "
+            f"or cannot use the Admin API: {e}. Check that the supplied password "
+            "matches the current Keycloak admin password: deploy with "
+            "--set-keycloak-admin-password and enter the current one."
         )
         sys.exit(1)
 

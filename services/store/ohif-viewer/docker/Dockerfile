@@ -1,4 +1,4 @@
-FROM docker.io/node:26-alpine3.23 AS build
+FROM docker.io/node:26.15.1-alpine3.24 AS build
 
 LABEL IMAGE="ohif"
 LABEL VERSION="v3.10.1"

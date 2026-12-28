@@ -1,5 +1,5 @@
 # build stage
-FROM docker.io/node:lts-alpine3.23 AS build-stage
+FROM docker.io/node:26.15.1-alpine3.24 AS build-stage
 
 LABEL REGISTRY="local-only"
 LABEL IMAGE="base-landing-page"

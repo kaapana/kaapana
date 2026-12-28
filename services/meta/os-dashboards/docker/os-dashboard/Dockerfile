@@ -1,4 +1,4 @@
-FROM docker.io/node:22.15.0 AS builder
+FROM docker.io/node:22.24.0 AS builder
 
 LABEL IMAGE="os-dashboards"
 LABEL VERSION="3.6.0"
@@ -27,6 +27,7 @@ FROM docker.io/opensearchproject/opensearch-dashboards:3.6.0
 
 WORKDIR /usr/share/opensearch-dashboards/
 COPY --from=builder /home/node/OpenSearch-Dashboards/plugins/workflow-trigger/build/workflowTrigger-3.6.0.zip /workflowTrigger.zip
+COPY --from=builder /usr/local/bin/node /usr/share/opensearch-dashboards/node/bin/node
 
 RUN bin/opensearch-dashboards-plugin install file:///workflowTrigger.zip
 COPY files/kaapana.svg /usr/share/opensearch-dashboards/src/core/server/core_app/assets/kaapana.svg

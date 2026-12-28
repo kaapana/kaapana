@@ -152,6 +152,7 @@ class HelperDcmWeb:
             "studyUID": study_uid,
             "seriesUID": series_uid,
             "objectUID": instance_uid,
+            "contentType": "application/dicom",
         }
         response = self.session.get(url, params=params)
         response.raise_for_status()

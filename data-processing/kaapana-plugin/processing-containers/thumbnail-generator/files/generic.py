@@ -266,9 +266,10 @@ def _convert_palette(dicom_ds: pydicom.FileDataset) -> Image.Image:
     # The LUT data are OW bytes laid out by the descriptor (entry count, first mapped
     # value, 8 or 16 bits); pydicom decodes that, a plain uint8 cast of the bytes fails.
     palette_image = apply_color_lut(pixel_array, dicom_ds)
-    if palette_image.dtype != np.uint8:
-        # Scale by the real maximum: some writers store 8-bit values in 16-bit entries.
-        palette_image = palette_image / max(int(palette_image.max()), 1) * 255
+    if palette_image.max() > 255:
+        # 16-bit LUT values: map 0..65535 to 0..255 (65535 / 255 = 257).
+        # Values <= 255 are 8-bit data stored in 16-bit entries and stay as they are.
+        palette_image = palette_image / 257
     return Image.fromarray(palette_image.astype(np.uint8))
 
 

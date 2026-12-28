@@ -164,7 +164,6 @@ def _get_instance_uid_from_pacs(operator_out_dir: Path, middle_instance_number: 
 
     if len(instances) == 1:
         instance = instances[0]
-        # QIDO-RS answers in DICOM JSON, where each tag is {"vr": ..., "Value": [...]}.
         instance_uid = instance["00080018"]["Value"][0]
 
         dcmweb_helper.download_instance(

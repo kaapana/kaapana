@@ -41,6 +41,42 @@ Hardware Requirements
      - Size based on your requirements
 
 
+Linux Kernel
+============
+
+Kaapana gives users a shell in containers (for example JupyterLab and code-server), and all containers share the kernel of the server.
+A kernel flaw can let a user leave the container, become root on the server and access the data of all projects.
+Therefore the Linux kernel must be up-to-date and patched against known vulnerabilities.
+
+As of December 2026, the kernel must have at least the following version, which fixes `CVE-2026-46300 <https://ubuntu.com/security/CVE-2026-46300>`_.
+Newer kernels can of course fix more flaws, so always install the latest kernel update of your operating system:
+
+.. list-table:: Minimum Kernel Versions
+   :header-rows: 1
+   :widths: 30 35 35
+
+   * - OS
+     - Standard kernel
+     - HWE kernel
+   * - Ubuntu 22.04
+     - 5.15.0-181
+     - 6.8.0-124
+   * - Ubuntu 24.04
+     - 6.8.0-124
+     - 6.17.0-35
+   * - AlmaLinux 9
+     - 5.14.0-687.10.1.el9_8
+     - –
+
+To show the version of the running kernel:
+
+.. code-block:: bash
+
+   uname -r
+
+If the version is older, install the updates of the operating system and reboot the server. The new kernel is active only after the reboot.
+
+
 Network Requirements
 ====================
 

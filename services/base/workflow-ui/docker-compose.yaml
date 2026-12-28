@@ -44,7 +44,7 @@ services:
   # first (see docker/README.md); the mounted sources bring their node_modules.
   # The dataset picker needs kaapana-backend and stays empty here.
   workflow-ui:
-    image: docker.io/node:lts-alpine3.23
+    image: docker.io/node:26-alpine3.24
     working_dir: /kaapana/workflow-ui/docker/files
     ports:
       - 5000:5000

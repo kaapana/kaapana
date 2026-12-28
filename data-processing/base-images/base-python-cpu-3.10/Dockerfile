@@ -38,6 +38,7 @@ RUN python -m pip install --upgrade setuptools pip && pip3 install -c /constrain
 # Code server
 RUN wget https://code-server.dev/install.sh
 RUN /bin/bash install.sh --version 4.127.0
+COPY --from=docker.io/node:24.24.0 /usr/local/bin/node /usr/lib/code-server/lib/node
 RUN code-server --install-extension ms-python.python
 
 WORKDIR /kaapana/app

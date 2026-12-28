@@ -111,6 +111,9 @@ def test_create_admin_client_creates_and_grants_master_admin_role():
     # master 'admin' realm role was assigned to the service account.
     assert any("master/users/sa-user-id/role-mappings/realm" in u for u in urls)
 
+    # Without kc-admin-api the Admin API rejects the client's tokens.
+    kc.ensure_default_client_scope.assert_called_once_with("kaapana-admin", "kc-admin-api", realm="master")
+
 
 def test_create_admin_client_updates_existing_client():
     kc = MagicMock()
@@ -136,6 +139,8 @@ def test_create_admin_client_updates_existing_client():
     urls = [c.args[0] for c in kc.make_authorized_request.call_args_list]
     # Existing client is updated via its UUID, not created fresh.
     assert any(u.endswith("master/clients/existing-uuid") for u in urls)
+    # A client created before Keycloak 26.8.2 gets the scope on repair.
+    kc.ensure_default_client_scope.assert_called_once_with("kaapana-admin", "kc-admin-api", realm="master")
 
 
 # --- _set_admin_password ------------------------------------------------------

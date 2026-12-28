@@ -23,6 +23,10 @@ _SERVICE_ACCOUNT_ROLES = [
     "view-realm",
 ]
 
+# Since Keycloak 26.8.2 the Admin REST API rejects tokens without this scope (401).
+# Keycloak assigns it only to its built-in admin clients, not to kaapana-service.
+ADMIN_API_SCOPE = "kc-admin-api"
+
 _MAX_RETRIES = 5
 _RETRY_BASE_DELAY = 5  # seconds; doubles on each retry: 5, 10, 20, 40, 80
 
@@ -118,6 +122,7 @@ def _run_setup(keycloak, oidc_client_secret, kaapana_init_password):
         payload = json.load(f)
         payload["secret"] = os.environ["KEYCLOAK_SERVICE_CLIENT_SECRET"]
         keycloak.post_client(payload)
+    keycloak.ensure_default_client_scope("kaapana-service", ADMIN_API_SCOPE)
 
     ### Assign realm-management roles to service account
     for role in _SERVICE_ACCOUNT_ROLES:

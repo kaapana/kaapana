@@ -46,6 +46,8 @@ from logger import get_logger
 logger = get_logger(__name__, logging.INFO)
 
 ADMIN_CLIENT_ID = "kaapana-admin"
+# Since Keycloak 26.8.2 the Admin REST API rejects tokens without this scope (401).
+ADMIN_API_SCOPE = "kc-admin-api"
 
 ADMIN_CLIENT_REPRESENTATION = {
     "clientId": ADMIN_CLIENT_ID,
@@ -150,6 +152,7 @@ def _create_admin_client(keycloak: KeycloakHelper, client_secret: str) -> None:
         requests.post,
         [admin_role],
     )
+    keycloak.ensure_default_client_scope(ADMIN_CLIENT_ID, ADMIN_API_SCOPE, realm="master")
 
 
 if __name__ == "__main__":

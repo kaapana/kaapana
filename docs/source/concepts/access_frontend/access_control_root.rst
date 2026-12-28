@@ -207,18 +207,36 @@ client and applies the admin password. It runs on every deploy.
 
 *What it does:*
 
-* If the ``kaapana-admin`` client already authenticates, the job authenticates
-  through the client - no admin password is required - and resets the master-realm
-  admin password to the supplied value. This is the normal path on every redeploy.
-* If the client is missing or its secret no longer works, the job authenticates
-  with the supplied admin password, (re)creates the client, grants it the master
-  ``admin`` role, and then applies the password. This is the path on a fresh
-  install and on the first 0.7 deploy of an upgraded installation.
+* If the ``kaapana-admin`` client already works (it authenticates and the Admin
+  API accepts its token), the job authenticates through the client - no admin
+  password is required - and resets the master-realm admin password to the
+  supplied value. This is the normal path on every redeploy.
+* If the client is missing, its secret no longer works or the Admin API rejects
+  it, the job repairs it: it (re)creates the client, grants it the master
+  ``admin`` role and the ``kc-admin-api`` client scope, and then applies the
+  password. For the repair it authenticates with the temporary
+  ``kaapana-admin-migration`` client if that works, otherwise with the supplied
+  admin password. The first is the path on the first deploy after a platform
+  migration, the second the path on a fresh install.
+* Every run deletes the ``kaapana-admin-migration`` client.
+
+Keycloak 26.8.2 and later reject Admin API tokens that lack the ``kc-admin-api``
+client scope. A ``kaapana-admin`` client created by Kaapana 0.7 lacks it, and
+the old admin password that could add it is unknown to the deploy. So when
+``kaapanactl.sh`` runs a platform migration, the Keycloak deployment's migration
+init container creates the ``kaapana-admin`` client if it is missing, and the
+temporary ``kaapana-admin-migration`` admin client, both offline and with the
+``kaapana-admin`` secret. Keycloak gives such clients the scope. Until the next
+deploy, every restart of the Keycloak pod runs the init container again and
+creates ``kaapana-admin-migration`` again; the next deploy's bootstrap job
+deletes it. It grants nothing beyond the ``kaapana-admin`` secret it shares.
 
 *What it guarantees after a successful run:*
 
 * the ``kaapana-admin`` client exists in the *master* realm with full admin
-  rights, so the setup job and every later deploy authenticate through it;
+  rights and Admin API access, so the setup job and every later deploy
+  authenticate through it;
+* the ``kaapana-admin-migration`` client no longer exists;
 * the master-realm admin password equals the value the deploy supplied;
 * the admin password never reaches the setup job or any runtime pod.
 
@@ -228,14 +246,21 @@ client and applies the admin password. It runs on every deploy.
   password (for example when started by hand). The connection is fine, but the
   password was not (re)set. A normal deploy always supplies one.
 * *Client not functional and no admin password supplied* - the client does not
-  exist yet and no password was given, so the job cannot bootstrap. Re-run the
-  deploy with ``--set-keycloak-admin-password`` and provide the current admin
-  password (on an upgrade, your existing one).
-* *Admin authentication failed* - the client is missing and the supplied password
-  does not match the current Keycloak admin password. Re-run with the correct one.
-* *Could not create the client* / *applying the admin password failed* -
-  authentication succeeded but provisioning did not. Check the Keycloak server
-  logs and the admin user's permissions.
+  work, no ``kaapana-admin-migration`` client works either, and no password was
+  given, so the job cannot bootstrap. Re-run the deploy with
+  ``--set-keycloak-admin-password`` and provide the current admin password (on an
+  upgrade, your existing one).
+* *Admin authentication failed* - the client does not work, no
+  ``kaapana-admin-migration`` client works either (for example because an
+  upgrade skipped the migration), and the supplied password does not match the
+  current Keycloak admin password. Re-run with
+  ``--set-keycloak-admin-password`` and the current one.
+* *Could not create the client* / *still cannot use the Admin API* /
+  *applying the admin password failed* - authentication succeeded but
+  provisioning did not. Check the Keycloak server logs and the admin user's
+  permissions.
+* *Could not delete the temporary kaapana-admin-migration admin client* - the
+  job fails and Kubernetes retries it; every run tries the deletion again.
 
 **Setup job** (``keycloak-setup-chart``) authenticates as the ``kaapana-admin``
 client and applies the full realm configuration. It also writes the rotating

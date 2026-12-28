@@ -280,6 +280,18 @@ def test_bootstrap_script_is_admin_client_first():
     assert "from_admin_password" in text, "bootstrap must fall back to the admin password when the client is missing."
 
 
+def test_migration_creates_the_client_the_bootstrap_job_repairs_with():
+    # A kaapana-admin client from 0.7 lacks the kc-admin-api scope; the bootstrap job
+    # repairs it with this temporary admin client, which only a migration may create.
+    deployment = _read(ROOT / "services/kaapana-admin/keycloak/keycloak-chart/templates/deployment.yaml")
+    gate = "{{- if .Values.global.keycloak_migration_bootstrap }}"
+    assert gate in deployment, "the migration init container must stay behind keycloak_migration_bootstrap"
+    migration_only = deployment.split(gate, 1)[1].split("{{- end }}", 1)[0]
+    assert "bootstrap_admin_service kaapana-admin-migration" in migration_only
+    assert "kaapana-admin-migration" not in deployment.replace(migration_only, "")
+    assert 'MIGRATION_CLIENT_ID = "kaapana-admin-migration"' in _read(DOCKER_FILES / "bootstrap_admin_client.py")
+
+
 # --- Setup job must fail loudly, not hang forever (M3) ------------------------
 
 

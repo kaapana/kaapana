@@ -38,6 +38,10 @@ spec:
             value: "10"
       {{- if .Values.global.keycloak_migration_bootstrap }}
       # Migration-only: bring the keycloak DB schema up to date (a brief start) and create the kaapana-admin client offline, so the bootstrap job can log in without the old admin password. Idempotent.
+      # A kaapana-admin client from 0.7 already exists but lacks the kc-admin-api scope (Keycloak >= 26.8.2), and only an admin can add it.
+      # So also create the temporary kaapana-admin-migration client (it gets the scope); the bootstrap job repairs kaapana-admin with it and deletes it.
+      # Pod restarts before the next deploy create it again, and the next deploy's bootstrap job deletes it. Creating it only on the start that
+      # migrates past 26.8.2 would lose the repair if this container failed in between and was restarted.
       - name: migration-bootstrap-admin-client
         image: "{{ .Values.global.registry_url }}/keycloak:{{ .Values.global.kaapana_build_version  }}"
         imagePullPolicy:  {{ .Values.global.pull_policy_images }}
@@ -76,11 +80,20 @@ spec:
             [ -n "$ready" ] || { echo "timed out waiting for keycloak schema migration:"; tail -20 /tmp/kc-migrate.log; exit 1; }
             kill "$kc_pid" 2>/dev/null || true
             wait "$kc_pid" 2>/dev/null || true
-            # tolerate an already-created client (pod restarts re-run this initContainer)
-            out=$(/opt/keycloak/bin/kc.sh bootstrap-admin service --client-id kaapana-admin --client-secret:env KAAPANA_ADMIN_CLIENT_SECRET --optimized 2>&1) || {
-              echo "$out" | grep -qi "already exist" || { echo "bootstrap-admin failed:"; echo "$out" | tail -20; exit 1; }
-              echo "kaapana-admin client already exists - nothing to do"
+            # Both clients get the kaapana-admin secret. An existing client is left as it is
+            # (pod restarts re-run this initContainer): Keycloak logs KC-SERVICES0109 and exits 0.
+            bootstrap_admin_service() {
+              out=$(/opt/keycloak/bin/kc.sh bootstrap-admin service --client-id "$1" --client-secret:env KAAPANA_ADMIN_CLIENT_SECRET --optimized 2>&1) && rc=0 || rc=$?
+              if echo "$out" | grep -q "KC-SERVICES0109"; then
+                echo "$1 client already exists - left as it is"
+              elif [ "$rc" -ne 0 ]; then
+                echo "bootstrap-admin $1 failed:"; echo "$out" | tail -20; exit 1
+              else
+                echo "$1 client created"
+              fi
             }
+            bootstrap_admin_service kaapana-admin
+            bootstrap_admin_service kaapana-admin-migration
       {{- end }}
       containers:
         - name: keycloak-container

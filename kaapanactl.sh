@@ -1956,9 +1956,11 @@ function run_migration_chart() {
 
         if [[ "${SUCCEEDED:-0}" -ge 1 ]]; then
             echo -e "${GREEN}Migration job completed successfully!${NC}"
-            # Migration kept the old keycloak realm but not the new kaapana-admin client.
-            # Tell the keycloak chart to create that client (its migration init container).
-            # Then the bootstrap job can log in without the old admin password, which we no longer require.
+            # Migration kept the old keycloak realm, but its kaapana-admin client is missing (0.6)
+            # or lacks the Admin API scope Keycloak >= 26.8.2 requires (0.7).
+            # Tell the keycloak chart (its migration init container) to create that client, plus a
+            # temporary kaapana-admin-migration client the bootstrap job repairs it with.
+            # Then the bootstrap job can log in without the old admin password, which we no longer require.
             KEYCLOAK_MIGRATION_BOOTSTRAP=true
             PODS=$(microk8s.kubectl get pods -n "$NAMESPACE" -l job-name="$JOB_NAME" -o name)
             for pod in $PODS; do

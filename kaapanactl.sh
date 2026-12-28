@@ -2239,6 +2239,14 @@ function migrate() {
 
         if [[ "$CURRENT_MAJOR_MINOR" == "$PLATFORM_MAJOR_MINOR" ]]; then
             echo "${GREEN}Major.Minor version matches ($CURRENT_MAJOR_MINOR). Skipping migration.${NC}"
+            # A patch release or a newer build can also bring a newer Keycloak. Its Admin API may then
+            # reject the kaapana-admin client (kc-admin-api scope, Keycloak 26.8.2). Without the old
+            # admin password, only the keycloak chart's migration init container can prepare the repair.
+            # It does not need the migration chart, so it also runs with --no-migration.
+            if [[ "$CURRENT_VERSION" != "$PLATFORM_VERSION" ]]; then
+                echo "${GREEN}New platform version: Keycloak's admin client is checked and repaired if needed.${NC}"
+                KEYCLOAK_MIGRATION_BOOTSTRAP=true
+            fi
         else
             echo "${YELLOW}Major.Minor version mismatch: current=$CURRENT_MAJOR_MINOR, target=$PLATFORM_MAJOR_MINOR.${NC}"
 
@@ -2483,7 +2491,8 @@ function deploy_chart {
     setup_storage_classes
 
     echo "${GREEN}Checking for version difference and migration options...${NC}"
-    # set to true by run_migration_chart when a migration actually runs
+    # set to true when the platform version changes: by run_migration_chart when a migration
+    # actually runs, by migrate itself on a patch or build upgrade
     # consumed by the keycloak chart to bootstrap the kaapana-admin client on upgrades
     KEYCLOAK_MIGRATION_BOOTSTRAP=false
     migrate

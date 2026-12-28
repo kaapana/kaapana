@@ -37,7 +37,7 @@ spec:
           - name: TIMEOUT
             value: "10"
       {{- if .Values.global.keycloak_migration_bootstrap }}
-      # Migration-only: bring the keycloak DB schema up to date (a brief start) and create the kaapana-admin client offline, so the bootstrap job can log in without the old admin password. Idempotent.
+      # Upgrades only (kaapanactl sets the flag when the platform version changes): bring the keycloak DB schema up to date (a brief start) and create the kaapana-admin client offline, so the bootstrap job can log in without the old admin password. Idempotent.
       # A kaapana-admin client from 0.7 already exists but lacks the kc-admin-api scope (Keycloak >= 26.8.2), and only an admin can add it.
       # So also create the temporary kaapana-admin-migration client (it gets the scope); the bootstrap job repairs kaapana-admin with it and deletes it.
       # Pod restarts before the next deploy create it again, and the next deploy's bootstrap job deletes it. Creating it only on the start that

@@ -34,11 +34,11 @@ Behaviour:
     only warn - the connection works, but running without a password is not the
     intended path.
 
-The kaapana-admin-migration client exists only after a platform migration: the
-keycloak chart's migration initContainer creates it, with the kaapana-admin
-secret, because a kaapana-admin client from Kaapana 0.7 lacks the kc-admin-api
-scope and only an admin can add it, while kaapanactl sets a new admin password
-on every deploy.
+The kaapana-admin-migration client exists only after an upgrade: when kaapanactl
+deploys a new platform version, the keycloak chart's migration initContainer
+creates it, with the kaapana-admin secret. A kaapana-admin client from Kaapana
+0.7 lacks the kc-admin-api scope and only an admin can add it, while kaapanactl
+sets a new admin password on every deploy.
 
 The admin password never reaches the setup job nor any runtime pod.
 """
@@ -113,7 +113,7 @@ def _get_master_client_uuid(keycloak: KeycloakHelper, client_id: str = ADMIN_CLI
 
 
 def _delete_migration_client(keycloak: KeycloakHelper) -> None:
-    """Delete the kaapana-admin-migration client, if a platform migration left one."""
+    """Delete the kaapana-admin-migration client, if an upgrade left one."""
     client_uuid = _get_master_client_uuid(keycloak, MIGRATION_CLIENT_ID)
     if client_uuid:
         keycloak.make_authorized_request(keycloak.auth_url + f"master/clients/{client_uuid}", requests.delete)

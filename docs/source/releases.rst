@@ -3,43 +3,6 @@
 Changelog
 #########
 
-.. _release-0.8.0:
-
-------------------------
-
-********************
-Release Notes v0.8.0
-********************
-
-Unreleased
-
----------------------------
-
-Updates and Security Fixes
---------------------------
-
-* Keycloak 26.8.4, which fixes CVE-2026-18963 and CVE-2026-90997. Since Keycloak 26.8.2, the Admin API accepts only tokens with the ``kc-admin-api`` client scope. Kaapana grants this scope to its ``kaapana-admin`` and ``kaapana-service`` clients, and the deployment repairs a ``kaapana-admin`` client from 0.7 automatically.
-
-Migration from 0.7.x to 0.8.0
------------------------------
-
-Keycloak migrates its database on the first start, and this cannot be undone. Back up the data directories before the upgrade. If you skip the migration, the deployment needs the current Keycloak admin password. See the :ref:`migration guide <migration_guide_0.8>`.
-
-.. _release-0.7.2:
-
-------------------------
-
-********************
-Release Notes v0.7.2
-********************
-
-Unreleased
-
----------------------------
-
-* Update Keycloak to 26.8.4, which fixes CVE-2026-18963 and CVE-2026-90997. Keycloak migrates its database on the first start, and this cannot be undone, so back up the data directories before the update (see :ref:`Updating to 0.7.2 <migration_guide_0.7.2>`)
-* Repair Keycloak's ``kaapana-admin`` client automatically when a new platform version is deployed, because Keycloak 26.8 rejects Admin API tokens without the ``kc-admin-api`` client scope
-
 .. _release-0.7.0:
 
 ------------------------

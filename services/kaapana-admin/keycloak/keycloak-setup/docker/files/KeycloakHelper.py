@@ -244,6 +244,29 @@ class KeycloakHelper:
             url, requests.post, payload=payload, update_url=update_url, **kwargs
         )
 
+    def ensure_default_client_scope(self, client_name: str, scope_name: str, realm: str = "kaapana"):
+        """Assign an existing realm client scope to a client as a default scope, unless it already is one.
+
+        Scopes sent in a client representation replace the client's whole scope set,
+        which would drop the realm defaults (basic, roles, ...). This adds just one.
+        """
+        realm_url = self.auth_url + realm
+        clients = self.make_authorized_request(realm_url + f"/clients?clientId={client_name}", requests.get).json()
+        if not clients:
+            raise ValueError(f"Client {client_name} not found in realm {realm}")
+        client_url = realm_url + f"/clients/{clients[0]['id']}/default-client-scopes"
+
+        assigned = self.make_authorized_request(client_url, requests.get).json()
+        if any(scope["name"] == scope_name for scope in assigned):
+            return
+
+        scopes = self.make_authorized_request(realm_url + "/client-scopes", requests.get).json()
+        scope_ids = [scope["id"] for scope in scopes if scope["name"] == scope_name]
+        if not scope_ids:
+            raise ValueError(f"Client scope {scope_name} not found in realm {realm}")
+        self.make_authorized_request(client_url + f"/{scope_ids[0]}", requests.put)
+        logger.info(f"Assigned default client scope {scope_name} to client {client_name} in realm {realm}")
+
     def post_composite_role(self, composite_role: str, roles_to_add: list):
         roles = self.get_realm_roles().json()
         role_id = [

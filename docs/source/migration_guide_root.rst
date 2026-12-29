@@ -38,6 +38,7 @@ Migration Guide
     :hidden:
     :maxdepth: 3
 
+    migration_guide/migration_guide_0.8
     migration_guide/migration_guide_0.7
     migration_guide/migration_guide_0.5
     migration_guide/migration_guide_0.4

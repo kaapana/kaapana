@@ -202,13 +202,14 @@ def test_realm_object_values_are_defined():
 
 
 def test_keycloak_allows_parallel_logins_of_one_user():
-    text = _read(ROOT / "services/kaapana-admin/keycloak/keycloak-chart/templates/deployment.yaml")
-    container = text.split("- name: keycloak-container", 1)[1]
-    assert re.search(
-        r"- name: KC_SPI_BRUTE_FORCE_PROTECTOR__DEFAULT_BRUTE_FORCE_DETECTOR__"
-        r'ALLOW_CONCURRENT_REQUESTS\n\s*value: "true"',
-        container,
-    )
+    # Services log in as `system` in parallel (keycloak/keycloak#33527). The default
+    # login-failures:v2 (Keycloak 26.8) runs them one after another; v1 would reject
+    # them unless the deprecated allow-concurrent-requests option is set.
+    for path in (
+        ROOT / "services/kaapana-admin/keycloak/keycloak-chart/templates/deployment.yaml",
+        ROOT / "services/kaapana-admin/keycloak/docker/Dockerfile",
+    ):
+        assert "login-failures:v1" not in _read(path), f"{path.name} must not switch to login-failures:v1"
 
 
 # --- Secret persistence: only kaapana-admin-password is persisted -------------
@@ -293,6 +294,16 @@ def test_bootstrap_script_is_admin_client_first():
     assert (
         "from_admin_password" in text
     ), "bootstrap must fall back to the admin password when the client is missing."
+
+
+def test_migration_creates_the_client_the_bootstrap_job_repairs_with():
+    deployment = _read(ROOT / "services/kaapana-admin/keycloak/keycloak-chart/templates/deployment.yaml")
+    gate = "{{- if .Values.global.keycloak_migration_bootstrap }}"
+    assert gate in deployment, "the migration init container must stay behind keycloak_migration_bootstrap"
+    migration_only = deployment.split(gate, 1)[1].split("{{- end }}", 1)[0]
+    assert "bootstrap_admin_service kaapana-admin-migration" in migration_only
+    assert "kaapana-admin-migration" not in deployment.replace(migration_only, "")
+    assert 'MIGRATION_CLIENT_ID = "kaapana-admin-migration"' in _read(DOCKER_FILES / "bootstrap_admin_client.py")
 
 
 # --- Setup job must fail loudly, not hang forever (M3) ------------------------

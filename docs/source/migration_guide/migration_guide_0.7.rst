@@ -186,6 +186,27 @@ Default roles are updated automatically on startup.
 Custom roles keep their existing access, but do not gain the new application permissions automatically.
 Add those under **System → Roles** if needed.
 
+.. _migration_guide_0.7.2:
+
+Updating to 0.7.2
+=================
+
+0.7.2 updates Keycloak from 26.6.4 to 26.8.4. A patch release runs no platform migration, and
+``kaapanactl.sh`` does not ask for a backup. But Keycloak migrates its database on the first start,
+and an older Keycloak cannot use it afterwards. So prepare the update yourself:
+
+1. **Undeploy** the platform: ``./kaapanactl.sh deploy --undeploy``.
+2. **Back up your data directories**, as described in `Before you start`_.
+3. **Deploy 0.7.2** with your usual deploy command (see :ref:`deployment`).
+
+Since Keycloak 26.8.2, the Admin API accepts only tokens with the ``kc-admin-api`` client scope,
+and the ``kaapana-admin`` client of 0.7.0 and 0.7.1 lacks it. The deployment repairs the client
+automatically, also with ``--no-migration``, and needs no admin password for it. As on every
+deploy, the admin password is set again and printed at the end. See
+:ref:`service_to_service_auth` for how the repair works.
+
+To go back to 0.7.1, restore the backup and deploy 0.7.1 again.
+
 Troubleshooting
 ===============
 

@@ -1937,9 +1937,6 @@ function run_migration_chart() {
 
         if [[ "${SUCCEEDED:-0}" -ge 1 ]]; then
             echo -e "${GREEN}Migration job completed successfully!${NC}"
-            # Migration kept the old keycloak realm but not the new kaapana-admin client.
-            # Tell the keycloak chart to create that client (its migration init container).
-            # Then the bootstrap job can log in without the old admin password, which we no longer require.
             KEYCLOAK_MIGRATION_BOOTSTRAP=true
             PODS=$(microk8s.kubectl get pods -n "$NAMESPACE" -l job-name="$JOB_NAME" -o name)
             for pod in $PODS; do
@@ -2218,6 +2215,10 @@ function migrate() {
 
         if [[ "$CURRENT_MAJOR_MINOR" == "$PLATFORM_MAJOR_MINOR" ]]; then
             echo "${GREEN}Major.Minor version matches ($CURRENT_MAJOR_MINOR). Skipping migration.${NC}"
+            if [[ "$CURRENT_VERSION" != "$PLATFORM_VERSION" ]]; then
+                echo "${GREEN}New platform version: Keycloak's admin client is checked and repaired if needed.${NC}"
+                KEYCLOAK_MIGRATION_BOOTSTRAP=true
+            fi
         else
             echo "${YELLOW}Major.Minor version mismatch: current=$CURRENT_MAJOR_MINOR, target=$PLATFORM_MAJOR_MINOR.${NC}"
 
@@ -2462,7 +2463,6 @@ function deploy_chart {
     setup_storage_classes
 
     echo "${GREEN}Checking for version difference and migration options...${NC}"
-    # set to true by run_migration_chart when a migration actually runs
     # consumed by the keycloak chart to bootstrap the kaapana-admin client on upgrades
     KEYCLOAK_MIGRATION_BOOTSTRAP=false
     migrate

@@ -149,6 +149,11 @@ def test_kaapana_realm_gets_brute_force_detection(run_setup, dev_mode):
     assert (payload["passwordPolicy"] == "") == (dev_mode == "true")
 
 
+def test_kaapana_service_gets_admin_api_scope(run_setup):
+    keycloak = run_setup("false")
+    keycloak.ensure_default_client_scope.assert_called_once_with("kaapana-service", "kc-admin-api")
+
+
 @pytest.mark.parametrize("dev_mode", ["false", "true"])
 def test_master_realm_gets_one_put_with_brute_force_detection(run_setup, dev_mode):
     keycloak = run_setup(dev_mode)

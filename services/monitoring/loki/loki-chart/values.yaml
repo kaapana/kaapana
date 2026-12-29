@@ -13,3 +13,9 @@ loki:
       memory: "1Gi"
       cpu: "1000m"
   storage_size: 10Gi
+  retention_period: 7d
+  auth_log_retention:
+    period: 90d
+    apps:
+      - keycloak
+      - oauth2-proxy

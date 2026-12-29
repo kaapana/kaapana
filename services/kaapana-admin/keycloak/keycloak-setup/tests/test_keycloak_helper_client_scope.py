@@ -1,9 +1,6 @@
 """
 KeycloakHelper.ensure_default_client_scope adds one default client scope to a client.
 
-Since Keycloak 26.8.2 the Admin REST API requires the kc-admin-api scope, so the
-setup assigns it to the Kaapana clients that call the Admin API.
-
 Run from anywhere:
     pytest services/kaapana-admin/keycloak/keycloak-setup/tests/test_keycloak_helper_client_scope.py
 """

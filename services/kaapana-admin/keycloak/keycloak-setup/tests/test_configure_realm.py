@@ -150,7 +150,6 @@ def test_kaapana_realm_gets_brute_force_detection(run_setup, dev_mode):
 
 
 def test_kaapana_service_gets_admin_api_scope(run_setup):
-    # Keycloak >= 26.8.2 rejects Admin API tokens without kc-admin-api (401).
     keycloak = run_setup("false")
     keycloak.ensure_default_client_scope.assert_called_once_with("kaapana-service", "kc-admin-api")
 

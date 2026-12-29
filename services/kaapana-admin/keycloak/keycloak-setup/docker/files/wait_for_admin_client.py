@@ -1,12 +1,12 @@
 """
 initContainer helper for the setup job.
 
-Blocks until the kaapana-admin client can use the Admin API (client_credentials
-token accepted by the Admin API). This enforces ordering between the two plain
-Jobs (bootstrap → setup) without a Helm hook: the setup container only starts once
-the bootstrap job has fully set up the kaapana-admin client. A token alone is not
-enough: the setup job fetches its token once, and a token issued before the
-bootstrap job assigned the kc-admin-api scope is rejected by the Admin API.
+Blocks until the kaapana-admin client can use the Admin API. This enforces
+ordering between the two plain Jobs (bootstrap → setup) without a Helm hook: the
+setup container only starts once the bootstrap job has set up the kaapana-admin
+client. A token alone is not enough: the setup job fetches its token once, and a
+token issued before the bootstrap job assigned the kc-admin-api scope is rejected
+by the Admin API.
 """
 
 import os

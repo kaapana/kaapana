@@ -23,8 +23,6 @@ _SERVICE_ACCOUNT_ROLES = [
     "view-realm",
 ]
 
-# Since Keycloak 26.8.2 the Admin REST API rejects tokens without this scope (401).
-# Keycloak assigns it only to its built-in admin clients, not to kaapana-service.
 ADMIN_API_SCOPE = "kc-admin-api"
 
 _MAX_RETRIES = 5

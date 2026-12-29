@@ -75,8 +75,7 @@ spec:
             [ -n "$ready" ] || { echo "timed out waiting for keycloak schema migration:"; tail -20 /tmp/kc-migrate.log; exit 1; }
             kill "$kc_pid" 2>/dev/null || true
             wait "$kc_pid" 2>/dev/null || true
-            # Both clients get the kaapana-admin secret. An existing client is left as it is
-            # (pod restarts re-run this initContainer): Keycloak logs KC-SERVICES0109 and exits 0.
+            # kc.sh exits 0 for an existing client and logs KC-SERVICES0109.
             bootstrap_admin_service() {
               out=$(/opt/keycloak/bin/kc.sh bootstrap-admin service --client-id "$1" --client-secret:env KAAPANA_ADMIN_CLIENT_SECRET --optimized 2>&1) && rc=0 || rc=$?
               if echo "$out" | grep -q "KC-SERVICES0109"; then

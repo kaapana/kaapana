@@ -2,45 +2,17 @@
 Bootstrap of the kaapana-admin Keycloak client (master realm) and (re)setting of
 the master-realm admin password.
 
-Every deploy hands this job a desired admin password (``KEYCLOAK_PASSWORD``) and
-the kaapana-admin client secret (``KAAPANA_ADMIN_CLIENT_SECRET``).
-
 What it expects (env):
   ``KEYCLOAK_HOST`` / ``KEYCLOAK_HTTPS_PORT`` - the Keycloak address.
   ``KAAPANA_ADMIN_CLIENT_SECRET``            - the kaapana-admin client secret.
   ``KEYCLOAK_USER`` / ``KEYCLOAK_PASSWORD``  - the master admin user and the
                                                password to apply to it.
   ``KAAPANA_ADMIN_PASSWORD_TEMPORARY``       - "true" marks the password as
-                                               temporary (must be changed on the
-                                               next login; used for generated
-                                               passwords).
+                                               temporary.
 
-What it guarantees after a successful run:
-  * the kaapana-admin client exists in the master realm with the given secret and
-    the master 'admin' realm role (full admin rights), and it can use the Admin
-    API, so the setup job and all later deploys authenticate via the client and
-    never need the admin password;
-  * the kaapana-admin-migration client no longer exists;
-  * the master-realm admin user's password equals ``KEYCLOAK_PASSWORD``.
-
-Behaviour:
-  * Client already works -> no admin password required.
-  * Client missing, stale or without Admin API access -> repair it with the
-    kaapana-admin-migration client if that works, otherwise with the admin
-    password. Without either this is impossible and the job fails with a clear
-    error.
-  * Then delete the kaapana-admin-migration client and, via kaapana-admin, reset
-    the admin password to ``KEYCLOAK_PASSWORD``. If no password was supplied,
-    only warn - the connection works, but running without a password is not the
-    intended path.
-
-The kaapana-admin-migration client exists only after an upgrade: when kaapanactl
-deploys a new platform version, the keycloak chart's migration initContainer
-creates it, with the kaapana-admin secret. A kaapana-admin client from Kaapana
-0.7 lacks the kc-admin-api scope and only an admin can add it, while kaapanactl
-sets a new admin password on every deploy.
-
-The admin password never reaches the setup job nor any runtime pod.
+Behaviour, guarantees and error messages: see
+docs/source/concepts/access_frontend/access_control_root.rst, section
+"Bootstrap and setup jobs".
 """
 
 import logging
@@ -54,9 +26,7 @@ from logger import get_logger
 logger = get_logger(__name__, logging.INFO)
 
 ADMIN_CLIENT_ID = "kaapana-admin"
-# Temporary admin client from the keycloak chart's migration initContainer.
 MIGRATION_CLIENT_ID = "kaapana-admin-migration"
-# Since Keycloak 26.8.2 the Admin REST API rejects tokens without this scope (401).
 ADMIN_API_SCOPE = "kc-admin-api"
 
 ADMIN_CLIENT_REPRESENTATION = {
@@ -88,8 +58,6 @@ def _admin_client_functional(host: str, port: int, secret: str, client_id: str =
         )
         if r.status_code != 200:
             return False
-        # A token alone is not enough: a client created before Keycloak 26.8.2
-        # lacks the kc-admin-api scope and gets 401 from the Admin API.
         r = requests.get(
             f"https://{host}:{port}/auth/admin/realms/master",
             verify=False,
@@ -184,7 +152,6 @@ def main() -> int:
     temporary = os.getenv("KAAPANA_ADMIN_PASSWORD_TEMPORARY", "false").lower() == "true"
 
     def client_login(client_id: str) -> KeycloakHelper:
-        # Both clients share the kaapana-admin secret.
         return KeycloakHelper.from_client_credentials(
             client_id,
             admin_client_secret,

@@ -1,8 +1,6 @@
 """
-kaapanactl's migrate() turns on the keycloak chart's migration init container
-(global.keycloak_migration_bootstrap) whenever the platform version changes. Then
-a kaapana-admin client without the kc-admin-api scope is repaired without the old
-admin password, also after a patch release or a newer build.
+Tests when kaapanactl's migrate() turns on the keycloak chart's migration init
+container (global.keycloak_migration_bootstrap).
 
 The function is cut out of kaapanactl.sh and runs in bash with stubs. No cluster
 is needed.
@@ -75,7 +73,6 @@ def test_new_version_within_the_minor_prepares_the_keycloak_repair(tmp_path, ins
 
 
 def test_patch_release_prepares_the_keycloak_repair_without_migrations(tmp_path):
-    # --no-migration skips the migration chart; the Keycloak repair does not need it.
     out = run_migrate(tmp_path, "0.7.1", "0.7.2", migration_enabled=False)
 
     assert out[-1] == "KEYCLOAK_MIGRATION_BOOTSTRAP=true"
@@ -94,7 +91,6 @@ def test_fresh_install_leaves_keycloak_alone(tmp_path):
 
 
 def test_new_minor_version_runs_the_migration_chart(tmp_path):
-    # run_migration_chart turns the Keycloak repair on once the migration job succeeded.
     out = run_migrate(tmp_path, "0.7.1", "0.8.0")
 
     assert "migration chart: 0.7.1 -> 0.8.0" in out

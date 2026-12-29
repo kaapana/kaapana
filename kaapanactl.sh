@@ -1956,11 +1956,6 @@ function run_migration_chart() {
 
         if [[ "${SUCCEEDED:-0}" -ge 1 ]]; then
             echo -e "${GREEN}Migration job completed successfully!${NC}"
-            # Migration kept the old keycloak realm, but its kaapana-admin client is missing (0.6)
-            # or lacks the Admin API scope Keycloak >= 26.8.2 requires (0.7).
-            # Tell the keycloak chart (its migration init container) to create that client, plus a
-            # temporary kaapana-admin-migration client the bootstrap job repairs it with.
-            # Then the bootstrap job can log in without the old admin password, which we no longer require.
             KEYCLOAK_MIGRATION_BOOTSTRAP=true
             PODS=$(microk8s.kubectl get pods -n "$NAMESPACE" -l job-name="$JOB_NAME" -o name)
             for pod in $PODS; do
@@ -2239,10 +2234,6 @@ function migrate() {
 
         if [[ "$CURRENT_MAJOR_MINOR" == "$PLATFORM_MAJOR_MINOR" ]]; then
             echo "${GREEN}Major.Minor version matches ($CURRENT_MAJOR_MINOR). Skipping migration.${NC}"
-            # A patch release or a newer build can also bring a newer Keycloak. Its Admin API may then
-            # reject the kaapana-admin client (kc-admin-api scope, Keycloak 26.8.2). Without the old
-            # admin password, only the keycloak chart's migration init container can prepare the repair.
-            # It does not need the migration chart, so it also runs with --no-migration.
             if [[ "$CURRENT_VERSION" != "$PLATFORM_VERSION" ]]; then
                 echo "${GREEN}New platform version: Keycloak's admin client is checked and repaired if needed.${NC}"
                 KEYCLOAK_MIGRATION_BOOTSTRAP=true
@@ -2491,8 +2482,6 @@ function deploy_chart {
     setup_storage_classes
 
     echo "${GREEN}Checking for version difference and migration options...${NC}"
-    # set to true when the platform version changes: by run_migration_chart when a migration
-    # actually runs, by migrate itself on a patch or build upgrade
     # consumed by the keycloak chart to bootstrap the kaapana-admin client on upgrades
     KEYCLOAK_MIGRATION_BOOTSTRAP=false
     migrate

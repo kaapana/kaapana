@@ -47,15 +47,12 @@ def test_admin_client_functional_true_on_200():
     assert data["client_id"] == "kaapana-admin"
     assert "/realms/master/protocol/openid-connect/token" in url
 
-    # The token is checked against the Admin API, not only issued.
     mock_get.assert_called_once()
     assert mock_get.call_args[0][0] == "https://host:443/auth/admin/realms/master"
     assert mock_get.call_args.kwargs["headers"] == {"Authorization": "Bearer token"}
 
 
 def test_admin_client_functional_false_when_admin_api_rejects_token():
-    # Keycloak >= 26.8.2: a client without the kc-admin-api scope still gets a
-    # token, but the Admin API rejects it. That client needs the repair path.
     with (
         patch.object(boot.requests, "post", return_value=_token_resp()),
         patch.object(boot.requests, "get", return_value=MagicMock(status_code=401)),
@@ -146,7 +143,6 @@ def test_create_admin_client_creates_and_grants_master_admin_role():
     # master 'admin' realm role was assigned to the service account.
     assert any("master/users/sa-user-id/role-mappings/realm" in u for u in urls)
 
-    # Without kc-admin-api the Admin API rejects the client's tokens.
     kc.ensure_default_client_scope.assert_called_once_with("kaapana-admin", "kc-admin-api", realm="master")
 
 
@@ -174,7 +170,6 @@ def test_create_admin_client_updates_existing_client():
     urls = [c.args[0] for c in kc.make_authorized_request.call_args_list]
     # Existing client is updated via its UUID, not created fresh.
     assert any(u.endswith("master/clients/existing-uuid") for u in urls)
-    # A client created before Keycloak 26.8.2 gets the scope on repair.
     kc.ensure_default_client_scope.assert_called_once_with("kaapana-admin", "kc-admin-api", realm="master")
 
 
@@ -281,8 +276,6 @@ def _run_main(monkeypatch, functional, admin_password="new-pw", delete_error=Non
 
 
 def test_main_repairs_kaapana_admin_with_the_migration_client(monkeypatch):
-    # Upgrade from 0.7: kaapana-admin lacks the kc-admin-api scope and the new random
-    # admin password does not match the old one, but the migration client works.
     rc, m = _run_main(monkeypatch, {"kaapana-admin": [False, True], "kaapana-admin-migration": [True]})
 
     assert rc == 0
@@ -323,7 +316,6 @@ def test_main_with_working_client_deletes_leftover_migration_client(monkeypatch)
 
 
 def test_main_falls_back_to_the_admin_password(monkeypatch):
-    # Fresh install: neither client exists yet.
     rc, m = _run_main(monkeypatch, {"kaapana-admin": [False, True], "kaapana-admin-migration": [False]})
 
     assert rc == 0

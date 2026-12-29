@@ -14,6 +14,9 @@ from integration_tests.utils.logger import get_logger
 
 logger = get_logger(__name__, logging.DEBUG)
 
+# The first host is the documented one from TCIA, the second is a fallback in case the first one is down.
+TCIA_HOSTS = ("services.cancerimagingarchive.net", "nbia.cancerimagingarchive.net")
+
 
 class DataEndpoints(KaapanaAuth):
     def __init__(self, host, client_secret):
@@ -128,13 +131,21 @@ def download_from_url(output_dir, input_file="download-urls.txt"):
 
 def download_from_tcia(outdir, series_uid):
     series_outdir = os.path.join(outdir, series_uid)
-    r = requests.get(
-        "https://services.cancerimagingarchive.net/nbia-api/services/v1/getImage?SeriesInstanceUID={}".format(
-            series_uid
-        )
-    )
-    content = zipfile.ZipFile(BytesIO(r.content))
-    content.extractall(series_outdir)
+    for host in TCIA_HOSTS:
+        try:
+            r = requests.get(
+                f"https://{host}/nbia-api/services/v1/getImage",
+                params={"SeriesInstanceUID": series_uid},
+                timeout=300,
+            )
+            r.raise_for_status()
+            content = zipfile.ZipFile(BytesIO(r.content))
+        except (requests.RequestException, zipfile.BadZipFile) as e:
+            logger.warning(f"Download of {series_uid} from {host} failed: {e}")
+            continue
+        content.extractall(series_outdir)
+        return
+    raise RuntimeError(f"Can not download series {series_uid} from any TCIA hosts.")
 
 
 def list_of_series_in_dir(dir):

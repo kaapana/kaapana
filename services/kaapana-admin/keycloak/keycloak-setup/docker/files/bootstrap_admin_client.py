@@ -2,35 +2,17 @@
 Bootstrap of the kaapana-admin Keycloak client (master realm) and (re)setting of
 the master-realm admin password.
 
-Every deploy hands this job a desired admin password (``KEYCLOAK_PASSWORD``) and
-the kaapana-admin client secret (``KAAPANA_ADMIN_CLIENT_SECRET``).
-
 What it expects (env):
   ``KEYCLOAK_HOST`` / ``KEYCLOAK_HTTPS_PORT`` - the Keycloak address.
   ``KAAPANA_ADMIN_CLIENT_SECRET``            - the kaapana-admin client secret.
   ``KEYCLOAK_USER`` / ``KEYCLOAK_PASSWORD``  - the master admin user and the
                                                password to apply to it.
   ``KAAPANA_ADMIN_PASSWORD_TEMPORARY``       - "true" marks the password as
-                                               temporary (must be changed on the
-                                               next login; used for generated
-                                               passwords).
+                                               temporary.
 
-What it guarantees after a successful run:
-  * the kaapana-admin client exists in the master realm with the given secret and
-    the master 'admin' realm role (full admin rights), so the setup job and all
-    later deploys authenticate via the client and never need the admin password;
-  * the master-realm admin user's password equals ``KEYCLOAK_PASSWORD``.
-
-Behaviour:
-  * Client secret already works -> authenticate via the client (no admin password
-    required) and reset the admin password to ``KEYCLOAK_PASSWORD``. If no
-    password was supplied, only warn - the connection works, but running without
-    a password is not the intended path.
-  * Client secret missing or stale -> authenticate with the admin password to
-    create/repair the client, then apply the admin password. Without an admin
-    password this is impossible and the job fails with a clear error.
-
-The admin password never reaches the setup job nor any runtime pod.
+Behaviour, guarantees and error messages: see
+docs/source/concepts/access_frontend/access_control_root.rst, section
+"Bootstrap and setup jobs".
 """
 
 import logging
@@ -44,6 +26,8 @@ from logger import get_logger
 logger = get_logger(__name__, logging.INFO)
 
 ADMIN_CLIENT_ID = "kaapana-admin"
+MIGRATION_CLIENT_ID = "kaapana-admin-migration"
+ADMIN_API_SCOPE = "kc-admin-api"
 
 ADMIN_CLIENT_REPRESENTATION = {
     "clientId": ADMIN_CLIENT_ID,
@@ -59,30 +43,49 @@ ADMIN_CLIENT_REPRESENTATION = {
 }
 
 
-def _admin_client_functional(host: str, port: int, secret: str) -> bool:
-    """Return True if the kaapana-admin client can already authenticate."""
+def _admin_client_functional(host: str, port: int, secret: str, client_id: str = ADMIN_CLIENT_ID) -> bool:
+    """Return True if the master-realm client can already use the Admin API."""
     try:
         r = requests.post(
             f"https://{host}:{port}/auth/realms/master/protocol/openid-connect/token",
             verify=False,
             data={
-                "client_id": ADMIN_CLIENT_ID,
+                "client_id": client_id,
                 "client_secret": secret,
                 "grant_type": "client_credentials",
             },
             timeout=10,
         )
-        return r.status_code == 200
+        if r.status_code != 200:
+            return False
+        r = requests.get(
+            f"https://{host}:{port}/auth/admin/realms/master",
+            verify=False,
+            headers={"Authorization": f"Bearer {r.json()['access_token']}"},
+            timeout=10,
+        )
+        if r.status_code != 200:
+            logger.warning(f"{client_id} client authenticates, but the Admin API rejects it (HTTP {r.status_code}).")
+            return False
+        return True
     except Exception:
         return False
 
 
-def _get_master_client_uuid(keycloak: KeycloakHelper) -> str:
+def _get_master_client_uuid(keycloak: KeycloakHelper, client_id: str = ADMIN_CLIENT_ID) -> str:
     clients = keycloak.make_authorized_request(keycloak.auth_url + "master/clients", requests.get).json()
     for client in clients:
-        if client["clientId"] == ADMIN_CLIENT_ID:
+        if client["clientId"] == client_id:
             return client["id"]
     return None
+
+
+def _delete_migration_client(keycloak: KeycloakHelper) -> None:
+    """Delete the kaapana-admin-migration client, if an upgrade left one."""
+    client_uuid = _get_master_client_uuid(keycloak, MIGRATION_CLIENT_ID)
+    if client_uuid:
+        keycloak.make_authorized_request(keycloak.auth_url + f"master/clients/{client_uuid}", requests.delete)
+        logger.info("Deleted the kaapana-admin-migration client.")
 
 
 def _set_admin_password(keycloak: KeycloakHelper, username: str, password: str, temporary: bool) -> None:
@@ -135,9 +138,10 @@ def _create_admin_client(keycloak: KeycloakHelper, client_secret: str) -> None:
         requests.post,
         [admin_role],
     )
+    keycloak.ensure_default_client_scope(ADMIN_CLIENT_ID, ADMIN_API_SCOPE, realm="master")
 
 
-if __name__ == "__main__":
+def main() -> int:
     logger.info("Starting kaapana-admin bootstrap ...")
 
     keycloak_host = os.environ["KEYCLOAK_HOST"]
@@ -147,59 +151,79 @@ if __name__ == "__main__":
     admin_password = os.getenv("KEYCLOAK_PASSWORD", "")
     temporary = os.getenv("KAAPANA_ADMIN_PASSWORD_TEMPORARY", "false").lower() == "true"
 
-    if _admin_client_functional(keycloak_host, keycloak_port, admin_client_secret):
-        logger.info("kaapana-admin client already functional - no admin password needed to authenticate.")
-        if not admin_password:
-            logger.warning(
-                "No admin password supplied, but the kaapana-admin client works. "
-                "The connection is fine, but the admin password was NOT (re)set - "
-                "this job is not meant to run without a password."
-            )
-            sys.exit(0)
-        keycloak = KeycloakHelper.from_client_credentials(
-            ADMIN_CLIENT_ID,
+    def client_login(client_id: str) -> KeycloakHelper:
+        return KeycloakHelper.from_client_credentials(
+            client_id,
             admin_client_secret,
             realm="master",
             keycloak_host=keycloak_host,
             keycloak_https_port=keycloak_port,
         )
-        _set_admin_password(keycloak, admin_user, admin_password, temporary)
-        logger.info("Admin password (re)set via the kaapana-admin client.")
-        sys.exit(0)
 
-    # Client secret missing or stale - the admin password is required to create it.
+    if _admin_client_functional(keycloak_host, keycloak_port, admin_client_secret):
+        logger.info("kaapana-admin client already functional - no admin password needed to authenticate.")
+    else:
+        if _admin_client_functional(keycloak_host, keycloak_port, admin_client_secret, MIGRATION_CLIENT_ID):
+            logger.info("kaapana-admin client not functional - repairing it with the kaapana-admin-migration client.")
+            repairer = client_login(MIGRATION_CLIENT_ID)
+        elif not admin_password:
+            logger.error(
+                "kaapana-admin client is not functional and no admin password was "
+                "supplied - cannot bootstrap. Provide the current Keycloak admin "
+                "password (on a migration this is your existing one)."
+            )
+            return 1
+        else:
+            logger.info("kaapana-admin client not functional - bootstrapping with the admin password.")
+            try:
+                repairer = KeycloakHelper.from_admin_password()
+            except Exception as e:
+                logger.error(
+                    f"Admin authentication failed and the kaapana-admin client is missing "
+                    f"or cannot use the Admin API: {e}. Check that the supplied password "
+                    "matches the current Keycloak admin password: deploy with "
+                    "--set-keycloak-admin-password and enter the current one."
+                )
+                return 1
+
+        try:
+            _create_admin_client(repairer, admin_client_secret)
+        except Exception as e:
+            logger.error(
+                f"Could not create the kaapana-admin client: {e}. Check the Keycloak "
+                "server logs and the admin user's permissions."
+            )
+            return 1
+        if not _admin_client_functional(keycloak_host, keycloak_port, admin_client_secret):
+            logger.error(
+                "The kaapana-admin client was created, but still cannot use the Admin API. "
+                "Check the Keycloak server logs."
+            )
+            return 1
+        logger.info("kaapana-admin client bootstrapped.")
+
+    keycloak = client_login(ADMIN_CLIENT_ID)
+    try:
+        _delete_migration_client(keycloak)
+    except Exception as e:
+        logger.error(f"Could not delete the temporary kaapana-admin-migration admin client: {e}.")
+        return 1
+
     if not admin_password:
-        logger.error(
-            "kaapana-admin client is not functional and no admin password was "
-            "supplied - cannot bootstrap. Provide the current Keycloak admin "
-            "password (on a migration this is your existing one)."
+        logger.warning(
+            "No admin password supplied, but the kaapana-admin client works. "
+            "The connection is fine, but the admin password was NOT (re)set - "
+            "this job is not meant to run without a password."
         )
-        sys.exit(1)
-
-    logger.info("kaapana-admin client not available - bootstrapping with the admin password.")
-    try:
-        keycloak = KeycloakHelper.from_admin_password()
-    except Exception as e:
-        logger.error(
-            f"Admin authentication failed and the kaapana-admin client is missing: "
-            f"{e}. Check that the supplied password matches the current Keycloak "
-            "admin password."
-        )
-        sys.exit(1)
-
-    try:
-        _create_admin_client(keycloak, admin_client_secret)
-    except Exception as e:
-        logger.error(
-            f"Could not create the kaapana-admin client: {e}. Check the Keycloak "
-            "server logs and the admin user's permissions."
-        )
-        sys.exit(1)
-
+        return 0
     try:
         _set_admin_password(keycloak, admin_user, admin_password, temporary)
     except Exception as e:
-        logger.error(f"kaapana-admin client created, but applying the admin password failed: {e}.")
-        sys.exit(1)
+        logger.error(f"kaapana-admin client works, but applying the admin password failed: {e}.")
+        return 1
+    logger.info("Admin password (re)set via the kaapana-admin client.")
+    return 0
 
-    logger.info("kaapana-admin client bootstrapped and admin password set.")
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -11,6 +11,19 @@ PROJECTS = [
     {"id": s, "name": n, "short_id": s, "kubernetes_namespace": f"ns-{s}"}
     for n, s in [("admin", "admin"), ("p1", "aaaa1111"), ("p2", "bbbb2222")]
 ]
+# Helm status by release: every project namespace is there, and p1 has "sync".
+RELEASES = {
+    **{p["kubernetes_namespace"]: "deployed" for p in PROJECTS},
+    "sync-aaaa1111": "deployed",
+}
+SYNC = '[{"name": "sync", "version": "1"}]'
+
+
+def uninstall(release_name, helm_namespace, status):
+    """utils.run_supervised_uninstall where it succeeds."""
+    assert (helm_namespace, status) == ("admin", "failed")
+    del RELEASES[release_name]
+    return True, ""
 
 
 def reconcile(apps, exclude_projects='["admin"]'):
@@ -19,15 +32,21 @@ def reconcile(apps, exclude_projects='["admin"]'):
     installed = []
     app = ModuleType("app")
     app.helm_helper = SimpleNamespace(
-        CHART_STATUS_DEPLOYED="deployed", helm_show_chart=lambda **k: {}
+        CHART_STATUS_DEPLOYED="deployed",
+        CHART_STATUS_FAILED="failed",
+        helm_show_chart=lambda **k: {},
     )
     app.utils = SimpleNamespace(
         get_helm_status_name=lambda *a: "deployed",
-        collect_helm_deployments=lambda: {"sync-1": [{"name": "sync-aaaa1111"}]},
+        run_supervised_uninstall=uninstall,
+        collect_helm_deployments=lambda: {
+            "chart-1": [{"name": n, "status": s} for n, s in RELEASES.items()]
+        },
         helm_install=lambda payload, **k: installed.append(payload),
     )
     settings = SimpleNamespace(
         release_name="platform",
+        helm_namespace="admin",
         aii_service_url="http://aii",
         auto_launch_project_apps=apps,
         auto_launch_exclude_projects=exclude_projects,
@@ -55,6 +74,38 @@ def test_reconcile_installs_app_only_for_projects_without_one():
     installed = reconcile('[{"name": "sync", "version": "1"}]')
     assert [p["release_name"] for p in installed] == ["sync-bbbb2222"]
     assert installed[0]["extension_params"]["project_namespace"] == "ns-bbbb2222"
+
+
+def test_an_app_waits_for_the_namespace_of_its_project(monkeypatch):
+    # The AII lists a new project before its namespace exists (#2264).
+    monkeypatch.setitem(RELEASES, "ns-bbbb2222", "pending-install")
+    assert reconcile(SYNC) == []
+    monkeypatch.delitem(RELEASES, "ns-bbbb2222")
+    assert reconcile(SYNC) == []
+
+
+def test_a_failed_app_is_removed_and_installed_again(monkeypatch):
+    monkeypatch.setitem(RELEASES, "sync-bbbb2222", "failed")
+    assert [p["release_name"] for p in reconcile(SYNC)] == ["sync-bbbb2222"]
+    assert "sync-bbbb2222" not in RELEASES
+
+
+def test_a_failed_app_that_cannot_be_removed_does_not_stop_the_others(monkeypatch):
+    # p1's app stays failed; p2 comes after it and still gets its own.
+    monkeypatch.setitem(RELEASES, "sync-aaaa1111", "failed")
+    for uninstall in (
+        mock.Mock(return_value=(False, "uninstalling")),
+        mock.Mock(side_effect=TimeoutError),
+    ):
+        monkeypatch.setitem(globals(), "uninstall", uninstall)
+        assert [p["release_name"] for p in reconcile(SYNC)] == ["sync-bbbb2222"]
+        uninstall.assert_called_once()
+
+
+def test_an_app_that_is_still_changing_is_left_alone(monkeypatch):
+    for status in ("pending-install", "uninstalling"):
+        monkeypatch.setitem(RELEASES, "sync-bbbb2222", status)
+        assert reconcile(SYNC) == []
 
 
 def test_an_apps_own_exclude_list_replaces_the_default():

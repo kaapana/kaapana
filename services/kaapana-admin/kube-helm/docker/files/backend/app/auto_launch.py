@@ -2,9 +2,10 @@
 
 AUTO_LAUNCH_PROJECT_APPS (rendered from global.auto_launch_project_apps) lists the
 apps. A periodic reconciler installs each of them for every project that has no
-instance yet, so they come back after a redeploy and new projects get them without
-a manual launch from the UI. AUTO_LAUNCH_EXCLUDE_PROJECTS names the projects that
-get none; an app's own "exclude_projects" replaces that list for this app.
+instance yet or only a failed one, so they come back after a redeploy and new
+projects get them without a manual launch from the UI. AUTO_LAUNCH_EXCLUDE_PROJECTS
+names the projects that get none; an app's own "exclude_projects" replaces that list
+for this app.
 """
 
 import fnmatch
@@ -20,8 +21,22 @@ from .repeat_timer import RepeatedTimer
 logger = get_logger(__name__)
 
 
+def _remove_failed(release_name):
+    """Uninstall a failed release, which Helm refuses to install over; return whether
+    it is gone. supervised_helm_install does this for no multi-installable app."""
+    try:
+        removed, result = utils.run_supervised_uninstall(
+            release_name, settings.helm_namespace, helm_helper.CHART_STATUS_FAILED
+        )
+    except Exception as error:  # a helm call timed out; the other apps still get theirs
+        removed, result = False, error
+    if not removed:
+        logger.warning(f"auto-launch: failed {release_name} not removed: {result}")
+    return removed
+
+
 def reconcile_project_apps():
-    """Install every configured app for every project that has no instance of it."""
+    """Install every configured app for every project that has no working instance."""
     # An undeploy uninstalls the platform release and the app releases in parallel;
     # installing while it runs would leave behind releases the undeploy just removed.
     platform_status = utils.get_helm_status_name(settings.release_name, "default")
@@ -32,7 +47,7 @@ def reconcile_project_apps():
     response.raise_for_status()
     projects = response.json()
     releases = {
-        release["name"]
+        release["name"]: release["status"]
         for chart_releases in utils.collect_helm_deployments().values()
         for release in chart_releases
     }
@@ -48,10 +63,25 @@ def reconcile_project_apps():
             # short_id is immutable and DNS-safe, so it gives each project exactly
             # one release name per app; finding that release makes this idempotent.
             release_name = f"{app['name']}-{project['short_id']}"
+            status = releases.get(release_name)
             if (
-                release_name in releases
+                status not in (None, helm_helper.CHART_STATUS_FAILED)
                 or project.get("is_archived")
                 or any(fnmatch.fnmatch(project["name"], p) for p in excluded)
+            ):
+                continue
+            # The AII lists a project before it installs the project-namespace chart,
+            # whose release is named after the namespace; without that namespace the
+            # install of an app fails.
+            namespace_status = releases.get(project["kubernetes_namespace"])
+            if namespace_status != helm_helper.CHART_STATUS_DEPLOYED:
+                logger.info(
+                    f"auto-launch: {release_name} has to wait, release of its project "
+                    f"namespace is '{namespace_status}'"
+                )
+                continue
+            if status == helm_helper.CHART_STATUS_FAILED and not _remove_failed(
+                release_name
             ):
                 continue
             # The same project context routes.helm_install_chart adds to a launch.
